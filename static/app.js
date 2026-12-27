@@ -270,6 +270,7 @@ async function renderProject(pid) {
     ["tasks", `Задачи (${data.tasks.length})`],
     ["gantt", "График работ"],
     ["plans", "Чертежи и дефекты"],
+    ["shifts", "Смены и время"],
     ["reports", `Отчёты (${data.reports.filter(r => r.status === "submitted").length} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
   ];
@@ -298,6 +299,7 @@ async function renderProject(pid) {
   if (state.tab === "tasks") renderTasksTab(body, data);
   if (state.tab === "gantt") renderGanttTab(body, data);
   if (state.tab === "plans") renderPlansTab(body, data);
+  if (state.tab === "shifts") renderShiftsTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
 }
@@ -1015,6 +1017,12 @@ async function renderForeman() {
         <button type="submit" class="btn btn-primary btn-block" id="rep-submit">Отправить на приёмку</button>
       </form>
     </div>` : ""}
+    <h2>Моё время</h2>
+    <div class="card">
+      <p class="muted small">Отметьте отработанное время по объекту. Запись идёт только на вас и не меняет сданные объёмы работ.</p>
+      <button class="btn btn-ghost" id="my-time-btn">Добавить время</button>
+      <div id="my-time-list" class="muted small" style="margin-top:8px">Загружаем ваши записи…</div>
+    </div>
     <h2>История моих отчётов</h2>
     ${history || `<div class="card empty"><p>Отчётов пока нет. Сдайте первую работу — статус появится здесь.</p></div>`}`);
   bindShell();
@@ -1034,6 +1042,22 @@ async function renderForeman() {
   });
 
   setupVoice(form);
+  const myTimeBtn = document.getElementById("my-time-btn");
+  if (myTimeBtn) {
+    myTimeBtn.onclick = () => openTimeModal({ project: tasks[0] ? { id: tasks[0].project_id, name: tasks[0].project_name } : { id: 0, name: "—" },
+      projects: [...new Map(tasks.map(t => [t.project_id, { id: t.project_id, name: t.project_name }])).values()] }, false);
+    const listEl = document.getElementById("my-time-list");
+    (async () => {
+      try {
+        const firstPid = tasks[0] && tasks[0].project_id;
+        if (!firstPid) { listEl.textContent = "Сначала владелец назначит задачу на объекте."; return; }
+        const d = await api(`/api/projects/${firstPid}/time-entries`);
+        const mine = (d.entries || []).filter(x => x.user_id === state.me.id);
+        listEl.innerHTML = mine.length ? mine.map(x => `${fmtDate(x.work_date)} — ${x.minutes} мин (${esc(TIME_KIND_LABELS[x.kind] || x.kind)})`).join("<br>")
+          : "Записей времени пока нет.";
+      } catch (err) { listEl.textContent = err.message; }
+    })();
+  }
 
   form.onsubmit = async e => {
     e.preventDefault();
@@ -1587,18 +1611,23 @@ async function openModelViewer(file, host) {
   let tris = null;
   if (ext === "obj") tris = parseObj(text);
   else if (ext === "stl") tris = parseStl(text);
+  else if (ext === "ply") tris = parsePly(text);
   if (!tris || !tris.length) {
     host.innerHTML = `<div class="card"><h3 style="margin-top:0">3D: ${esc(file.name)}</h3>
       <p>Этот формат (${esc(ext || "—")}) простой просмотрщик не рисует. Откройте файл через «Открыть» в полной BIM-программе,
-      а для быстрой проверки вида загрузите модель в формате OBJ или STL.</p></div>`;
+      а для быстрой проверки вида загрузите модель в формате OBJ, STL или PLY.</p>
+      <div class="mesh-info muted small">Анализируем модель на сервере…</div></div>`;
+    loadMeshInfo(file, host.querySelector(".mesh-info"));
     return;
   }
   host.innerHTML = `<div class="card">
     <div class="toolbar-row"><h3 style="margin:0">3D: ${esc(file.name)}</h3>
       <span class="muted small">Тяните мышью или пальцем, чтобы вращать; колесо — масштаб. Треугольников: ${tris.length}</span></div>
     <canvas class="model-canvas" width="860" height="420" style="width:100%;height:auto;display:block;background:#101418;border-radius:9px;touch-action:none"></canvas>
+    <div class="mesh-info muted small">Анализируем модель на сервере (объём, площадь, габариты)…</div>
   </div>`;
   drawModel(host.querySelector(".model-canvas"), tris);
+  loadMeshInfo(file, host.querySelector(".mesh-info"));
 }
 
 function parseObj(text) {
@@ -1637,6 +1666,44 @@ function parseStl(text) {
   }
   for (let i = 0; i + 2 < verts.length; i += 3) tris.push([verts[i], verts[i + 1], verts[i + 2]]);
   return tris;
+}
+
+function parsePly(text) {
+  const verts = [], tris = [];
+  let mode = null, inFaces = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "end_header") { mode = "data"; continue; }
+    if (mode !== "data" || !line) continue;
+    const p = line.split(/\s+/);
+    if (!inFaces) {
+      if (p.length >= 3 && p.slice(0, 3).every(x => !isNaN(Number(x)))) {
+        verts.push([Number(p[0]), Number(p[1]), Number(p[2])]);
+        continue;
+      }
+      inFaces = true;
+    }
+    if (/^\d+$/.test(p[0]) && p.length >= 4) {
+      const idx = p.slice(1, 4).map(Number);
+      if (idx.every(i => verts[i])) tris.push(idx.map(i => verts[i]));
+    }
+  }
+  return tris;
+}
+
+async function loadMeshInfo(file, el) {
+  if (!el) return;
+  try {
+    const info = await api(`/api/files/${file.id}/mesh-info`);
+    const fmt = n => (n === null || n === undefined) ? "—" : Number(n).toLocaleString("ru-RU", { maximumFractionDigits: 3 });
+    el.innerHTML = `<b>Анализ меша (${esc(info.engine === "trimesh" ? "trimesh" : "встроенный парсер")}):</b>
+      треугольников ${fmt(info.triangles)}, вершин ${fmt(info.vertices)},
+      габариты ${info.dimensions.map(fmt).join(" × ")},
+      площадь поверхности ${fmt(info.surface_area)}, объём ${fmt(info.volume)}
+      ${info.watertight === null ? "" : `, замкнутость: ${info.watertight ? "да" : "нет"}`}.`;
+  } catch (err) {
+    el.textContent = "Анализ меша недоступен: " + err.message;
+  }
 }
 
 function drawModel(canvas, tris) {
@@ -1688,6 +1755,121 @@ function drawModel(canvas, tris) {
     scale *= e.deltaY < 0 ? 1.1 : 0.9;
     render();
   }, { passive: false });
+}
+
+
+/* ---------- смены и учёт времени ---------- */
+
+const TIME_KIND_LABELS = { work: "Работа", break: "Перерыв", travel: "Дорога", other: "Прочее" };
+
+async function renderShiftsTab(body, data) {
+  const pid = data.project.id;
+  const [shiftsData, timeData] = await Promise.all([
+    api(`/api/projects/${pid}/shifts`).catch(() => ({ shifts: [] })),
+    api(`/api/projects/${pid}/time-entries`).catch(() => ({ entries: [], total_minutes: 0 })),
+  ]);
+  const shifts = shiftsData.shifts || [];
+  const entries = timeData.entries || [];
+  const fmtMin = m => `${Math.floor(m / 60)} ч ${m % 60} мин`;
+  body.innerHTML = `
+    <div class="toolbar-row">
+      <button class="btn btn-primary" id="shift-btn">Назначить смену</button>
+      <button class="btn btn-ghost" id="time-btn">Добавить время</button>
+      <span class="muted small">Всего учтено: <b>${fmtMin(timeData.total_minutes || 0)}</b> по объекту.</span>
+    </div>
+    <h3>Смены</h3>
+    ${shifts.length ? shifts.map(sh => `
+      <div class="card doc-row"><div><b>${esc(sh.user_name)}</b> · ${fmtDate(sh.work_date)} · ${esc(sh.start_time)}–${esc(sh.end_time)}
+        ${sh.note ? `<div class="muted small">${esc(sh.note)}</div>` : ""}</div>
+        <div class="actions"><button class="btn btn-bad btn-sm" data-del-shift="${sh.id}">Удалить</button></div></div>`).join("")
+      : `<div class="card empty"><p>Смен пока нет. Назначьте смену сотруднику кнопкой выше.</p></div>`}
+    <h3>Учёт времени</h3>
+    ${entries.length ? entries.map(t => `
+      <div class="card doc-row"><div><b>${esc(t.user_name)}</b> · ${fmtDate(t.work_date)} · ${fmtMin(t.minutes)} (${esc(TIME_KIND_LABELS[t.kind] || t.kind)})
+        ${t.note ? `<div class="muted small">${esc(t.note)}</div>` : ""}</div>
+        <div class="actions"><button class="btn btn-bad btn-sm" data-del-time="${t.id}">Удалить</button></div></div>`).join("")
+      : `<div class="card empty"><p>Записей времени пока нет.</p></div>`}`;
+  document.getElementById("shift-btn").onclick = () => openShiftModal(data);
+  document.getElementById("time-btn").onclick = () => openTimeModal(data, true);
+  body.querySelectorAll("[data-del-shift]").forEach(b => b.onclick = async () => {
+    if (!confirm("Удалить смену?")) return;
+    busy(b, true);
+    try { await api(`/api/shifts/${b.dataset.delShift}`, { method: "DELETE" }); toast("Смена удалена"); renderShiftsTab(body, data); }
+    catch (err) { busy(b, false); toast(err.message, "error"); }
+  });
+  body.querySelectorAll("[data-del-time]").forEach(b => b.onclick = async () => {
+    if (!confirm("Удалить запись времени?")) return;
+    busy(b, true);
+    try { await api(`/api/time-entries/${b.dataset.delTime}`, { method: "DELETE" }); toast("Запись удалена"); renderShiftsTab(body, data); }
+    catch (err) { busy(b, false); toast(err.message, "error"); }
+  });
+}
+
+function openShiftModal(data) {
+  const pid = data.project.id;
+  const people = [...(data.foremen || []), ...(state.me ? [state.me] : [])];
+  const m = openModal(`
+    <h2>Назначить смену</h2><div id="sh-err"></div>
+    <form id="sh-form">
+      <label>Сотрудник<select name="user_id" required>
+        ${people.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></label>
+      <label>Дата<input type="date" name="work_date" required></label>
+      <label>Начало<input type="time" name="start_time" value="08:00"></label>
+      <label>Конец<input type="time" name="end_time" value="17:00"></label>
+      <label>Заметка<input name="note" placeholder="например, бригада А, объект с 8:00"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="sh-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Назначить</button></div>
+    </form>`);
+  const f = m.querySelector("#sh-form");
+  f.work_date.value = new Date().toISOString().slice(0, 10);
+  m.querySelector("#sh-cancel").onclick = closeModal;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/projects/${pid}/shifts`, { method: "POST", body: {
+        user_id: Number(f.user_id.value), work_date: f.work_date.value,
+        start_time: f.start_time.value, end_time: f.end_time.value, note: f.note.value } });
+      closeModal(); toast("Смена назначена"); renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
+}
+
+function openTimeModal(data, ownerMode) {
+  const pid = data.project.id;
+  const isForemanSelf = !ownerMode;
+  const people = isForemanSelf ? [state.me] : [...(data.foremen || []), ...(state.me ? [state.me] : [])];
+  const m = openModal(`
+    <h2>Добавить время</h2><div id="tm-err"></div>
+    <form id="tm-form">
+      ${isForemanSelf ? "" : `<label>Сотрудник<select name="user_id" required>${people.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></label>`}
+      <label>Объект<select name="project_id" required>
+        ${(data.projects || []).map(p => `<option value="${p.id}" ${p.id === pid ? "selected" : ""}>${esc(p.name)}</option>`).join("") || `<option value="${pid}">${esc(data.project.name)}</option>`}
+      </select></label>
+      <label>Дата<input type="date" name="work_date" required></label>
+      <label>Минут<input name="minutes" inputmode="numeric" placeholder="например, 480" required></label>
+      <label>Вид<select name="kind">
+        <option value="work">Работа</option><option value="break">Перерыв</option>
+        <option value="travel">Дорога</option><option value="other">Прочее</option></select></label>
+      <label>Заметка<input name="note"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="tm-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Добавить</button></div>
+    </form>`);
+  const f = m.querySelector("#tm-form");
+  f.work_date.value = new Date().toISOString().slice(0, 10);
+  m.querySelector("#tm-cancel").onclick = closeModal;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    const targetPid = Number(f.project_id.value || pid);
+    try {
+      await api(`/api/projects/${targetPid}/time-entries`, { method: "POST", body: {
+        user_id: isForemanSelf ? state.me.id : Number(f.user_id.value),
+        work_date: f.work_date.value, minutes: f.minutes.value, kind: f.kind.value, note: f.note.value } });
+      closeModal(); toast("Время добавлено");
+      if (ownerMode) renderProject(pid); else renderForeman();
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
 }
 
 /* ---------- владелец: справочник расценок ---------- */

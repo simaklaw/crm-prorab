@@ -392,14 +392,55 @@ def main():
             expect("Пятьдесят тысяч четыреста" in body2, "в печати сумма прописью")
             pg2.close()
 
+            # --- смены и учёт времени ---
+            owner.click('[data-tab="shifts"]')
+            owner.wait_for_selector("#shift-btn")
+            owner.click("#shift-btn")
+            owner.wait_for_selector("#sh-form")
+            owner.select_option('#sh-form select[name="user_id"]', index=0)
+            owner.fill('#sh-form input[name="work_date"]', "2027-02-01")
+            owner.fill('#sh-form input[name="start_time"]', "08:00")
+            owner.fill('#sh-form input[name="end_time"]', "17:00")
+            owner.click('#sh-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("[data-del-shift]")
+            expect("08:00" in owner.locator("#tab-body").inner_text(),
+                   "смена назначена и видна на вкладке")
+            owner.click("#time-btn")
+            owner.wait_for_selector("#tm-form")
+            owner.fill('#tm-form input[name="minutes"]', "480")
+            owner.click('#tm-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("[data-del-time]")
+            expect("8 ч" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+                   "время 480 мин учтено по объекту")
+            shot(owner, "23-shifts-time")
+
+            # --- 3D: загрузить куб OBJ и проверить анализ меша ---
+            owner.click('[data-tab="plans"]')
+            owner.wait_for_selector("#upload-file-btn")
+            owner.click("#upload-file-btn")
+            owner.wait_for_selector("#up-file")
+            owner.set_input_files("#up-file", str(ROOT / "examples" / "cube.obj"))
+            owner.click("#up-send")
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector(".doc-row:has-text('cube.obj') a:has-text('Открыть')")
+            owner.locator(".doc-row:has-text('cube.obj') a:has-text('Открыть')").click()
+            owner.wait_for_selector(".mesh-info")
+            owner.wait_for_function("() => document.querySelector('.mesh-info') && document.querySelector('.mesh-info').textContent.includes('треугольников')")
+            expect("треугольников" in owner.locator(".mesh-info").inner_text(),
+                   "анализ меша показал треугольники/габариты")
+            shot(owner, "24-mesh-viewer")
+
             # --- перезапуск сервера ---
             print("Перезапуск сервера…")
             srv.stop()
             srv.start()
             owner.goto(BASE + "/#/project/1")
             owner.click('[data-tab="docs"]')
-            owner.wait_for_selector(".doc-row")
-            expect(owner.locator(".doc-row").count() == 2, "после перезапуска документы на месте")
+            owner.wait_for_selector(".doc-row a[href^='/documents/']")
+            owner.wait_for_function("() => document.querySelectorAll('.doc-row a[href^=\"/documents/\"]').length === 2")
+            expect(owner.locator(".doc-row a[href^='/documents/']").count() == 2, "после перезапуска документы на месте")
             txt = owner.locator("#tab-body").inner_text().replace("\u00a0", " ")
             expect("50 400" in txt, "после перезапуска сумма 50 400 ₽")
             expect(owner.locator("#doc-btn").is_disabled(),

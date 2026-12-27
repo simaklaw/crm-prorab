@@ -269,6 +269,22 @@ CREATE TABLE IF NOT EXISTS snags (
   author_id INTEGER, author_name TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS shifts (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  work_date TEXT NOT NULL, start_time TEXT NOT NULL DEFAULT '08:00',
+  end_time TEXT NOT NULL DEFAULT '17:00', note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS time_entries (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  work_date TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes > 0),
+  kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('work','break','travel','other')),
+  note TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_events (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   actor_id INTEGER, actor_name TEXT NOT NULL DEFAULT '',
@@ -1720,6 +1736,293 @@ def export_estimate(h, conn, pid):
     h.send_header("X-Content-Type-Options", "nosniff")
     h.end_headers()
     h.wfile.write(data)
+
+
+# ---------- анализ 3D-мешей (trimesh при наличии, иначе встроенный парсер) ----------
+
+def _mesh_stats_builtin(ext, data):
+    """Минимум для OBJ/STL/PLY без trimesh: треугольники, вершины, bbox, объём/площадь по STL/OBJ."""
+    tris = []
+    if ext == "stl":
+        # бинарный STL: 80 заголовок + uint32 count + 50 байт/треугольник
+        if len(data) >= 84:
+            import struct as _st
+            n = _st.unpack_from("<I", data, 80)[0]
+            if 84 + n * 50 == len(data) and n > 0:
+                for i in range(n):
+                    vals = _st.unpack_from("<12fH", data, 84 + i * 50)
+                    tris.append(((vals[3], vals[4], vals[5]), (vals[6], vals[7], vals[8]), (vals[9], vals[10], vals[11])))
+        if not tris:
+            text = data.decode("utf-8", "ignore")
+            verts = []
+            for line in text.splitlines():
+                p = line.strip().split()
+                if len(p) >= 4 and p[0] == "vertex":
+                    verts.append(tuple(float(x) for x in p[1:4]))
+            for i in range(0, len(verts) - 2, 3):
+                tris.append(tuple(verts[i:i + 3]))
+    elif ext == "obj":
+        text = data.decode("utf-8", "ignore")
+        verts = []
+        for line in text.splitlines():
+            p = line.strip().split()
+            if len(p) >= 4 and p[0] == "v":
+                verts.append(tuple(float(x) for x in p[1:4]))
+            elif p and p[0] == "f" and len(p) >= 4:
+                idx = []
+                ok = True
+                for tok in p[1:4]:
+                    try:
+                        ii = int(tok.split("/")[0])
+                    except Exception:
+                        ok = False; break
+                    idx.append(verts[ii - 1] if ii > 0 else verts[len(verts) + ii])
+                if ok:
+                    tris.append(tuple(idx))
+    elif ext == "ply":
+        text = data.decode("utf-8", "ignore")
+        verts, faces, mode = [], [], None
+        for line in text.splitlines():
+            s = line.strip()
+            if s == "end_header":
+                mode = "data"; continue
+            if mode != "data" or not s:
+                continue
+            p = s.split()
+            if len(p) >= 3 and faces == [] and len(verts) >= 0 and _is_float(p[0]):
+                try:
+                    verts.append((float(p[0]), float(p[1]), float(p[2]))); continue
+                except Exception:
+                    pass
+            if p and p[0].isdigit() and len(p) >= 4:
+                try:
+                    faces.append(tuple(int(x) for x in p[1:4]))
+                except Exception:
+                    pass
+        for f in faces:
+            if all(0 <= i < len(verts) for i in f):
+                tris.append(tuple(verts[i] for i in f))
+    if not tris:
+        raise ApiError(400, "Не удалось разобрать треугольники модели (поддерживаются OBJ/STL/PLY; GLB — только скачать)")
+    allv = [v for t in tris for v in t]
+    mins = [min(v[i] for v in allv) for i in range(3)]
+    maxs = [max(v[i] for v in allv) for i in range(3)]
+    dims = [maxs[i] - mins[i] for i in range(3)]
+    area = 0.0; vol6 = 0.0
+    for a, b, c in tris:
+        ux, uy, uz = b[0]-a[0], b[1]-a[1], b[2]-a[2]
+        vx, vy, vz = c[0]-a[0], c[1]-a[1], c[2]-a[2]
+        cx, cy, cz = uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx
+        area += 0.5 * (cx*cx + cy*cy + cz*cz) ** 0.5
+        vol6 += (a[0]*(b[1]*c[2]-b[2]*c[1]) - a[1]*(b[0]*c[2]-b[2]*c[0]) + a[2]*(b[0]*c[1]-b[1]*c[0]))
+    return {
+        "engine": "builtin", "triangles": len(tris),
+        "vertices": len({v for v in allv}),
+        "bounds_min": [round(x, 6) for x in mins], "bounds_max": [round(x, 6) for x in maxs],
+        "dimensions": [round(x, 6) for x in dims],
+        "surface_area": round(area, 6), "volume": round(abs(vol6) / 6.0, 6),
+        "watertight": None,
+    }
+
+
+def _is_float(s):
+    try:
+        float(s); return True
+    except Exception:
+        return False
+
+
+def _mesh_stats(ext, data):
+    # trimesh — основной путь, если установлен (см. requirements.txt, опционально).
+    try:
+        import trimesh  # type: ignore
+        import io as _io
+        loaded = trimesh.load(_io.BytesIO(data), file_type=ext, process=False)
+        meshes = []
+        if hasattr(loaded, "geometry"):
+            meshes = list(loaded.geometry.values())
+        elif isinstance(loaded, (list, tuple)):
+            meshes = list(loaded)
+        else:
+            meshes = [loaded]
+        faces = sum(len(m.faces) for m in meshes if hasattr(m, "faces"))
+        verts = sum(len(m.vertices) for m in meshes if hasattr(m, "vertices"))
+        if faces == 0:
+            raise ValueError("нет треугольников")
+        # scene bounds/volume: суммируем по мешам
+        mins = [float("inf")] * 3; maxs = [float("-inf")] * 3
+        area = 0.0; vol = 0.0; watertight = True
+        for m in meshes:
+            if not hasattr(m, "bounds"):
+                continue
+            for i in range(3):
+                mins[i] = min(mins[i], float(m.bounds[0][i])); maxs[i] = max(maxs[i], float(m.bounds[1][i]))
+            area += float(getattr(m, "area", 0.0) or 0.0)
+            try:
+                vol += abs(float(m.volume))
+            except Exception:
+                pass
+            watertight = watertight and bool(getattr(m, "is_watertight", True))
+        return {
+            "engine": "trimesh", "triangles": int(faces), "vertices": int(verts),
+            "bounds_min": [round(x, 6) for x in mins], "bounds_max": [round(x, 6) for x in maxs],
+            "dimensions": [round(maxs[i]-mins[i], 6) for i in range(3)],
+            "surface_area": round(area, 6), "volume": round(vol, 6),
+            "watertight": bool(watertight),
+        }
+    except ImportError:
+        return _mesh_stats_builtin(ext, data)
+    except ApiError:
+        raise
+    except Exception:
+        # trimesh не справился с файлом — пробуем встроенный парсер, иначе честная ошибка
+        return _mesh_stats_builtin(ext, data)
+
+
+@route("GET", r"/api/files/(?P<fid>\d+)/mesh-info")
+def file_mesh_info(h, conn, fid):
+    user = h.require_user(conn)
+    row = _get_file_checked(conn, user, fid)
+    if row["kind"] != "model3d":
+        raise ApiError(400, "Анализ меша доступен только для 3D-моделей")
+    ext = Path(row["name"]).suffix.lower().lstrip(".")
+    if ext not in ("obj", "stl", "ply"):
+        raise ApiError(400, "Для GLB/GLTF браузерный анализ не выполняется: скачайте файл и откройте в BIM-программе")
+    stats = _mesh_stats(ext, bytes(row["data"]))
+    stats.update({"file_id": row["id"], "name": row["name"], "size_bytes": row["size_bytes"]})
+    h.send_json(stats)
+
+
+# ---------- смены и учёт времени (идеи pyworkforce / solidtime / kimai, своя лёгкая модель) ----------
+
+def _valid_time_str(s, field="Время"):
+    s = str(s or "").strip()
+    if not re.match(r"^\d{2}:\d{2}$", s):
+        raise ApiError(400, f"Поле «{field}» укажите в формате ЧЧ:ММ")
+    hh, mm = int(s[:2]), int(s[3:5])
+    if hh > 23 or mm > 59:
+        raise ApiError(400, f"Поле «{field}» не является существующим временем")
+    return s
+
+
+def _project_member(conn, user, pid):
+    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                     (int(pid), user["company_id"])).fetchone()
+    if not p:
+        raise ApiError(404, "Объект не найден")
+    return p
+
+
+def _shift_user(conn, company_id, uid, field="Сотрудник"):
+    u = conn.execute("SELECT * FROM users WHERE id=? AND company_id=? AND is_active=1",
+                     (uid, company_id)).fetchone()
+    if not u:
+        raise ApiError(400, f"Выберите {field.lower()} — активного сотрудника компании")
+    return u
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/shifts")
+def list_shifts(h, conn, pid):
+    user = h.require_user(conn)
+    p = _project_member(conn, user, pid)
+    rows = conn.execute(
+        "SELECT s.*, u.name user_name FROM shifts s JOIN users u ON u.id=s.user_id"
+        " WHERE s.project_id=? ORDER BY s.work_date DESC, s.start_time, s.id DESC", (p["id"],)).fetchall()
+    h.send_json({"shifts": [dict(r) for r in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/shifts")
+def create_shift(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    p = _project_member(conn, user, pid)
+    body = h.json_body()
+    target = _shift_user(conn, p["company_id"], body.get("user_id"))
+    work_date = valid_date_str(body.get("work_date"), "Дата смены")
+    start_t = _valid_time_str(body.get("start_time") or "08:00", "Начало смены")
+    end_t = _valid_time_str(body.get("end_time") or "17:00", "Конец смены")
+    if end_t <= start_t:
+        raise ApiError(400, "Конец смены должен быть позже начала (ночные смены пока не поддерживаются)")
+    note = str(body.get("note") or "").strip()[:500]
+    cur = conn.execute(
+        "INSERT INTO shifts (company_id, project_id, user_id, work_date, start_time, end_time, note, created_by, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (p["company_id"], p["id"], target["id"], work_date, start_t, end_t, note, user["id"], now_iso()))
+    log_audit(conn, user, "shift_created", "shift", cur.lastrowid,
+              f"{target['name']}: {work_date} {start_t}–{end_t}", project_id=p["id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid}, status=201)
+
+
+@route("DELETE", r"/api/shifts/(?P<sid>\d+)")
+def delete_shift(h, conn, sid):
+    user = h.require_user(conn, "owner")
+    row = conn.execute("SELECT * FROM shifts WHERE id=? AND company_id=?",
+                       (int(sid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Смена не найдена")
+    conn.execute("DELETE FROM shifts WHERE id=?", (row["id"],))
+    log_audit(conn, user, "shift_deleted", "shift", row["id"], f"Смена {row['work_date']} удалена",
+              project_id=row["project_id"])
+    conn.commit()
+    h.send_json({"ok": True})
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/time-entries")
+def list_time_entries(h, conn, pid):
+    user = h.require_user(conn)
+    p = _project_member(conn, user, pid)
+    rows = conn.execute(
+        "SELECT t.*, u.name user_name FROM time_entries t JOIN users u ON u.id=t.user_id"
+        " WHERE t.project_id=? ORDER BY t.work_date DESC, t.id DESC", (p["id"],)).fetchall()
+    total = conn.execute("SELECT COALESCE(SUM(minutes),0) m FROM time_entries WHERE project_id=?",
+                         (p["id"],)).fetchone()["m"]
+    h.send_json({"entries": [dict(r) for r in rows], "total_minutes": int(total)})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/time-entries")
+def create_time_entry(h, conn, pid):
+    user = h.require_user(conn)
+    p = _project_member(conn, user, pid)
+    body = h.json_body()
+    # Владелец может вести время за сотрудника; прораб — только за себя.
+    if user["role"] == "owner":
+        target = _shift_user(conn, p["company_id"], body.get("user_id") or user["id"])
+    else:
+        target = user
+    work_date = valid_date_str(body.get("work_date"), "Дата")
+    raw_min = body.get("minutes")
+    try:
+        minutes = int(str(raw_min).strip())
+    except Exception:
+        raise ApiError(400, "Минуты укажите целым числом больше нуля")
+    if minutes <= 0 or minutes > 24 * 60:
+        raise ApiError(400, "Минуты должны быть от 1 до 1440 за одну запись")
+    kind = str(body.get("kind") or "work").strip()
+    if kind not in ("work", "break", "travel", "other"):
+        raise ApiError(400, "Вид записи: работа, перерыв, дорога или прочее")
+    note = str(body.get("note") or "").strip()[:500]
+    cur = conn.execute(
+        "INSERT INTO time_entries (company_id, project_id, user_id, work_date, minutes, kind, note, created_by, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (p["company_id"], p["id"], target["id"], work_date, minutes, kind, note, user["id"], now_iso()))
+    log_audit(conn, user, "time_entry_created", "time_entry", cur.lastrowid,
+              f"{target['name']}: {work_date}, {minutes} мин ({kind})", project_id=p["id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid, "minutes": minutes}, status=201)
+
+
+@route("DELETE", r"/api/time-entries/(?P<tid>\d+)")
+def delete_time_entry(h, conn, tid):
+    user = h.require_user(conn, "owner")
+    row = conn.execute("SELECT * FROM time_entries WHERE id=? AND company_id=?",
+                       (int(tid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Запись времени не найдена")
+    conn.execute("DELETE FROM time_entries WHERE id=?", (row["id"],))
+    log_audit(conn, user, "time_entry_deleted", "time_entry", row["id"],
+              f"Запись {row['work_date']} ({row['minutes']} мин) удалена", project_id=row["project_id"])
+    conn.commit()
+    h.send_json({"ok": True})
 
 
 # ---------- справочник расценок, файлы объекта, дефекты ----------
