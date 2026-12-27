@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+*.sqlite3-wal
+*.sqlite3-shm
+tests/browser-server.log
+.DS_Store

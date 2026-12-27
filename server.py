@@ -1,0 +1,1499 @@
+#!/usr/bin/env python3
+"""Локальная веб-CRM для небольшой строительной компании.
+
+Запуск: python -B server.py --host 127.0.0.1 --port 8765 --db ./demo.sqlite3
+Деньги хранятся в копейках (INTEGER), количество — в тысячных долях (INTEGER).
+Округление суммы строки до копеек выполняется только на сервере.
+"""
+import argparse
+import base64
+import csv
+import hashlib
+import hmac
+import html
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+
+DB_PATH = None  # устанавливается в make_server()
+_write_lock = threading.Lock()
+
+
+class ApiError(Exception):
+    def __init__(self, status, message, **extra):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.extra = extra
+
+
+# ---------- деньги и количества ----------
+
+def parse_decimal(raw, field):
+    if raw is None:
+        raise ApiError(400, f"Поле «{field}» пустое")
+    s = str(raw).strip().replace("\u00a0", "").replace(" ", "").replace(",", ".")
+    if s == "":
+        raise ApiError(400, f"Поле «{field}» пустое")
+    try:
+        d = Decimal(s)
+    except InvalidOperation:
+        raise ApiError(400, f"«{raw}» — не число в поле «{field}»")
+    if not d.is_finite():
+        raise ApiError(400, f"«{raw}» — не число в поле «{field}»")
+    return d
+
+
+def qty_to_milli(raw, field="Количество"):
+    d = parse_decimal(raw, field)
+    if d <= 0:
+        raise ApiError(400, f"«{field}» должно быть больше нуля")
+    if d.as_tuple().exponent < -3:
+        raise ApiError(400, f"«{field}»: не более трёх знаков после запятой")
+    return int(d * 1000)
+
+
+def price_to_kop(raw, field="Цена"):
+    d = parse_decimal(raw, field)
+    if d <= 0:
+        raise ApiError(400, f"«{field}» должна быть больше нуля (пустая цена не заменяется нулём)")
+    if d.as_tuple().exponent < -2:
+        raise ApiError(400, f"«{field}»: не более двух знаков после запятой (копейки)")
+    return int(d * 100)
+
+
+def line_amount_kop(qty_milli, price_kop):
+    # round half up до копеек: qty(тыс.) * price(коп) / 1000
+    return (qty_milli * price_kop + 500) // 1000
+
+
+def fmt_money(kop):
+    rub, k = divmod(kop, 100)
+    s = f"{rub:,}".replace(",", "\u00a0")
+    return f"{s},{k:02d}\u00a0₽"
+
+
+def fmt_qty(milli):
+    d = (Decimal(milli) / 1000).normalize()
+    s = format(d, "f")
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s.replace(".", ",")
+
+
+def _plural(n, forms):
+    n = abs(int(n)) % 100
+    if 11 <= n <= 19:
+        return forms[2]
+    d = n % 10
+    if d == 1:
+        return forms[0]
+    if 2 <= d <= 4:
+        return forms[1]
+    return forms[2]
+
+
+_ONES_M = ["", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять"]
+_ONES_F = ["", "одна", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять"]
+_TEENS = ["десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
+          "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать"]
+_TENS = ["", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят",
+         "семьдесят", "восемьдесят", "девяносто"]
+_HUNDREDS = ["", "сто", "двести", "триста", "четыреста", "пятьсот", "шестьсот",
+             "семьсот", "восемьсот", "девятьсот"]
+
+
+def _three_digits_words(n, feminine):
+    parts = []
+    h, rest = divmod(int(n), 100)
+    if h:
+        parts.append(_HUNDREDS[h])
+    if 10 <= rest <= 19:
+        parts.append(_TEENS[rest - 10])
+    else:
+        t, o = divmod(rest, 10)
+        if t:
+            parts.append(_TENS[t])
+        if o:
+            parts.append((_ONES_F if feminine else _ONES_M)[o])
+    return parts
+
+
+def amount_in_words(kop):
+    """Сумма прописью по-русски, напр.: «Пятьдесят тысяч четыреста рублей 00 копеек»."""
+    rub = int(kop) // 100
+    k = int(kop) % 100
+    if rub == 0:
+        rub_words = "ноль"
+    else:
+        parts = []
+        scales = [(1_000_000_000, ("миллиард", "миллиарда", "миллиардов"), False),
+                  (1_000_000, ("миллион", "миллиона", "миллионов"), False),
+                  (1_000, ("тысяча", "тысячи", "тысяч"), True)]
+        n = rub
+        for value, forms, feminine in scales:
+            chunk, n = divmod(n, value)
+            if chunk:
+                parts.extend(_three_digits_words(chunk, feminine))
+                parts.append(_plural(chunk, forms))
+        if n:
+            parts.extend(_three_digits_words(n, False))
+        rub_words = " ".join(parts)
+    text = (f"{rub_words} {_plural(rub, ('рубль', 'рубля', 'рублей'))} "
+            f"{k:02d} {_plural(k, ('копейка', 'копейки', 'копеек'))}")
+    return text[:1].upper() + text[1:]
+
+
+def task_progress(plan_milli, accepted_milli, due_date):
+    """Процент выполнения плана и флаг просрочки для карточек задач."""
+    pct = round(accepted_milli * 100.0 / plan_milli, 1) if plan_milli else 0.0
+    today = datetime.now(timezone.utc).date().isoformat()
+    overdue = bool(due_date and due_date < today and accepted_milli < plan_milli)
+    return pct, overdue
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---------- база ----------
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS companies (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  inn TEXT NOT NULL DEFAULT '', customer_name TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  username TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('owner','foreman')),
+  salt TEXT NOT NULL, password_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+  UNIQUE (company_id, name)
+);
+CREATE TABLE IF NOT EXISTS estimate_items (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL, unit TEXT NOT NULL,
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  price_kop INTEGER NOT NULL CHECK (price_kop > 0),
+  source_row INTEGER, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS imports (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+  fingerprint TEXT NOT NULL, filename TEXT NOT NULL, added INTEGER NOT NULL,
+  created_at TEXT NOT NULL, UNIQUE (project_id, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+  estimate_item_id INTEGER NOT NULL REFERENCES estimate_items(id),
+  assignee_id INTEGER NOT NULL REFERENCES users(id),
+  due_date TEXT NOT NULL, plan_milli INTEGER NOT NULL CHECK (plan_milli > 0),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reports (
+  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
+  author_id INTEGER NOT NULL REFERENCES users(id),
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  comment TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','accepted','returned')),
+  accepted_milli INTEGER, decision_comment TEXT NOT NULL DEFAULT '',
+  invoiced_milli INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, decided_at TEXT
+);
+CREATE TABLE IF NOT EXISTS doc_batches (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+  request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS documents (
+  id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES doc_batches(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  kind TEXT NOT NULL CHECK (kind IN ('act','invoice')),
+  number TEXT NOT NULL, total_kop INTEGER NOT NULL, created_at TEXT NOT NULL,
+  company_name_snapshot TEXT, company_inn_snapshot TEXT, customer_name_snapshot TEXT,
+  project_name_snapshot TEXT, project_address_snapshot TEXT,
+  UNIQUE (company_id, kind, number)
+);
+CREATE TABLE IF NOT EXISTS document_lines (
+  id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id),
+  report_id INTEGER NOT NULL REFERENCES reports(id),
+  description TEXT NOT NULL, unit TEXT NOT NULL,
+  qty_milli INTEGER NOT NULL, price_kop INTEGER NOT NULL, amount_kop INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  actor_id INTEGER, actor_name TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL, entity TEXT NOT NULL DEFAULT '', entity_id INTEGER,
+  project_id INTEGER, details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
+"""
+
+
+_MIGRATIONS = [
+    ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
+    ("reports", "decided_by", "INTEGER"),
+    ("documents", "company_name_snapshot", "TEXT"),
+    ("documents", "company_inn_snapshot", "TEXT"),
+    ("documents", "customer_name_snapshot", "TEXT"),
+    ("documents", "project_name_snapshot", "TEXT"),
+    ("documents", "project_address_snapshot", "TEXT"),
+]
+
+
+def ensure_columns(conn):
+    """Добавляет новые колонки в существующие базы (для старых demo.sqlite3)."""
+    for table, col, ddl in _MIGRATIONS:
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        if col not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    conn.commit()
+
+
+def log_audit(conn, user, action, entity, entity_id=None, details="", project_id=None):
+    """Журнал действий: кто, что и когда. Ошибки журнала не ломают операцию."""
+    try:
+        conn.execute(
+            "INSERT INTO audit_events (company_id, actor_id, actor_name, action, entity,"
+            " entity_id, project_id, details, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], user["id"], user.get("name", ""), action, entity,
+             entity_id, project_id, (details or "")[:500], now_iso()))
+    except sqlite3.Error:
+        pass
+
+
+def connect():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
+def hash_password(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 120_000).hex()
+
+
+def seed(conn):
+    """Учебные данные. Идемпотентно: повторный запуск ничего не размножает."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO companies (id, name, inn, customer_name) VALUES (1, ?, ?, ?)",
+            ("Учебная строительная компания", "0000000000", "Частный заказчик (демо)"))
+        conn.execute("INSERT OR IGNORE INTO projects (id, company_id, name, address) "
+                     "VALUES (1, 1, 'Дом', 'Учебный участок, 1')")
+        for username, name, role, password in (
+            ("owner", "Анна Смирнова", "owner", "owner123"),
+            ("prorab", "Иван Петров", "foreman", "prorab123"),
+        ):
+            if not conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+                salt = secrets.token_hex(16)
+                conn.execute("INSERT INTO users (company_id, username, name, role, salt, password_hash) "
+                             "VALUES (1,?,?,?,?,?)",
+                             (username, name, role, salt, hash_password(password, salt)))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+# ---------- импорт сметы ----------
+
+HEADER_HINTS = {
+    "name": ("наименование", "название", "работа", "работы", "name", "описание"),
+    "unit": ("единица", "ед", "ед.", "ед.изм", "unit", "единица измерения"),
+    "qty": ("количество", "кол-во", "объем", "объём", "qty", "quantity"),
+    "price": ("цена", "ставка", "price", "расценка", "цена за единицу"),
+}
+
+
+def parse_grid(filename, data):
+    ext = Path(filename).suffix.lower()
+    if ext == ".xls":
+        raise ApiError(400, "Старый формат XLS не поддерживается. Откройте файл в табличном "
+                            "редакторе (Excel или LibreOffice Calc) и сохраните копию в формате "
+                            "XLSX, затем загрузите её.")
+    if ext in (".csv", ".txt"):
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            try:
+                text = data.decode("cp1251")
+            except UnicodeDecodeError:
+                raise ApiError(400, "Не удалось прочитать CSV: кодировка не UTF-8 и не Windows-1251")
+        first = next((ln for ln in text.splitlines() if ln.strip()), "")
+        delim = max((";", ",", "\t"), key=first.count)
+        rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text), delimiter=delim)]
+        rows = [r for r in rows if any(c != "" for c in r)]
+        return rows
+    if ext == ".xlsx":
+        try:
+            import openpyxl
+        except ImportError:
+            raise ApiError(500, "Для XLSX нужен пакет openpyxl: pip install openpyxl")
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        except Exception:
+            raise ApiError(400, "Не удалось открыть XLSX. Проверьте, что файл не повреждён.")
+        ws = wb.active
+        rows = []
+        for row in ws.iter_rows(values_only=True):
+            cells = []
+            for v in row:
+                if v is None:
+                    cells.append("")
+                elif isinstance(v, float) and v.is_integer():
+                    cells.append(str(int(v)))
+                else:
+                    cells.append(str(v).strip())
+            if any(c != "" for c in cells):
+                rows.append(cells)
+        wb.close()
+        return rows
+    raise ApiError(400, "Поддерживаются файлы CSV и XLSX")
+
+
+def guess_mapping(rows):
+    """Возвращает (mapping, has_header). Индексы колонок 0-based."""
+    if not rows:
+        return {"name": None, "unit": None, "qty": None, "price": None}, False
+    head = [c.lower().replace("ё", "е").strip() for c in rows[0]]
+    mapping = {}
+    for field, hints in HEADER_HINTS.items():
+        idx = None
+        for i, c in enumerate(head):
+            if any(h in c for h in hints):
+                idx = i
+                break
+        mapping[field] = idx
+    has_header = mapping["name"] is not None and mapping["unit"] is not None
+    if not has_header:
+        mapping = {k: None for k in HEADER_HINTS}
+    return mapping, has_header
+
+
+def validate_mapping(mapping, width):
+    if not isinstance(mapping, dict):
+        raise ApiError(400, "Не задано сопоставление колонок")
+    out = {}
+    for field in ("name", "unit", "qty", "price"):
+        v = mapping.get(field)
+        if v is None or v == "":
+            raise ApiError(400, f"Сопоставьте колонку «{ {'name':'Наименование','unit':'Единица','qty':'Количество','price':'Цена'}[field] }»")
+        v = int(v)
+        if not (0 <= v < width):
+            raise ApiError(400, "Сопоставление указывает на несуществующую колонку")
+        out[field] = v
+    if len(set(out.values())) != 4:
+        raise ApiError(400, "Каждая из четырёх колонок должна быть сопоставлена с разной колонкой файла")
+    return out
+
+
+def validate_rows(rows, mapping, has_header):
+    result = []
+    start = 1 if has_header else 0
+    for i in range(start, len(rows)):
+        row = rows[i]
+        row_num = i + 1  # номер исходной строки файла, 1-based
+        get = lambda f: row[mapping[f]] if mapping[f] < len(row) else ""
+        errors = []
+        name, unit = get("name").strip(), get("unit").strip()
+        if not name:
+            errors.append("Наименование обязательно")
+        if not unit:
+            errors.append("Единица обязательна")
+        qty_milli = price_kop = amount = None
+        raw_qty, raw_price = get("qty").strip(), get("price").strip()
+        try:
+            qty_milli = qty_to_milli(raw_qty)
+        except ApiError as e:
+            errors.append(e.message)
+        if raw_price == "":
+            errors.append("Цена не указана: пустая цена не заменяется нулём")
+        else:
+            try:
+                price_kop = price_to_kop(raw_price)
+            except ApiError as e:
+                errors.append(e.message)
+        if qty_milli is not None and price_kop is not None:
+            amount = line_amount_kop(qty_milli, price_kop)
+        result.append({
+            "row_num": row_num, "name": name, "unit": unit,
+            "qty": raw_qty, "price": raw_price,
+            "qty_milli": qty_milli, "price_kop": price_kop,
+            "amount_kop": amount, "errors": errors, "ok": not errors,
+        })
+    return result
+
+
+def import_fingerprint(data, mapping):
+    return hashlib.sha256(data + b"|" + json.dumps(mapping, sort_keys=True).encode()).hexdigest()
+
+
+def decode_upload(body):
+    filename = body.get("filename") or "file.csv"
+    try:
+        data = base64.b64decode(body.get("content_b64") or "", validate=True)
+    except Exception:
+        raise ApiError(400, "Не удалось прочитать содержимое файла")
+    if not data:
+        raise ApiError(400, "Файл пуст")
+    if len(data) > 10 * 1024 * 1024:
+        raise ApiError(400, "Файл больше 10 МБ")
+    return filename, data
+
+
+# ---------- сервер ----------
+
+class App:
+    def __init__(self):
+        self.routes = []
+
+    def dispatch(self, method, path, handler):
+        for m, rx, fn in self.routes:
+            mt = rx.match(path)
+            if mt and m == method:
+                return fn(handler, **mt.groupdict())
+        raise ApiError(404, "Не найдено")
+
+
+app = App()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "CRMPro prorab/2.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # --- утилиты ---
+    def json_body(self):
+        raw = getattr(self, "_body", b"") or b"{}"
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise ApiError(400, "Некорректный JSON")
+
+    def raw_body(self, limit):
+        raw = getattr(self, "_body", b"")
+        if not raw:
+            raise ApiError(400, "Пустое тело запроса")
+        if len(raw) > limit:
+            raise ApiError(413, "Слишком большой файл")
+        return raw
+
+    def send_json(self, obj, status=200, headers=None):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if status >= 400:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_html(self, text, status=200):
+        data = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def current_user(self, conn):
+        cookie = SimpleCookie(self.headers.get("Cookie") or "")
+        morsel = cookie.get("crm_session")
+        if not morsel:
+            return None
+        row = conn.execute(
+            "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token=?",
+            (morsel.value,)).fetchone()
+        return dict(row) if row else None
+
+    def require_user(self, conn, role=None):
+        user = self.current_user(conn)
+        if not user:
+            raise ApiError(401, "Нужно войти в систему")
+        if user.get("is_active", 1) == 0:
+            raise ApiError(403, "Учётная запись отключена. Обратитесь к владельцу компании.")
+        if role and user["role"] != role:
+            raise ApiError(403, "Недостаточно прав: действие доступно только роли «%s»" %
+                         ("владелец" if role == "owner" else "прораб"))
+        return user
+
+    def handle_request(self, method):
+        path = urlparse(self.path).path
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 25 * 1024 * 1024:
+                raise ApiError(413, "Слишком большой запрос")
+            # Тело читаем всегда, даже если endpoint вернёт 403/404:
+            # иначе непрочитанные байты ломают следующий запрос на keep-alive соединении.
+            self._body = self.rfile.read(length) if length else b""
+            app.dispatch(method, path, self)
+        except ApiError as e:
+            self.send_json({"error": e.message, **e.extra}, status=e.status)
+        except BrokenPipeError:
+            pass
+        except Exception as e:
+            self.send_json({"error": f"Внутренняя ошибка: {e}"}, status=500)
+
+    def do_GET(self):
+        self.handle_request("GET")
+
+    def do_POST(self):
+        self.handle_request("POST")
+
+    def do_PATCH(self):
+        self.handle_request("PATCH")
+
+
+def with_conn(fn):
+    def wrapped(handler, **kw):
+        conn = connect()
+        try:
+            return fn(handler, conn, **kw)
+        finally:
+            conn.close()
+    return wrapped
+
+
+def route(method, pattern):
+    def deco(fn):
+        app.routes.append((method, re.compile("^" + pattern + "$"), with_conn(fn)))
+        return fn
+    return deco
+
+
+# ---------- статические файлы ----------
+
+@route("GET", r"/")
+def index(h, conn):
+    h.send_html((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+
+
+@route("GET", r"/static/(?P<name>[A-Za-z0-9_.\-]+)")
+def static_file(h, conn, name):
+    p = STATIC_DIR / name
+    if not p.is_file() or not p.resolve().is_relative_to(STATIC_DIR):
+        raise ApiError(404, "Файл не найден")
+    types = {".js": "text/javascript", ".css": "text/css", ".html": "text/html",
+             ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
+    data = p.read_bytes()
+    h.send_response(200)
+    h.send_header("Content-Type", types.get(p.suffix, "application/octet-stream") + "; charset=utf-8")
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
+
+
+# ---------- аутентификация ----------
+
+@route("POST", r"/api/login")
+def login(h, conn):
+    body = h.json_body()
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    if not row or not hmac.compare_digest(row["password_hash"], hash_password(password, row["salt"])):
+        raise ApiError(401, "Неверный логин или пароль. Для демо: owner / owner123 или prorab / prorab123")
+    if "is_active" in row.keys() and row["is_active"] == 0:
+        raise ApiError(403, "Учётная запись отключена. Обратитесь к владельцу компании.")
+    token = secrets.token_urlsafe(32)
+    conn.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)",
+                 (token, row["id"], now_iso()))
+    conn.commit()
+    h.send_json({"user": public_user(row)}, headers={
+        "Set-Cookie": f"crm_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"})
+
+
+@route("POST", r"/api/logout")
+def logout(h, conn):
+    cookie = SimpleCookie(h.headers.get("Cookie") or "")
+    m = cookie.get("crm_session")
+    if m:
+        conn.execute("DELETE FROM sessions WHERE token=?", (m.value,))
+        conn.commit()
+    h.send_json({"ok": True}, headers={"Set-Cookie": "crm_session=; Path=/; HttpOnly; Max-Age=0"})
+
+
+def public_user(row):
+    return {"id": row["id"], "username": row["username"], "name": row["name"],
+            "role": row["role"], "company_id": row["company_id"]}
+
+
+@route("GET", r"/api/me")
+def me(h, conn):
+    user = h.current_user(conn)
+    if not user:
+        h.send_json({"user": None})
+        return
+    company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
+    h.send_json({"user": public_user(user), "company": dict(company)})
+
+
+# ---------- обзор и объекты ----------
+
+def project_totals(conn, project_id):
+    est = conn.execute("SELECT qty_milli, price_kop FROM estimate_items WHERE project_id=?",
+                       (project_id,)).fetchall()
+    estimate_kop = sum(line_amount_kop(r["qty_milli"], r["price_kop"]) for r in est)
+    inv = conn.execute("SELECT COALESCE(SUM(total_kop),0) s FROM documents "
+                       "WHERE project_id=? AND kind='invoice'", (project_id,)).fetchone()["s"]
+    acc_rows = conn.execute(
+        "SELECT r.accepted_milli, r.invoiced_milli, e.price_kop FROM reports r "
+        "JOIN tasks t ON t.id=r.task_id JOIN estimate_items e ON e.id=t.estimate_item_id "
+        "WHERE t.project_id=? AND r.status='accepted'", (project_id,)).fetchall()
+    accepted_kop = sum(line_amount_kop(r["accepted_milli"] or 0, r["price_kop"]) for r in acc_rows)
+    unbilled_kop = sum(line_amount_kop((r["accepted_milli"] or 0) - r["invoiced_milli"], r["price_kop"])
+                       for r in acc_rows if (r["accepted_milli"] or 0) > r["invoiced_milli"])
+    return estimate_kop, inv, accepted_kop, unbilled_kop
+
+
+@route("GET", r"/api/overview")
+def overview(h, conn):
+    user = h.require_user(conn, "owner")
+    projects = conn.execute("SELECT * FROM projects WHERE company_id=? ORDER BY id",
+                            (user["company_id"],)).fetchall()
+    out = []
+    for p in projects:
+        est_kop, inv_kop, acc_kop, unb_kop = project_totals(conn, p["id"])
+        cnt = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM estimate_items WHERE project_id=?) items,"
+            " (SELECT COUNT(*) FROM tasks WHERE project_id=?) tasks,"
+            " (SELECT COUNT(*) FROM reports r JOIN tasks t ON t.id=r.task_id"
+            "  WHERE t.project_id=? AND r.status='submitted') pending",
+            (p["id"], p["id"], p["id"])).fetchone()
+        out.append({**dict(p), "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
+                    "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
+                    "items_count": cnt["items"], "tasks_count": cnt["tasks"],
+                    "pending_reports": cnt["pending"]})
+    h.send_json({"projects": out})
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)")
+def project_detail(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    pid = int(pid)
+    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                     (pid, user["company_id"])).fetchone()
+    if not p:
+        raise ApiError(404, "Объект не найден")
+    est_kop, inv_kop, acc_kop, unb_kop = project_totals(conn, pid)
+    items = [dict(r, amount_kop=line_amount_kop(r["qty_milli"], r["price_kop"]))
+             for r in conn.execute("SELECT * FROM estimate_items WHERE project_id=? ORDER BY id", (pid,))]
+    tasks = []
+    for t in conn.execute(
+            "SELECT t.*, e.name item_name, e.unit, e.price_kop, u.name assignee_name "
+            "FROM tasks t JOIN estimate_items e ON e.id=t.estimate_item_id "
+            "JOIN users u ON u.id=t.assignee_id WHERE t.project_id=? ORDER BY t.id", (pid,)):
+        sums = conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN status!='returned' THEN qty_milli ELSE 0 END),0) submitted,"
+            " COALESCE(SUM(COALESCE(accepted_milli,0)),0) accepted,"
+            " COALESCE(SUM(invoiced_milli),0) invoiced FROM reports WHERE task_id=?", (t["id"],)).fetchone()
+        _pct, _ov = task_progress(t["plan_milli"], sums["accepted"], t["due_date"])
+        tasks.append({**dict(t), "submitted_milli": sums["submitted"],
+                      "accepted_milli": sums["accepted"], "invoiced_milli": sums["invoiced"],
+                      "remaining_milli": t["plan_milli"] - sums["accepted"],
+                      "progress_pct": _pct, "overdue": _ov})
+    reports = [dict(r) for r in conn.execute(
+        "SELECT r.*, t.project_id, e.name item_name, e.unit, e.price_kop, u.name author_name, "
+        "dec.name decider_name "
+        "FROM reports r JOIN tasks t ON t.id=r.task_id "
+        "JOIN estimate_items e ON e.id=t.estimate_item_id JOIN users u ON u.id=r.author_id "
+        "LEFT JOIN users dec ON dec.id=r.decided_by "
+        "WHERE t.project_id=? ORDER BY r.id DESC", (pid,))]
+    docs = [dict(r) for r in conn.execute(
+        "SELECT * FROM documents WHERE project_id=? ORDER BY id", (pid,))]
+    foremen = [dict(r) for r in conn.execute(
+        "SELECT id, name, username FROM users WHERE company_id=? AND role='foreman' ORDER BY id",
+        (user["company_id"],))]
+    company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
+    h.send_json({"project": dict(p), "company": dict(company),
+                 "estimate": items, "tasks": tasks, "reports": reports,
+                 "documents": docs, "foremen": foremen,
+                 "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
+                 "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop})
+
+
+# ---------- импорт ----------
+
+def get_project_owner(conn, h, pid):
+    user = h.require_user(conn, "owner")
+    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                     (int(pid), user["company_id"])).fetchone()
+    if not p:
+        raise ApiError(404, "Объект не найден")
+    return user, p
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/estimate/parse")
+def import_parse(h, conn, pid):
+    get_project_owner(conn, h, pid)
+    filename, data = decode_upload(h.json_body())
+    rows = parse_grid(filename, data)
+    if not rows:
+        raise ApiError(400, "В файле нет строк")
+    mapping, has_header = guess_mapping(rows)
+    h.send_json({"filename": filename, "rows_preview": rows[:30], "total_rows": len(rows),
+                 "width": max(len(r) for r in rows), "suggested_mapping": mapping,
+                 "has_header": has_header})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/estimate/preview")
+def import_preview(h, conn, pid):
+    _, p = get_project_owner(conn, h, pid)
+    body = h.json_body()
+    filename, data = decode_upload(body)
+    rows = parse_grid(filename, data)
+    width = max((len(r) for r in rows), default=0)
+    mapping = validate_mapping(body.get("mapping"), width)
+    has_header = bool(body.get("has_header"))
+    checked = validate_rows(rows, mapping, has_header)
+    valid = [r for r in checked if r["ok"]]
+    fp = import_fingerprint(data, mapping)
+    dup = conn.execute("SELECT * FROM imports WHERE project_id=? AND fingerprint=?",
+                       (p["id"], fp)).fetchone()
+    h.send_json({
+        "rows": checked, "valid_count": len(valid), "invalid_count": len(checked) - len(valid),
+        "total_kop": sum(r["amount_kop"] for r in valid),
+        "duplicate": bool(dup),
+        "duplicate_info": dict(dup) if dup else None,
+    })
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/estimate/commit")
+def import_commit(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    body = h.json_body()
+    filename, data = decode_upload(body)
+    rows = parse_grid(filename, data)
+    width = max((len(r) for r in rows), default=0)
+    mapping = validate_mapping(body.get("mapping"), width)
+    checked = validate_rows(rows, mapping, bool(body.get("has_header")))
+    valid = [r for r in checked if r["ok"]]
+    fp = import_fingerprint(data, mapping)
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            dup = conn.execute("SELECT * FROM imports WHERE project_id=? AND fingerprint=?",
+                               (p["id"], fp)).fetchone()
+            if dup:
+                conn.execute("ROLLBACK")
+                h.send_json({"added": 0, "skipped": len(checked), "duplicate": True,
+                             "message": "Этот файл с тем же сопоставлением уже импортирован на этот "
+                                        "объект. Дубли не добавлены."})
+                return
+            if not valid:
+                conn.execute("ROLLBACK")
+                raise ApiError(422, "Нет корректных строк: исправьте ошибки в файле и загрузите снова. "
+                                    "Ни одна позиция не добавлена.",
+                               rows=[r for r in checked if not r["ok"]], added=0)
+            conn.execute("INSERT INTO imports (project_id, fingerprint, filename, added, created_at) "
+                         "VALUES (?,?,?,?,?)", (p["id"], fp, filename, len(valid), now_iso()))
+            for r in valid:
+                conn.execute("INSERT INTO estimate_items (project_id, name, unit, qty_milli, price_kop,"
+                             " source_row, created_at) VALUES (?,?,?,?,?,?,?)",
+                             (p["id"], r["name"], r["unit"], r["qty_milli"], r["price_kop"],
+                              r["row_num"], now_iso()))
+            log_audit(conn, user, "estimate_imported", "project", p["id"],
+                      f"{filename}: добавлено позиций {len(valid)}", project_id=p["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"added": len(valid), "skipped": len(checked) - len(valid), "duplicate": False,
+                 "total_kop": sum(r["amount_kop"] for r in valid),
+                 "message": f"Добавлено позиций: {len(valid)}. Строки с ошибками пропущены: "
+                            f"{len(checked) - len(valid)}."})
+
+
+@route("PATCH", r"/api/estimate-items/(?P<iid>\d+)")
+def edit_item(h, conn, iid):
+    user = h.require_user(conn, "owner")
+    item = conn.execute(
+        "SELECT e.* FROM estimate_items e JOIN projects p ON p.id=e.project_id "
+        "WHERE e.id=? AND p.company_id=?", (int(iid), user["company_id"])).fetchone()
+    if not item:
+        raise ApiError(404, "Позиция не найдена")
+    body = h.json_body()
+    fields, values = [], []
+    if "price" in body:
+        fields.append("price_kop=?"); values.append(price_to_kop(body["price"]))
+    if "qty" in body:
+        fields.append("qty_milli=?"); values.append(qty_to_milli(body["qty"]))
+    if "name" in body:
+        if not str(body["name"]).strip():
+            raise ApiError(400, "Наименование обязательно")
+        fields.append("name=?"); values.append(str(body["name"]).strip())
+    if "unit" in body:
+        if not str(body["unit"]).strip():
+            raise ApiError(400, "Единица обязательна")
+        fields.append("unit=?"); values.append(str(body["unit"]).strip())
+    if not fields:
+        raise ApiError(400, "Нечего обновлять")
+    values.append(item["id"])
+    conn.execute(f"UPDATE estimate_items SET {', '.join(fields)} WHERE id=?", values)
+    changed = ", ".join(k for k in ("name", "unit", "qty", "price") if k in body)
+    log_audit(conn, user, "estimate_item_edited", "estimate_item", item["id"],
+              f"Позиция «{item['name']}»: изменены поля: {changed}", project_id=item["project_id"])
+    conn.commit()
+    h.send_json({"ok": True, "note": "Ранее выпущенные акты и счета не меняются: ставка и объём "
+                                     "зафиксированы в документе."})
+
+
+# ---------- задачи ----------
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/tasks")
+def create_task(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    body = h.json_body()
+    item = conn.execute("SELECT * FROM estimate_items WHERE id=? AND project_id=?",
+                        (body.get("estimate_item_id"), p["id"])).fetchone()
+    if not item:
+        raise ApiError(400, "Выберите позицию сметы")
+    foreman = conn.execute("SELECT * FROM users WHERE id=? AND company_id=? AND role='foreman'",
+                           (body.get("assignee_id"), p["company_id"])).fetchone()
+    if not foreman:
+        raise ApiError(400, "Выберите прораба")
+    due = (body.get("due_date") or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", due):
+        raise ApiError(400, "Укажите срок в формате ГГГГ-ММ-ДД")
+    plan = qty_to_milli(body.get("plan_qty"), "План")
+    cur = conn.execute("INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date,"
+                       " plan_milli, created_at) VALUES (?,?,?,?,?,?)",
+                       (p["id"], item["id"], foreman["id"], due, plan, now_iso()))
+    log_audit(conn, user, "task_created", "task", cur.lastrowid,
+              f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, срок {due}",
+              project_id=p["id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid, "unit": item["unit"], "price_kop": item["price_kop"]})
+
+
+@route("GET", r"/api/my/tasks")
+def my_tasks(h, conn):
+    user = h.require_user(conn, "foreman")
+    tasks = []
+    for t in conn.execute(
+            "SELECT t.*, e.name item_name, e.unit, e.price_kop, p.name project_name "
+            "FROM tasks t JOIN estimate_items e ON e.id=t.estimate_item_id "
+            "JOIN projects p ON p.id=t.project_id WHERE t.assignee_id=? ORDER BY t.id", (user["id"],)):
+        sums = conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN status!='returned' THEN qty_milli ELSE 0 END),0) submitted,"
+            " COALESCE(SUM(COALESCE(accepted_milli,0)),0) accepted FROM reports WHERE task_id=?",
+            (t["id"],)).fetchone()
+        _pct, _ov = task_progress(t["plan_milli"], sums["accepted"], t["due_date"])
+        tasks.append({**dict(t), "submitted_milli": sums["submitted"],
+                      "accepted_milli": sums["accepted"],
+                      "remaining_milli": t["plan_milli"] - sums["accepted"],
+                      "progress_pct": _pct, "overdue": _ov})
+    h.send_json({"tasks": tasks})
+
+
+# ---------- отчёты прораба ----------
+
+@route("POST", r"/api/reports")
+def create_report(h, conn):
+    user = h.require_user(conn, "foreman")
+    body = h.json_body()
+    task = conn.execute("SELECT * FROM tasks WHERE id=? AND assignee_id=?",
+                        (body.get("task_id"), user["id"])).fetchone()
+    if not task:
+        raise ApiError(403, "Можно сдавать работы только по своим задачам")
+    qty = qty_to_milli(body.get("qty"))
+    comment = str(body.get("comment") or "").strip()
+    if len(comment) > 2000:
+        raise ApiError(400, "Комментарий длиннее 2000 символов")
+    cur = conn.execute("INSERT INTO reports (task_id, author_id, qty_milli, comment, created_at) "
+                       "VALUES (?,?,?,?,?)", (task["id"], user["id"], qty, comment, now_iso()))
+    log_audit(conn, user, "report_created", "report", cur.lastrowid,
+              f"Сдано {fmt_qty(qty)}: {comment[:120]}", project_id=task["project_id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid, "status": "submitted"})
+
+
+@route("GET", r"/api/my/reports")
+def my_reports(h, conn):
+    user = h.require_user(conn, "foreman")
+    rows = conn.execute(
+        "SELECT r.*, e.name item_name, e.unit, p.name project_name "
+        "FROM reports r JOIN tasks t ON t.id=r.task_id "
+        "JOIN estimate_items e ON e.id=t.estimate_item_id JOIN projects p ON p.id=t.project_id "
+        "WHERE r.author_id=? ORDER BY r.id DESC", (user["id"],)).fetchall()
+    h.send_json({"reports": [dict(r) for r in rows]})
+
+
+# ---------- приёмка ----------
+
+@route("POST", r"/api/reports/(?P<rid>\d+)/decision")
+def decide_report(h, conn, rid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    report = conn.execute(
+        "SELECT r.*, t.project_id AS project_id, e.name item_name, e.unit AS unit "
+        "FROM reports r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
+        "JOIN estimate_items e ON e.id=t.estimate_item_id "
+        "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
+    if not report:
+        raise ApiError(404, "Отчёт не найден")
+    if report["status"] != "submitted":
+        raise ApiError(409, "Решение по этому отчёту уже принято")
+    action = body.get("action")
+    comment = str(body.get("comment") or "").strip()
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            again = conn.execute("SELECT status FROM reports WHERE id=?", (report["id"],)).fetchone()
+            if again["status"] != "submitted":
+                raise ApiError(409, "Решение по этому отчёту уже принято")
+            if action == "return":
+                if not comment:
+                    raise ApiError(400, "Для возврата нужен комментарий: объясните прорабу, что исправить")
+                conn.execute("UPDATE reports SET status='returned', decision_comment=?, decided_at=?,"
+                             " decided_by=?, accepted_milli=NULL WHERE id=?",
+                             (comment, now_iso(), user["id"], report["id"]))
+                log_audit(conn, user, "report_returned", "report", report["id"],
+                          f"Отчёт по «{report['item_name']}» возвращён: {comment[:200]}",
+                          project_id=report["project_id"])
+            elif action == "accept":
+                if body.get("accepted_qty") in (None, ""):
+                    accepted = report["qty_milli"]
+                else:
+                    accepted = qty_to_milli(body["accepted_qty"], "Принятый объём")
+                if accepted > report["qty_milli"]:
+                    raise ApiError(400, f"Нельзя принять больше сданного: сдано "
+                                        f"{fmt_qty(report['qty_milli'])}, нельзя принять "
+                                        f"{fmt_qty(accepted)}")
+                conn.execute("UPDATE reports SET status='accepted', accepted_milli=?, decision_comment=?,"
+                             " decided_at=?, decided_by=? WHERE id=?",
+                             (accepted, comment, now_iso(), user["id"], report["id"]))
+                log_audit(conn, user, "report_accepted", "report", report["id"],
+                          f"Принято {fmt_qty(accepted)} из {fmt_qty(report['qty_milli'])} {report['unit']}"
+                          f" по «{report['item_name']}»", project_id=report["project_id"])
+            else:
+                raise ApiError(400, "Неизвестное действие")
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"ok": True})
+
+
+# ---------- документы ----------
+
+def document_payload(conn, doc_id, user):
+    d = conn.execute("SELECT * FROM documents WHERE id=? AND company_id=?",
+                     (int(doc_id), user["company_id"])).fetchone()
+    if not d:
+        raise ApiError(404, "Документ не найден")
+    p = dict(conn.execute("SELECT * FROM projects WHERE id=?", (d["project_id"],)).fetchone())
+    c = dict(conn.execute("SELECT * FROM companies WHERE id=?", (d["company_id"],)).fetchone())
+    # Снимок реквизитов на момент выпуска: поздние правки компании/объекта документ не меняют.
+    if d["company_name_snapshot"]:
+        c["name"] = d["company_name_snapshot"]
+    if d["company_inn_snapshot"]:
+        c["inn"] = d["company_inn_snapshot"]
+    if d["customer_name_snapshot"]:
+        c["customer_name"] = d["customer_name_snapshot"]
+    if d["project_name_snapshot"]:
+        p["name"] = d["project_name_snapshot"]
+    if d["project_address_snapshot"]:
+        p["address"] = d["project_address_snapshot"]
+    lines = [dict(r) for r in conn.execute(
+        "SELECT * FROM document_lines WHERE document_id=? ORDER BY id", (d["id"],))]
+    return {"document": dict(d), "project": p, "company": c, "lines": lines,
+            "amount_words": amount_in_words(d["total_kop"])}
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/documents")
+def create_documents(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    body = h.json_body()
+    request_id = (body.get("request_id") or "").strip()
+    if not re.match(r"^[A-Za-z0-9\-_]{8,64}$", request_id):
+        raise ApiError(400, "Нужен идентификатор запроса (request_id)")
+    lines_in = body.get("lines") or []
+    if not lines_in:
+        raise ApiError(400, "Выберите хотя бы одну принятую работу")
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = conn.execute("SELECT * FROM doc_batches WHERE request_id=?",
+                                    (request_id,)).fetchone()
+            if existing:
+                docs = [dict(r) for r in conn.execute(
+                    "SELECT * FROM documents WHERE batch_id=? ORDER BY id", (existing["id"],))]
+                conn.execute("ROLLBACK")
+                h.send_json({"documents": docs, "idempotent": True,
+                             "message": "Этот запрос уже обработан: документы не созданы повторно."})
+                return
+            prepared = []
+            seen = set()
+            for ln in lines_in:
+                rid = ln.get("report_id")
+                if rid in seen:
+                    raise ApiError(400, "Отчёт указан дважды")
+                seen.add(rid)
+                r = conn.execute(
+                    "SELECT r.*, e.name item_name, e.unit, e.price_kop estimate_price_kop "
+                    "FROM reports r JOIN tasks t ON t.id=r.task_id "
+                    "JOIN estimate_items e ON e.id=t.estimate_item_id "
+                    "WHERE r.id=? AND t.project_id=?", (rid, p["id"])).fetchone()
+                if not r:
+                    raise ApiError(400, "Отчёт не найден на этом объекте")
+                if r["status"] != "accepted":
+                    raise ApiError(409, f"Отчёт №{r['id']} не принят — выставлять можно только принятые работы")
+                qty = (r["accepted_milli"] or 0) - r["invoiced_milli"]
+                if qty <= 0:
+                    raise ApiError(409, f"Работа «{r['item_name']}» (отчёт №{r['id']}) уже полностью выставлена")
+                raw_price = ln.get("price")
+                price = price_to_kop(raw_price, "Ставка") if raw_price not in (None, "") \
+                    else r["estimate_price_kop"]
+                prepared.append({"report": r, "qty_milli": qty, "price_kop": price,
+                                 "amount_kop": line_amount_kop(qty, price)})
+            total = sum(x["amount_kop"] for x in prepared)
+            created = now_iso()
+            cur = conn.execute("INSERT INTO doc_batches (project_id, request_id, created_at) "
+                               "VALUES (?,?,?)", (p["id"], request_id, created))
+            batch_id = cur.lastrowid
+            comp = conn.execute("SELECT * FROM companies WHERE id=?",
+                                (p["company_id"],)).fetchone()
+            docs = []
+            for kind, prefix in (("act", "АКТ"), ("invoice", "СЧЁТ")):
+                n = conn.execute("SELECT COUNT(*) c FROM documents WHERE company_id=? AND kind=?",
+                                 (p["company_id"], kind)).fetchone()["c"] + 1
+                number = f"{prefix}-{n:04d}"
+                cur = conn.execute("INSERT INTO documents (batch_id, company_id, project_id, kind,"
+                                   " number, total_kop, created_at, company_name_snapshot,"
+                                   " company_inn_snapshot, customer_name_snapshot,"
+                                   " project_name_snapshot, project_address_snapshot)"
+                                   " VALUES (?,?,?,?,?,?,?, ?,?,?,?,?)",
+                                   (batch_id, p["company_id"], p["id"], kind, number, total, created,
+                                    comp["name"], comp["inn"], comp["customer_name"],
+                                    p["name"], p["address"]))
+                doc_id = cur.lastrowid
+                for x in prepared:
+                    r = x["report"]
+                    conn.execute("INSERT INTO document_lines (document_id, report_id, description,"
+                                 " unit, qty_milli, price_kop, amount_kop) VALUES (?,?,?,?,?,?,?)",
+                                 (doc_id, r["id"], r["item_name"], r["unit"],
+                                  x["qty_milli"], x["price_kop"], x["amount_kop"]))
+                docs.append({"id": doc_id, "kind": kind, "number": number, "total_kop": total})
+            for x in prepared:
+                conn.execute("UPDATE reports SET invoiced_milli=accepted_milli WHERE id=?",
+                             (x["report"]["id"],))
+            log_audit(conn, user, "documents_created", "batch", batch_id,
+                      f"Акт и счёт на {fmt_money(total)}: строк {len(prepared)}",
+                      project_id=p["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"documents": docs, "idempotent": False})
+
+
+@route("GET", r"/api/documents/(?P<did>\d+)")
+def get_document(h, conn, did):
+    user = h.require_user(conn, "owner")
+    h.send_json(document_payload(conn, did, user))
+
+
+@route("GET", r"/documents/(?P<did>\d+)/print")
+def print_document(h, conn, did):
+    user = h.require_user(conn, "owner")
+    data = document_payload(conn, did, user)
+    h.send_html(render_print(data))
+
+
+def render_print(data):
+    d, p, c = data["document"], data["project"], data["company"]
+    title = "Акт о приёмке выполненных работ" if d["kind"] == "act" else "Счёт на оплату"
+    e = html.escape
+    rows = "".join(
+        f"<tr><td>{i}</td><td>{e(l['description'])}</td><td>{e(l['unit'])}</td>"
+        f"<td class='num'>{fmt_qty(l['qty_milli'])}</td>"
+        f"<td class='num'>{fmt_money(l['price_kop'])}</td>"
+        f"<td class='num'>{fmt_money(l['amount_kop'])}</td></tr>"
+        for i, l in enumerate(data["lines"], 1))
+    dt = d["created_at"][:10]
+    extra = ("<p>Основание: смета объекта. Работы приняты владельцем.</p>" if d["kind"] == "act"
+             else "<p>Оплатите счёт в течение 5 банковских дней. Назначение платежа: "
+                  f"оплата по счёту {e(d['number'])} за работы на объекте «{e(p['name'])}».</p>")
+    return f"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{e(d['number'])} — {e(title)}</title>
+<style>
+ body {{ font-family: Georgia, 'Times New Roman', serif; color:#111; margin:24px; }}
+ .sheet {{ max-width: 760px; margin: 0 auto; }}
+ h1 {{ font-size: 20px; margin: 8px 0 2px; }}
+ .meta {{ color:#333; margin-bottom:16px; }}
+ table {{ border-collapse: collapse; width: 100%; margin: 12px 0; }}
+ th, td {{ border: 1px solid #444; padding: 6px 8px; font-size: 14px; text-align:left; }}
+ td.num, th.num {{ text-align: right; white-space: nowrap; }}
+ .total {{ font-size: 16px; font-weight: bold; text-align:right; }}
+ .sign {{ display:flex; justify-content:space-between; margin-top:48px; gap:24px; flex-wrap:wrap; }}
+ .sign div {{ min-width: 240px; }}
+ .line {{ border-bottom:1px solid #111; height: 28px; }}
+ .toolbar {{ max-width:760px; margin: 0 auto 16px; }}
+ button {{ font-size:15px; padding:8px 18px; cursor:pointer; }}
+ @media print {{ .toolbar {{ display:none; }} body {{ margin: 0; }} }}
+</style></head><body>
+<div class="toolbar"><button onclick="window.print()">Печать</button>
+<span style="color:#555"> Документ печатается отдельно от интерфейса.</span></div>
+<div class="sheet">
+<h1>{e(title)} № {e(d['number'])}</h1>
+<div class="meta">Дата: {dt} &nbsp;•&nbsp; Объект: «{e(p['name'])}», {e(p['address'])}</div>
+<p><b>Исполнитель:</b> {e(c['name'])}, ИНН {e(c['inn'])}<br>
+<b>Заказчик:</b> {e(c['customer_name'])}</p>
+{extra}
+<table><thead><tr><th>№</th><th>Работа</th><th>Ед.</th>
+<th class="num">Количество</th><th class="num">Ставка</th><th class="num">Сумма</th></tr></thead>
+<tbody>{rows}</tbody></table>
+<div class="total">Итого: {fmt_money(d['total_kop'])}</div>
+<p><b>Сумма прописью:</b> {e(data.get('amount_words', ''))}</p>
+<div class="sign">
+<div>Исполнитель<div class="line"></div><small>{e(c['name'])}</small></div>
+<div>Заказчик<div class="line"></div><small>{e(c['customer_name'])}</small></div>
+</div></div></body></html>"""
+
+
+# ---------- голос ----------
+
+def voice_status():
+    model = os.environ.get("CRM_WHISPER_MODEL", "")
+    binary = os.environ.get("CRM_WHISPER_BIN", "whisper-cli")
+    bin_ok = bool(shutil.which(binary) or (os.path.isfile(binary) and os.access(binary, os.X_OK)))
+    model_ok = bool(model and os.path.isfile(model))
+    ffmpeg_ok = bool(shutil.which("ffmpeg"))
+    available = bin_ok and model_ok and ffmpeg_ok
+    reasons = []
+    if not bin_ok:
+        reasons.append("whisper-cli не найден (установите whisper.cpp и добавьте whisper-cli в PATH "
+                       "или задайте CRM_WHISPER_BIN)")
+    if not model_ok:
+        reasons.append("модель не задана или файл не найден (переменная CRM_WHISPER_MODEL, "
+                       "например ggml-small.bin или ggml-base.bin с поддержкой русского)")
+    if not ffmpeg_ok:
+        reasons.append("ffmpeg не найден (нужен для перекодирования записи в WAV)")
+    return {"available": available, "model_set": model_ok, "bin_found": bin_ok,
+            "ffmpeg_found": ffmpeg_ok, "reasons": reasons}
+
+
+@route("GET", r"/api/voice/status")
+def voice_status_route(h, conn):
+    h.require_user(conn)
+    h.send_json(voice_status())
+
+
+@route("POST", r"/api/transcribe")
+def transcribe(h, conn):
+    h.require_user(conn)  # обе роли могут расшифровывать своё аудио
+    st = voice_status()
+    if not st["available"]:
+        raise ApiError(501, "Расшифровка недоступна: " + "; ".join(st["reasons"]) +
+                       ". Введите текст вручную — это полный рабочий путь.")
+    audio = h.raw_body(20 * 1024 * 1024)
+    binary = os.environ.get("CRM_WHISPER_BIN", "whisper-cli")
+    model = os.environ["CRM_WHISPER_MODEL"]
+    with tempfile.TemporaryDirectory(prefix="crm_voice_") as td:
+        src = Path(td) / "input.webm"
+        wav = Path(td) / "input.wav"
+        src.write_bytes(audio)
+        try:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+                            "-ar", "16000", "-ac", "1", str(wav)],
+                           check=True, capture_output=True, timeout=60)
+            proc = subprocess.run([binary, "-m", model, "-f", str(wav), "-l", "ru", "-nt", "-np"],
+                                  capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            raise ApiError(504, "Расшифровка заняла слишком много времени. Введите текст вручную.")
+        except subprocess.CalledProcessError:
+            raise ApiError(500, "Не удалось перекодировать запись. Введите текст вручную.")
+        if proc.returncode != 0:
+            raise ApiError(500, "whisper-cli завершился с ошибкой. Проверьте модель и команду "
+                                "проверки из README. Введите текст вручную.")
+        text = proc.stdout.strip()
+    h.send_json({"text": text})
+
+
+# ---------- объекты, команда, компания, журнал, экспорт ----------
+
+@route("GET", r"/api/health")
+def health(h, conn):
+    h.send_json({"ok": True, "app": "CRM Прораб", "voice_available": voice_status()["available"]})
+
+
+@route("POST", r"/api/projects")
+def create_project(h, conn):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    name = str(body.get("name") or "").strip()
+    address = str(body.get("address") or "").strip()
+    if not name:
+        raise ApiError(400, "Укажите название объекта")
+    if len(name) > 200 or len(address) > 500:
+        raise ApiError(400, "Название или адрес слишком длинные")
+    try:
+        cur = conn.execute("INSERT INTO projects (company_id, name, address) VALUES (?,?,?)",
+                           (user["company_id"], name, address))
+    except sqlite3.IntegrityError:
+        raise ApiError(400, "Объект с таким названием уже существует в компании")
+    log_audit(conn, user, "project_created", "project", cur.lastrowid,
+              f"Создан объект «{name}»", project_id=cur.lastrowid)
+    conn.commit()
+    h.send_json({"id": cur.lastrowid, "name": name, "address": address}, status=201)
+
+
+@route("PATCH", r"/api/projects/(?P<pid>\d+)")
+def edit_project(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    body = h.json_body()
+    name = str(body.get("name", p["name"])).strip()
+    address = str(body.get("address", p["address"])).strip()
+    if not name:
+        raise ApiError(400, "Название объекта не может быть пустым")
+    if len(name) > 200 or len(address) > 500:
+        raise ApiError(400, "Название или адрес слишком длинные")
+    try:
+        conn.execute("UPDATE projects SET name=?, address=? WHERE id=?", (name, address, p["id"]))
+    except sqlite3.IntegrityError:
+        raise ApiError(400, "Объект с таким названием уже существует в компании")
+    log_audit(conn, user, "project_edited", "project", p["id"],
+              f"Объект «{p['name']}» → «{name}»", project_id=p["id"])
+    conn.commit()
+    h.send_json({"ok": True, "name": name, "address": address})
+
+
+@route("GET", r"/api/team")
+def team_list(h, conn):
+    user = h.require_user(conn, "owner")
+    rows = conn.execute(
+        "SELECT u.id, u.username, u.name, u.role, u.is_active,"
+        " (SELECT COUNT(*) FROM tasks t WHERE t.assignee_id=u.id) tasks_count"
+        " FROM users u WHERE u.company_id=? ORDER BY u.role DESC, u.id",
+        (user["company_id"],)).fetchall()
+    h.send_json({"users": [dict(r) for r in rows]})
+
+
+@route("POST", r"/api/users")
+def create_user(h, conn):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    username = str(body.get("username") or "").strip()
+    name = str(body.get("name") or "").strip()
+    role = str(body.get("role") or "").strip()
+    password = str(body.get("password") or "")
+    if not re.match(r"^[A-Za-z0-9_.-]{3,32}$", username):
+        raise ApiError(400, "Логин: 3–32 символа, латиница, цифры, точка, дефис или подчёркивание")
+    if not name:
+        raise ApiError(400, "Укажите имя сотрудника")
+    if role not in ("owner", "foreman"):
+        raise ApiError(400, "Выберите роль: владелец или прораб")
+    if len(password) < 6:
+        raise ApiError(400, "Пароль должен быть не короче 6 символов")
+    if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+        raise ApiError(400, "Такой логин уже занят")
+    salt = secrets.token_hex(16)
+    cur = conn.execute("INSERT INTO users (company_id, username, name, role, salt, password_hash, is_active)"
+                       " VALUES (?,?,?,?,?,?,1)",
+                       (user["company_id"], username, name, role, salt, hash_password(password, salt)))
+    log_audit(conn, user, "user_created", "user", cur.lastrowid,
+              f"Создан {role}: {name} ({username})")
+    conn.commit()
+    h.send_json({"id": cur.lastrowid, "username": username, "name": name,
+                 "role": role, "is_active": 1}, status=201)
+
+
+def _set_user_active(h, conn, uid, active):
+    user = h.require_user(conn, "owner")
+    target = conn.execute("SELECT * FROM users WHERE id=? AND company_id=?",
+                          (int(uid), user["company_id"])).fetchone()
+    if not target:
+        raise ApiError(404, "Пользователь не найден")
+    if not active and target["id"] == user["id"]:
+        raise ApiError(400, "Нельзя отключить самого себя")
+    if not active and target["role"] == "owner":
+        n = conn.execute("SELECT COUNT(*) c FROM users WHERE company_id=? AND role='owner' AND is_active=1",
+                         (user["company_id"],)).fetchone()["c"]
+        if n <= 1:
+            raise ApiError(400, "Нельзя отключить последнего активного владельца компании")
+    conn.execute("UPDATE users SET is_active=? WHERE id=?", (1 if active else 0, target["id"]))
+    if not active:
+        conn.execute("DELETE FROM sessions WHERE user_id=?", (target["id"],))
+    log_audit(conn, user, "user_activated" if active else "user_deactivated", "user", target["id"],
+              f"{'Включён' if active else 'Отключён'} пользователь {target['name']} ({target['username']})")
+    conn.commit()
+    h.send_json({"ok": True, "id": target["id"], "is_active": 1 if active else 0})
+
+
+@route("POST", r"/api/users/(?P<uid>\d+)/deactivate")
+def deactivate_user(h, conn, uid):
+    _set_user_active(h, conn, uid, False)
+
+
+@route("POST", r"/api/users/(?P<uid>\d+)/activate")
+def activate_user(h, conn, uid):
+    _set_user_active(h, conn, uid, True)
+
+
+@route("PATCH", r"/api/company")
+def edit_company(h, conn):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    comp = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
+    name = str(body.get("name", comp["name"])).strip()
+    inn = str(body.get("inn", comp["inn"])).replace(" ", "").replace("\u00a0", "")
+    customer = str(body.get("customer_name", comp["customer_name"])).strip()
+    if not name:
+        raise ApiError(400, "Название компании не может быть пустым")
+    if inn and (not inn.isdigit() or len(inn) not in (10, 12)):
+        raise ApiError(400, "ИНН должен состоять из 10 или 12 цифр (или оставьте пустым)")
+    conn.execute("UPDATE companies SET name=?, inn=?, customer_name=? WHERE id=?",
+                 (name, inn, customer, comp["id"]))
+    log_audit(conn, user, "company_edited", "company", comp["id"],
+              f"Компания «{name}», ИНН {inn or '—'}, заказчик {customer or '—'}")
+    conn.commit()
+    h.send_json({"ok": True, "company": {"id": comp["id"], "name": name, "inn": inn,
+                                          "customer_name": customer}})
+
+
+@route("GET", r"/api/audit")
+def audit_all(h, conn):
+    user = h.require_user(conn, "owner")
+    q = parse_qs(urlparse(h.path).query)
+    try:
+        limit = int((q.get("limit") or ["100"])[0])
+    except ValueError:
+        limit = 100
+    limit = max(1, min(limit, 500))
+    rows = conn.execute("SELECT * FROM audit_events WHERE company_id=? ORDER BY id DESC LIMIT ?",
+                        (user["company_id"], limit)).fetchall()
+    h.send_json({"events": [dict(r) for r in rows]})
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/audit")
+def audit_project(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    rows = conn.execute("SELECT * FROM audit_events WHERE company_id=? AND project_id=?"
+                        " ORDER BY id DESC LIMIT 200", (user["company_id"], p["id"])).fetchall()
+    h.send_json({"events": [dict(r) for r in rows]})
+
+
+def _milli_plain(milli):
+    sign = "-" if milli < 0 else ""
+    v = abs(int(milli))
+    whole, frac = divmod(v, 1000)
+    if frac == 0:
+        return f"{sign}{whole}"
+    return f"{sign}{whole},{str(frac).zfill(3).rstrip('0')}"
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/estimate/export\.csv")
+def export_estimate(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    items = conn.execute("SELECT * FROM estimate_items WHERE project_id=? ORDER BY id",
+                         (p["id"],)).fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Наименование", "Единица", "Количество", "Цена"])
+    for it in items:
+        rub, kop = divmod(it["price_kop"], 100)
+        w.writerow([it["name"], it["unit"], _milli_plain(it["qty_milli"]), f"{rub},{kop:02d}"])
+    data = buf.getvalue().encode("utf-8-sig")
+    h.send_response(200)
+    h.send_header("Content-Type", "text/csv; charset=utf-8")
+    h.send_header("Content-Disposition", f'attachment; filename="smeta-{p["id"]}.csv"')
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
+
+
+# ---------- запуск ----------
+
+def make_server(host, port, db_path):
+    global DB_PATH
+    DB_PATH = str(Path(db_path).resolve())
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        ensure_columns(conn)
+        seed(conn)
+    finally:
+        conn.close()
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Локальная строительная CRM")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--db", default="./demo.sqlite3")
+    ap.add_argument("--check-whisper", action="store_true",
+                    help="проверить whisper-cli, модель и ffmpeg и выйти")
+    args = ap.parse_args()
+    if args.check_whisper:
+        st = voice_status()
+        print(json.dumps(st, ensure_ascii=False, indent=2))
+        print("Расшифровка ГОТОВА." if st["available"]
+              else "Расшифровка НЕдоступна — ручной ввод работает полностью.")
+        raise SystemExit(0 if st["available"] else 1)
+    srv = make_server(args.host, args.port, args.db)
+    print(f"CRM запущена: http://{args.host}:{args.port}  (база: {DB_PATH})")
+    print("Демо-входы: owner / owner123 (владелец), prorab / prorab123 (прораб)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

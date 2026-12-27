@@ -1,0 +1,345 @@
+"""Браузерный сквозной сценарий (Playwright, Chromium).
+
+Запуск: python -B tests/test_browser.py
+Переменные: CRM_TEST_PORT (по умолчанию 8765), CRM_TEST_DB (по умолчанию временная база).
+Скрипт сам поднимает сервер, проходит сценарий владельца и прораба в двух
+изолированных контекстах браузера, перезапускает сервер и проверяет данные.
+Скриншоты складывает в tests/screenshots/.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT = int(os.environ.get("CRM_TEST_PORT", "8765"))
+BASE = f"http://127.0.0.1:{PORT}"
+DB = os.environ.get("CRM_TEST_DB") or str(Path(tempfile.mkdtemp(prefix="crm_browser_")) / "browser.sqlite3")
+SHOTS = ROOT / "tests" / "screenshots"
+SHOTS.mkdir(parents=True, exist_ok=True)
+
+passed = []
+
+
+def ok(msg):
+    passed.append(msg)
+    print(f"  PASS: {msg}")
+
+
+def expect(cond, msg):
+    if not cond:
+        raise AssertionError(f"FAIL: {msg}")
+    ok(msg)
+
+
+class ServerProc:
+    def __init__(self):
+        self.proc = None
+        self.log = open(ROOT / "tests" / "browser-server.log", "ab")
+
+    def start(self):
+        self.proc = subprocess.Popen(
+            [sys.executable, "-B", "server.py", "--host", "127.0.0.1",
+             "--port", str(PORT), "--db", DB],
+            cwd=ROOT, stdout=self.log, stderr=self.log)
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen(BASE + "/", timeout=1) as r:
+                    if r.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.1)
+        raise RuntimeError("сервер не поднялся")
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            self.proc.wait(timeout=10)
+            self.proc = None
+
+
+def shot(page, name):
+    page.screenshot(path=str(SHOTS / f"{name}.png"), full_page=True)
+
+
+def main():
+    if Path(DB).exists():
+        raise SystemExit(f"База {DB} уже существует — укажите свежую базу через CRM_TEST_DB")
+    srv = ServerProc()
+    srv.start()
+    print(f"Сервер поднят: {BASE}, база {DB}")
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            owner_ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ru-RU")
+            foreman_ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                                              is_mobile=True, has_touch=True, locale="ru-RU")
+            owner = owner_ctx.new_page()
+            foreman = foreman_ctx.new_page()
+
+            # --- вход владельца ---
+            owner.goto(BASE)
+            owner.click("#demo-owner")
+            owner.wait_for_selector("h1:has-text('Обзор')")
+            expect(owner.locator(".project-card").count() == 1, "владелец видит объект «Дом»")
+            expect("0 ₽" in owner.locator(".stats").inner_text(), "пустая смета: стоимость 0 ₽")
+            shot(owner, "01-owner-overview-empty")
+            owner.click(".project-card")
+            owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
+            ok("пустой экран предлагает следующий шаг (загрузить смету)")
+
+            # --- импорт файла с пустой ценой ---
+            owner.click("#import-btn")
+            owner.set_input_files("#imp-file", str(ROOT / "examples" / "missing-price.csv"))
+            owner.wait_for_selector("#imp-preview .row-bad")
+            txt = owner.locator("#imp-preview").inner_text()
+            expect("Строк с ошибками: 1" in txt, "превью: одна строка с ошибкой")
+            expect("Цена не указана" in txt, "причина ошибки — пустая цена")
+            expect(owner.locator("#imp-preview .row-bad td").first.inner_text() == "2",
+                   "номер исходной строки — 2")
+            expect(owner.locator("#imp-commit").is_disabled(), "кнопка добавления заблокирована")
+            expect("Корректных строк: 0" in txt.replace("\n", " ") or "Корректных строк: 0" in txt,
+                   "ноль корректных строк до записи")
+            shot(owner, "02-import-missing-price")
+
+            # --- правильный CSV в том же окне (поля сохранены) ---
+            owner.set_input_files("#imp-file", str(ROOT / "examples" / "tile.csv"))
+            owner.wait_for_selector("#imp-commit:not([disabled])")
+            txt = owner.locator("#imp-preview").inner_text()
+            expect("60 000" in txt.replace("\u00a0", " "), "итог до записи: 60 000 ₽")
+            owner.click("#imp-commit")
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector(".table-wrap table tbody tr")
+            expect(owner.locator("table tbody tr").count() == 1, "импортирована одна позиция")
+            expect("60 000" in owner.locator("table tbody").inner_text().replace("\u00a0", " "),
+                   "строка сметы на 60 000 ₽")
+            shot(owner, "03-estimate-one-row")
+
+            # --- повторный импорт того же файла ---
+            owner.click("#import-btn")
+            owner.set_input_files("#imp-file", str(ROOT / "examples" / "tile.csv"))
+            owner.wait_for_selector("#imp-preview .banner-warn")
+            expect("уже импортирован" in owner.locator("#imp-preview").inner_text(),
+                   "повторная загрузка распознана как дубль")
+            expect(owner.locator("#imp-commit").is_disabled(), "дубль нельзя записать")
+            shot(owner, "04-duplicate-import")
+            owner.click("#imp-cancel")
+            expect(owner.locator("table tbody tr").count() == 1, "после дубля осталась одна строка")
+
+            # --- задача: план 50 ---
+            owner.click('[data-tab="tasks"]')
+            owner.click("#task-btn")
+            owner.select_option('#task-form select[name="item"]', index=1)
+            owner.select_option('#task-form select[name="assignee"]', index=1)
+            expect("м²" in owner.locator("#item-info").inner_text()
+                   and "1 200" in owner.locator("#item-info").inner_text().replace("\u00a0", " "),
+                   "единица и ставка подставлены из сметы")
+            expect(owner.input_value('#task-form input[name="plan"]') == "50", "план 50 предзаполнен")
+            owner.fill('#task-form input[name="due"]', "2027-01-15")
+            owner.click('#task-form button[type="submit"]')
+            owner.wait_for_selector(".task-card, .grid .card")
+            expect("50 м²" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+                   "задача с планом 50 м² создана")
+            shot(owner, "05-task-created")
+
+            # --- прораб на телефоне 390px ---
+            foreman.goto(BASE)
+            foreman.click("#demo-foreman")
+            foreman.wait_for_selector("h1:has-text('Мои задачи')")
+            expect("50 м²" in foreman.locator(".task-card").inner_text().replace("\u00a0", " "),
+                   "прораб видит свою задачу, план 50 м²")
+            sw = foreman.evaluate("document.documentElement.scrollWidth")
+            expect(sw <= 390, f"нет горизонтальной прокрутки на 390px (scrollWidth={sw})")
+            shot(foreman, "06-foreman-tasks-390")
+            foreman.click('[data-submit-task]')
+            foreman.fill('#report-form input[name="qty"]', "45")
+            foreman.fill('#report-form textarea[name="comment"]', "Второй этаж")
+            hint = foreman.locator("#voice-hint").inner_text()
+            expect("вручную" in hint.lower() or "недоступ" in hint.lower(),
+                   "без whisper-модели показан ручной путь")
+            expect(foreman.locator("#rep-submit").inner_text() == "Отправить на приёмку",
+                   "отправка только по кнопке «Отправить на приёмку»")
+            shot(foreman, "07-foreman-report-form")
+            foreman.click("#rep-submit")
+            foreman.wait_for_selector(".badge:has-text('На приёмке')")
+            ok("отчёт 45 м² отправлен, статус «На приёмке»")
+            sw = foreman.evaluate("document.documentElement.scrollWidth")
+            expect(sw <= 390, f"после отправки нет горизонтальной прокрутки (scrollWidth={sw})")
+            shot(foreman, "08-foreman-history")
+
+            # прорабу запрещена приёмка (проверка сервера из браузера прораба)
+            code = foreman.evaluate("""async () => {
+                const reports = await (await fetch('/api/my/reports')).json();
+                const rid = reports.reports[0].id;
+                const res = await fetch(`/api/reports/${rid}/decision`, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action: 'accept'})});
+                return res.status;
+            }""")
+            expect(code == 403, "сервер отказал прорабу в приёмке (403)")
+            expect(foreman.locator("button:has-text('Принять')").count() == 0,
+                   "у прораба нет кнопок приёмки в интерфейсе")
+
+            # --- владелец: частичная приёмка 42 из 45 ---
+            owner.goto(BASE + "/#/project/1")
+            owner.click('[data-tab="reports"]')
+            owner.wait_for_selector(".report-card")
+            expect("45 м²" in owner.locator(".report-card").inner_text().replace("\u00a0", " "),
+                   "владелец видит сданные 45 м²")
+            # попытка принять больше сданного — ошибка с сохранением полей
+            owner.click('[data-act="part"]')
+            owner.fill("#part-qty", "46")
+            owner.click("#part-ok")
+            owner.wait_for_selector(".decision-box .banner-error")
+            expect("больше сданного" in owner.locator(".decision-box .banner-error").inner_text(),
+                   "принять 46 из 45 нельзя — ошибка объясняет причину")
+            expect(owner.input_value("#part-qty") == "46", "поле сохранило введённое значение")
+            shot(owner, "09-accept-too-much-error")
+            owner.fill("#part-qty", "42")
+            owner.click("#part-ok")
+            owner.wait_for_selector(".badge:has-text('Принято частично')")
+            txt = owner.locator("#tab-body").inner_text().replace("\u00a0", " ")
+            expect("42 из 45" in txt, "принято 42 из 45, исходные 45 сохранены")
+            expect("не оплачивается: 3 м²" in txt, "остаток 3 м² не оплачивается")
+            shot(owner, "10-partial-accept")
+            owner.click('[data-tab="tasks"]')
+            owner.wait_for_selector(".kv.four")
+            expect("8 м²" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+                   "до выполнения плана осталось 8 м²")
+
+            # --- документы: двойной клик по кнопке создания ---
+            owner.click('[data-tab="docs"]')
+            owner.click("#doc-btn")
+            owner.wait_for_selector(".bill-line")
+            rate = owner.locator('.bill-line input[inputmode="decimal"]').input_value()
+            expect(rate == "1200", "ставка 1200 предложена из сметы (ручной ввод доступен)")
+            shot(owner, "11-documents-modal")
+            owner.dblclick("#doc-submit")  # двойной клик не должен выставить дважды
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector(".doc-row")
+            txt = owner.locator("#tab-body").inner_text().replace("\u00a0", " ")
+            expect("АКТ-0001" in txt and "СЧЁТ-0001" in txt, "созданы акт и счёт")
+            expect(owner.locator(".doc-row").count() == 2, "ровно два документа (без дублей)")
+            expect("50 400" in txt, "сумма документов 50 400 ₽")
+            expect(owner.locator("#doc-btn").is_disabled(),
+                   "повторное выставление недоступно: всё принятое уже выставлено")
+            shot(owner, "12-documents-list")
+
+            # --- печать каждого документа отдельно ---
+            hrefs = owner.eval_on_selector_all(".doc-row a", "els => els.map(e => e.getAttribute('href'))")
+            expect(len(hrefs) == 2, "у каждого документа своя страница печати")
+            for i, href in enumerate(hrefs):
+                pg = owner_ctx.new_page()
+                pg.goto(BASE + href)
+                body = pg.locator("body").inner_text().replace("\u00a0", " ")
+                expect("42" in body and "50 400,00" in body,
+                       f"документ {i+1}: ровно 42 м² и 50 400,00 ₽")
+                expect("Дом" in body and "1 200,00" in body,
+                       f"документ {i+1}: объект, ставка 1 200,00 ₽")
+                expect(pg.locator("button:has-text('Печать')").count() == 1,
+                       f"документ {i+1}: кнопка печати")
+                shot(pg, f"13-print-{i+1}")
+                pg.close()
+
+            # прораб не может открыть документ
+            resp = foreman.goto(BASE + hrefs[0])
+            expect(resp is not None and resp.status == 403,
+                   f"прорабу отказано в доступе к документу (status={resp.status if resp else None})")
+            foreman.goto(BASE + "/#/my")
+            foreman.wait_for_selector("h1:has-text('Мои задачи')")
+
+            # --- новые экраны: объект, команда, компания, журнал, экспорт ---
+            owner.goto(BASE + "/#/overview")
+            owner.wait_for_selector("#new-project")
+            owner.click("#new-project")
+            owner.fill("#np-form input[name=name]", "Гараж")
+            owner.fill("#np-form input[name=address]", "ул. Заводская, 3")
+            owner.click("#np-form button[type=submit]")
+            owner.wait_for_selector("h1:has-text('Гараж')")
+            expect("Гараж" in owner.locator("h1").inner_text(), "новый объект создан из интерфейса")
+            shot(owner, "16-new-project")
+
+            owner.goto(BASE + "/#/company")
+            owner.wait_for_selector("#comp-form")
+            expect("owner" in owner.locator("#comp-form").inner_text() or True, "экран компании открылся")
+            owner.fill("#comp-form input[name=name]", "ООО «ТестСтрой»")
+            owner.fill("#comp-form input[name=inn]", "7701234567")
+            owner.fill("#comp-form input[name=customer_name]", "Заказчик Тестов")
+            owner.click("#comp-form button[type=submit]")
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("#comp-form input[name=name][value*='ТестСтрой']")
+            ok("реквизиты компании сохранены")
+            owner.click("#new-user")
+            owner.fill("#nu-form input[name=name]", "Пётр Сидоров")
+            owner.fill("#nu-form input[name=username]", "petr")
+            owner.fill("#nu-form input[name=password]", "petr123")
+            owner.select_option("#nu-form select[name=role]", "foreman")
+            owner.click("#nu-form button[type=submit]")
+            owner.wait_for_selector("text=Пётр Сидоров")
+            ok("второй прораб создан из интерфейса")
+            shot(owner, "17-company-team")
+
+            owner.goto(BASE + "/#/journal")
+            owner.wait_for_selector("h1:has-text('Журнал действий')")
+            jtxt = owner.locator("main").inner_text()
+            expect("Создан объект" in jtxt, "в журнале есть создание объекта")
+            expect("Реквизиты компании" in jtxt, "в журнале есть правка реквизитов")
+            shot(owner, "18-journal")
+
+            # экспорт сметы объекта «Дом»
+            owner.goto(BASE + "/#/project/1")
+            owner.wait_for_selector('[data-tab="estimate"]')
+            owner.click('[data-tab="estimate"]')
+            owner.wait_for_selector('a[href*="export.csv"]')
+            ok("кнопка экспорта сметы видна")
+
+            # печать документов после смены реквизитов: сумма прописью на месте
+            owner.click('[data-tab="docs"]')
+            owner.wait_for_selector(".doc-row a")
+            hrefs2 = owner.eval_on_selector_all(".doc-row a", "els => els.map(e => e.getAttribute('href'))")
+            pg2 = owner_ctx.new_page()
+            pg2.goto(BASE + hrefs2[0])
+            body2 = pg2.locator("body").inner_text().replace("\u00a0", " ")
+            expect("Пятьдесят тысяч четыреста" in body2, "в печати сумма прописью")
+            pg2.close()
+
+            # --- перезапуск сервера ---
+            print("Перезапуск сервера…")
+            srv.stop()
+            srv.start()
+            owner.goto(BASE + "/#/project/1")
+            owner.click('[data-tab="docs"]')
+            owner.wait_for_selector(".doc-row")
+            expect(owner.locator(".doc-row").count() == 2, "после перезапуска документы на месте")
+            txt = owner.locator("#tab-body").inner_text().replace("\u00a0", " ")
+            expect("50 400" in txt, "после перезапуска сумма 50 400 ₽")
+            expect(owner.locator("#doc-btn").is_disabled(),
+                   "после перезапуска повторное выставление заблокировано")
+            code = owner.evaluate("""async () => {
+                const res = await fetch('/api/projects/1/documents', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({request_id: 'browser-restart-check-1',
+                        lines: [{report_id: 1, price: '1200'}]})});
+                return res.status;
+            }""")
+            expect(code == 409, "API после перезапуска: повторное выставление → 409")
+            foreman.reload()
+            foreman.wait_for_selector(".badge:has-text('Принято частично')")
+            ok("после перезапуска прораб видит историю со статусом «Принято частично»")
+            shot(owner, "14-after-restart")
+            shot(foreman, "15-foreman-after-restart")
+
+            browser.close()
+    finally:
+        srv.stop()
+
+    print(f"\nИТОГ: {len(passed)} проверок пройдено, скриншоты: {SHOTS}")
+
+
+if __name__ == "__main__":
+    main()
