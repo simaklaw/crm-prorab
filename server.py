@@ -1204,26 +1204,125 @@ def render_print(data):
 </div></div></body></html>"""
 
 
-# ---------- голос ----------
+# ---------- голос: faster-whisper (основной) + whisper.cpp (запасной) ----------
 
-def voice_status():
+_FW_MODEL = None
+_FW_LOCK = threading.Lock()
+_FW_SIZES = ("tiny", "base", "small", "medium", "large-v3", "large")
+
+
+def _fw_package_available():
+    try:
+        import faster_whisper  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _whisper_cpp_available():
     model = os.environ.get("CRM_WHISPER_MODEL", "")
     binary = os.environ.get("CRM_WHISPER_BIN", "whisper-cli")
     bin_ok = bool(shutil.which(binary) or (os.path.isfile(binary) and os.access(binary, os.X_OK)))
     model_ok = bool(model and os.path.isfile(model))
+    return bin_ok and model_ok, bin_ok, model_ok
+
+
+def voice_status():
     ffmpeg_ok = bool(shutil.which("ffmpeg"))
-    available = bin_ok and model_ok and ffmpeg_ok
+    fw_pkg = _fw_package_available()
+    fw_size = (os.environ.get("CRM_WHISPER_MODEL_FW", "") or "").strip()
+    cpp_ok, cpp_bin, cpp_model = _whisper_cpp_available()
     reasons = []
-    if not bin_ok:
-        reasons.append("whisper-cli не найден (установите whisper.cpp и добавьте whisper-cli в PATH "
-                       "или задайте CRM_WHISPER_BIN)")
-    if not model_ok:
-        reasons.append("модель не задана или файл не найден (переменная CRM_WHISPER_MODEL, "
-                       "например ggml-small.bin или ggml-base.bin с поддержкой русского)")
-    if not ffmpeg_ok:
-        reasons.append("ffmpeg не найден (нужен для перекодирования записи в WAV)")
-    return {"available": available, "model_set": model_ok, "bin_found": bin_ok,
-            "ffmpeg_found": ffmpeg_ok, "reasons": reasons}
+    if fw_pkg and ffmpeg_ok:
+        engine = "faster-whisper"
+    elif cpp_ok and ffmpeg_ok:
+        engine = "whisper.cpp"
+    else:
+        engine = None
+        if not fw_pkg:
+            reasons.append("пакет faster-whisper не установлен (pip install faster-whisper) — "
+                           "или настройте whisper.cpp ниже")
+        if not ffmpeg_ok:
+            reasons.append("ffmpeg не найден (нужен для перекодирования записи браузера)")
+        if fw_pkg and not cpp_ok:
+            reasons.append("запасной whisper.cpp не настроен (нужны whisper-cli в PATH и файл "
+                           "модели в CRM_WHISPER_MODEL) — это необязательно при faster-whisper")
+    return {
+        "available": engine is not None,
+        "engine": engine,
+        "faster_whisper_installed": fw_pkg,
+        "faster_whisper_model": fw_size or "small",
+        "whisper_cpp_available": cpp_ok and ffmpeg_ok,
+        "ffmpeg_found": ffmpeg_ok,
+        "reasons": reasons,
+    }
+
+
+def _load_fw_model():
+    global _FW_MODEL
+    if _FW_MODEL is not None:
+        return _FW_MODEL
+    with _FW_LOCK:
+        if _FW_MODEL is None:
+            from faster_whisper import WhisperModel
+            size = (os.environ.get("CRM_WHISPER_MODEL_FW", "") or "small").strip() or "small"
+            device = (os.environ.get("CRM_WHISPER_DEVICE", "") or "auto").strip() or "auto"
+            compute = (os.environ.get("CRM_WHISPER_COMPUTE", "") or "").strip()
+            if device == "auto":
+                device = "cuda" if _cuda_available() else "cpu"
+            if not compute:
+                compute = "float16" if device == "cuda" else "int8"
+            _FW_MODEL = WhisperModel(size, device=device, compute_type=compute)
+    return _FW_MODEL
+
+
+def _cuda_available():
+    try:
+        import ctranslate2
+        return bool(ctranslate2.get_cuda_device_count())
+    except Exception:
+        return False
+
+
+def _decode_audio_f32(audio_bytes):
+    """Браузерная запись (webm/opus и т.п.) -> float32 моно 16 кГц для faster-whisper."""
+    import numpy as np
+    with tempfile.TemporaryDirectory(prefix="crm_voice_") as td:
+        src_path = Path(td) / "input.webm"
+        src_path.write_bytes(audio_bytes)
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(src_path), "-ar", "16000",
+             "-ac", "1", "-f", "f32le", "-"],
+            capture_output=True, timeout=60)
+        if proc.returncode != 0 or not proc.stdout:
+            raise ApiError(500, "Не удалось прочитать запись. Введите текст вручную.")
+        return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+
+def _transcribe_faster_whisper(audio_bytes):
+    samples = _decode_audio_f32(audio_bytes)
+    model = _load_fw_model()
+    segments, _info = model.transcribe(samples, language="ru", beam_size=5,
+                                       vad_filter=True)
+    return "".join(s.text for s in segments).strip()
+
+
+def _transcribe_whisper_cpp(audio_bytes):
+    binary = os.environ.get("CRM_WHISPER_BIN", "whisper-cli")
+    model_path = os.environ["CRM_WHISPER_MODEL"]
+    with tempfile.TemporaryDirectory(prefix="crm_voice_") as td:
+        src_path = Path(td) / "input.webm"
+        wav = Path(td) / "input.wav"
+        src_path.write_bytes(audio_bytes)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src_path),
+                        "-ar", "16000", "-ac", "1", str(wav)],
+                       check=True, capture_output=True, timeout=60)
+        proc = subprocess.run([binary, "-m", model_path, "-f", str(wav), "-l", "ru", "-nt", "-np"],
+                              capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            raise ApiError(500, "whisper-cli завершился с ошибкой. Проверьте модель и команду "
+                                "проверки из README. Введите текст вручную.")
+        return proc.stdout.strip()
 
 
 @route("GET", r"/api/voice/status")
@@ -1240,27 +1339,20 @@ def transcribe(h, conn):
         raise ApiError(501, "Расшифровка недоступна: " + "; ".join(st["reasons"]) +
                        ". Введите текст вручную — это полный рабочий путь.")
     audio = h.raw_body(20 * 1024 * 1024)
-    binary = os.environ.get("CRM_WHISPER_BIN", "whisper-cli")
-    model = os.environ["CRM_WHISPER_MODEL"]
-    with tempfile.TemporaryDirectory(prefix="crm_voice_") as td:
-        src = Path(td) / "input.webm"
-        wav = Path(td) / "input.wav"
-        src.write_bytes(audio)
-        try:
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
-                            "-ar", "16000", "-ac", "1", str(wav)],
-                           check=True, capture_output=True, timeout=60)
-            proc = subprocess.run([binary, "-m", model, "-f", str(wav), "-l", "ru", "-nt", "-np"],
-                                  capture_output=True, text=True, timeout=300)
-        except subprocess.TimeoutExpired:
-            raise ApiError(504, "Расшифровка заняла слишком много времени. Введите текст вручную.")
-        except subprocess.CalledProcessError:
-            raise ApiError(500, "Не удалось перекодировать запись. Введите текст вручную.")
-        if proc.returncode != 0:
-            raise ApiError(500, "whisper-cli завершился с ошибкой. Проверьте модель и команду "
-                                "проверки из README. Введите текст вручную.")
-        text = proc.stdout.strip()
-    h.send_json({"text": text})
+    try:
+        if st["engine"] == "faster-whisper":
+            text = _transcribe_faster_whisper(audio)
+        else:
+            text = _transcribe_whisper_cpp(audio)
+    except ApiError:
+        raise
+    except subprocess.TimeoutExpired:
+        raise ApiError(504, "Расшифровка заняла слишком много времени. Введите текст вручную.")
+    except subprocess.CalledProcessError:
+        raise ApiError(500, "Не удалось перекодировать запись. Введите текст вручную.")
+    except Exception as e:
+        raise ApiError(500, f"Ошибка расшифровки: {e}. Введите текст вручную.")
+    h.send_json({"text": text, "engine": st["engine"]})
 
 
 # ---------- объекты, команда, компания, журнал, экспорт ----------
@@ -1478,12 +1570,12 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--db", default="./demo.sqlite3")
     ap.add_argument("--check-whisper", action="store_true",
-                    help="проверить whisper-cli, модель и ffmpeg и выйти")
+                    help="проверить движок расшифровки (faster-whisper / whisper.cpp) и выйти")
     args = ap.parse_args()
     if args.check_whisper:
         st = voice_status()
         print(json.dumps(st, ensure_ascii=False, indent=2))
-        print("Расшифровка ГОТОВА." if st["available"]
+        print("Расшифровка ГОТОВА (движок: %s)." % st.get("engine") if st["available"]
               else "Расшифровка НЕдоступна — ручной ввод работает полностью.")
         raise SystemExit(0 if st["available"] else 1)
     srv = make_server(args.host, args.port, args.db)

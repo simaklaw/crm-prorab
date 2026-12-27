@@ -19,7 +19,7 @@
 cd crm-prorab
 python -m venv .venv
 # Windows: .venv\Scripts\activate   |   Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt          # нужен только openpyxl (для XLSX)
+pip install -r requirements.txt          # openpyxl (XLSX) + faster-whisper (голос)
 python -B server.py --host 127.0.0.1 --port 8765 --db ./demo.sqlite3
 ```
 
@@ -76,23 +76,47 @@ python -B server.py --host 127.0.0.1 --port 8765 --db ./demo.sqlite3
   (видно, сколько не оплачивается) / возвращено с причиной.
 
 ### Голос (опционально, полностью локально)
-Запись с микрофона → прослушивание → расшифровка whisper.cpp → текст в **редактируемый**
-комментарий. Расшифровка не меняет план и не отправляет отчёт — количество проверяет человек.
+
+Два движка, приоритет — **faster-whisper** (SYSTRAN/faster-whisper, CTranslate2:
+на CPU заметно быстрее оригинала OpenAI, на NVIDIA GPU — ещё быстрее, есть квантование INT8).
+Запасной вариант — **whisper.cpp** (ggml-org/whisper.cpp, чистый C++ без зависимостей),
+если удобнее бинарник `whisper-cli` и GGML-модель.
+
+Запись остаётся на вашем компьютере: сервер перекодирует webm/opus из браузера через ffmpeg
+в 16 кГц моно и расшифровывает локально (`language="ru"`, VAD включён). Расшифровка попадает
+только в редактируемый комментарий — план не меняет и отчёт не отправляет; количество
+проверяет прораб. Нет движка/микрофона/разрешения — ручной ввод остаётся полным рабочим путём.
+
+**Вариант A — faster-whisper (рекомендуется, ставится одной командой):**
 
 ```bash
-# whisper.cpp: собрать или скачать whisper-cli, добавить в PATH, скачать модель:
-#   ggml-small.bin или ggml-base.bin (с русским), затем:
+pip install faster-whisper        # уже есть в requirements.txt
+# модель скачивается автоматически при первой расшифровке в кэш HuggingFace (~500 МБ для small)
+# выбор модели: tiny < base < small < medium < large-v3 (точнее = медленнее и тяжелее)
+export CRM_WHISPER_MODEL_FW=small # необязательно, small — значение по умолчанию
+export CRM_WHISPER_DEVICE=cpu     # cpu | cuda | auto (по умолчанию auto: CUDA, если есть)
+export CRM_WHISPER_COMPUTE=int8   # для CPU int8 — баланс скорости и качества; для GPU float16
+python -B server.py --check-whisper
+```
+
+**Вариант B — whisper.cpp (запасной):**
+
+```bash
+# собрать whisper.cpp или взять готовый whisper-cli, добавить в PATH, скачать GGML-модель
+# (ggml-small.bin / ggml-base.bin с русским), затем:
 export CRM_WHISPER_MODEL=/полный/путь/ggml-small.bin
-export CRM_WHISPER_BIN=whisper-cli          # необязательно, если в PATH
+export CRM_WHISPER_BIN=whisper-cli   # необязательно, если бинарник в PATH
 command -v whisper-cli && ffmpeg -version | head -1
 ffmpeg -y -f lavfi -i "sine=frequency=440:duration=2" -ar 16000 -ac 1 /tmp/check.wav
 whisper-cli -m "$CRM_WHISPER_MODEL" -l ru -f /tmp/check.wav -nt
-python -B server.py --check-whisper        # проверка из самой CRM
+python -B server.py --check-whisper
 ```
 
-Сервер сам перекодирует запись браузера (webm/opus) в WAV 16 кГц через ffmpeg и вызывает
-`whisper-cli -l ru`. Запись никуда не отправляется. Нет модели/микрофона/разрешения —
-ручной ввод остаётся полным рабочим путём (статус: `GET /api/voice/status`).
+Проверка в обоих вариантах: `python -B server.py --check-whisper` печатает JSON-статус
+и «Расшифровка ГОТОВА (движок: …)». Живой статус в интерфейсе — `GET /api/voice/status`.
+Риски: распознавание ошибается (особенно tiny/base и числа) — поэтому расшифровка
+редактируется, а количество вводит и проверяет человек; на слабом CPU small расшифровывает
+несколько секунд, medium — дольше (таймаут сервера на запасном тракте 300 с).
 
 Микрофон на отдельном телефоне требует защищённый адрес (`https://` или localhost):
 локальный reverse-proxy с сертификатом mkcert в своей сети или `adb reverse` для Android.
@@ -115,10 +139,10 @@ python -B server.py --check-whisper        # проверка из самой CR
 Автотесты:
 
 ```bash
-python -B -m unittest discover -s tests -v     # API: 31 тест (22 сценарий ТЗ + 9 новых возможностей)
+python -B -m unittest discover -s tests -v   # API + голос: 35 тестов (2 голосовых пропускаются без пакета/TTS)
 pip install -r requirements-dev.txt            # только для браузерного теста
 python -m playwright install chromium
-python -B tests/test_browser.py                # сквозной сценарий: 57 проверок, скриншоты в tests/screenshots/
+python -B tests/browser_check.py                # браузерный сценарий отдельно: 57 проверок, скриншоты в tests/screenshots/
 ```
 
 Браузерный тест сам поднимает и перезапускает сервер (свежая временная база, порт 8765;
@@ -130,8 +154,8 @@ python -B tests/test_browser.py                # сквозной сценари
 server.py            # HTTP + JSON API + SQLite + печать документов + whisper-интеграция
 static/              # index.html, app.js, style.css (без внешних ресурсов)
 examples/            # tile.csv, missing-price.csv, tile.xlsx
-tests/               # test_api.py, test_extra.py (unittest), test_browser.py (Playwright)
-requirements.txt     # openpyxl
+tests/               # test_api.py, test_extra.py, test_voice.py (unittest), browser_check.py (Playwright, запускается отдельно)
+requirements.txt     # openpyxl + faster-whisper (голос необязателен: без пакета работает ручной ввод)
 requirements-dev.txt # playwright (только тесты)
 ```
 

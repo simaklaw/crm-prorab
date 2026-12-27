@@ -1,1 +1,5 @@
+# Обязательная зависимость: чтение XLSX-смет
 openpyxl>=3.1,<4
+# Голосовая расшифровка (основной движок, CPU/GPU):
+#   pip install -r requirements.txt   — или без голоса оставьте только openpyxl выше
+faster-whisper>=1.0
