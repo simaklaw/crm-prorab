@@ -116,8 +116,11 @@ function shell(content, opts = {}) {
   const roleLabel = u.role === "owner" ? "Владелец" : "Прораб";
   const nav = u.role === "owner"
     ? `<a href="#/overview" class="navlink">Обзор и объекты</a>
+       <a href="#/pricebook" class="navlink">Справочник расценок</a>
        <a href="#/company" class="navlink">Компания</a>
-       <a href="#/journal" class="navlink">Журнал действий</a>` : "";
+       <a href="#/journal" class="navlink">Журнал действий</a>`
+    : `<a href="#/my" class="navlink">Мои задачи</a>
+       <a href="#/plans" class="navlink">Чертежи объектов</a>`;
   return `
   <header class="top">
     <div class="wrap top-in">
@@ -265,6 +268,8 @@ async function renderProject(pid) {
   const tabs = [
     ["estimate", `Смета (${data.estimate.length})`],
     ["tasks", `Задачи (${data.tasks.length})`],
+    ["gantt", "График работ"],
+    ["plans", "Чертежи и дефекты"],
     ["reports", `Отчёты (${data.reports.filter(r => r.status === "submitted").length} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
   ];
@@ -291,6 +296,8 @@ async function renderProject(pid) {
   const body = document.getElementById("tab-body");
   if (state.tab === "estimate") renderEstimateTab(body, data);
   if (state.tab === "tasks") renderTasksTab(body, data);
+  if (state.tab === "gantt") renderGanttTab(body, data);
+  if (state.tab === "plans") renderPlansTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
 }
@@ -333,11 +340,14 @@ function renderEstimateTab(body, data) {
       <td class="num">${qty(it.qty_milli)}</td>
       <td class="num">${money(it.price_kop)}</td>
       <td class="num"><b>${money(it.amount_kop)}</b></td>
-      <td><button class="btn btn-ghost btn-sm" data-edit="${it.id}">Изменить ставку</button></td>
+      <td><button class="btn btn-ghost btn-sm" data-edit="${it.id}">Изменить ставку</button>
+          <button class="btn btn-ghost btn-sm" data-to-book="${it.id}" title="Сохранить позицию в справочник расценок">В справочник</button></td>
     </tr>`).join("");
   body.innerHTML = `
     <div class="toolbar-row">
       <button class="btn btn-primary" id="import-btn">Загрузить смету (CSV / XLSX)</button>
+      <button class="btn btn-ghost" id="manual-item-btn">Добавить вручную</button>
+      <button class="btn btn-ghost" id="from-book-btn">Из справочника расценок</button>
       ${data.estimate.length ? `<a class="btn btn-ghost" href="/api/projects/${data.project.id}/estimate/export.csv">Скачать смету (CSV)</a>` : ""}
       <span class="muted small">Примеры: examples/tile.csv, examples/tile.xlsx</span>
     </div>
@@ -353,6 +363,12 @@ function renderEstimateTab(body, data) {
         <p class="muted small">Для пробы возьмите examples/tile.csv из папки проекта.</p>
       </div>`}`;
   document.getElementById("import-btn").onclick = () => openImportModal(data.project.id);
+  document.getElementById("manual-item-btn").onclick = () => openManualItemModal(data);
+  document.getElementById("from-book-btn").onclick = () => openFromPriceBookModal(data);
+  body.querySelectorAll("[data-to-book]").forEach(b => b.onclick = () => {
+    const it = data.estimate.find(x => x.id === Number(b.dataset.toBook));
+    openToPriceBookModal(it, data.project.id);
+  });
   body.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
     const it = data.estimate.find(x => x.id === Number(b.dataset.edit));
     openEditItemModal(it, data.project.id);
@@ -521,6 +537,119 @@ function openImportModal(pid) {
   }
 }
 
+
+function openManualItemModal(data) {
+  const pid = data.project.id;
+  const m = openModal(`
+    <h2>Позиция сметы вручную</h2>
+    <p class="muted small">Для разовых работ без файла сметы. Количество и цена — числа больше нуля, десятичная запятая допустима.</p>
+    <div id="mi-err"></div>
+    <form id="mi-form">
+      <label>Наименование<input name="name" placeholder="например, Кладка перегородок" required></label>
+      <label>Единица<input name="unit" placeholder="м², м, шт, т" required></label>
+      <label>Количество<input name="qty" inputmode="decimal" placeholder="например, 25" required></label>
+      <label>Цена за единицу, ₽<input name="price" inputmode="decimal" placeholder="например, 1500" required></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="mi-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Добавить в смету</button>
+      </div>
+    </form>`);
+  m.querySelector("#mi-cancel").onclick = closeModal;
+  m.querySelector("#mi-form").onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button[type=submit]");
+    busy(btn, true);
+    try {
+      await api(`/api/projects/${pid}/estimate/manual`, { method: "POST", body: {
+        name: f.elements.name.value, unit: f.elements.unit.value,
+        qty: f.elements.qty.value, price: f.elements.price.value } });
+      closeModal(); toast("Позиция добавлена в смету"); renderProject(pid);
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
+}
+
+function openToPriceBookModal(it, pid) {
+  const m = openModal(`
+    <h2>В справочник расценок</h2>
+    <p class="muted small">Позиция «${esc(it.name)}» (${qty(it.qty_milli)} ${esc(it.unit)} × ${money(it.price_kop)})
+    сохранится в общий справочник компании и будет предлагаться для других объектов.</p>
+    <div id="tb-err"></div>
+    <form id="tb-form">
+      <label>Раздел справочника<input name="section" placeholder="например, Отделочные работы"></label>
+      <label>Заметка<input name="note" placeholder="необязательно"></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="tb-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сохранить в справочник</button>
+      </div>
+    </form>`);
+  m.querySelector("#tb-cancel").onclick = closeModal;
+  m.querySelector("#tb-form").onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button[type=submit]");
+    busy(btn, true);
+    try {
+      await api(`/api/estimate-items/${it.id}/to-price-book`, { method: "POST", body: {
+        section: f.elements.section.value, note: f.elements.note.value } });
+      closeModal(); toast("Позиция сохранена в справочник расценок"); renderProject(pid);
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
+}
+
+async function openFromPriceBookModal(data) {
+  const pid = data.project.id;
+  let book;
+  try {
+    book = await api("/api/price-book");
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  const m = openModal(`
+    <h2>Добавить из справочника расценок</h2>
+    <div id="fb-err"></div>
+    <label>Поиск по справочнику<input id="fb-q" placeholder="название или раздел"></label>
+    <div id="fb-list"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="fb-cancel">Отмена</button>
+      <button type="button" class="btn btn-primary" id="fb-add">Добавить выбранные</button>
+    </div>`);
+  const list = m.querySelector("#fb-list");
+  function draw(q) {
+    const needle = (q || "").trim().toLowerCase();
+    const items = (book.items || []).filter(it =>
+      !needle || it.name.toLowerCase().includes(needle) || (it.section || "").toLowerCase().includes(needle));
+    list.innerHTML = items.length ? items.map(it => `
+      <label class="check bill-line">
+        <input type="checkbox" value="${it.id}">
+        <span><b>${esc(it.name)}</b> — ${qty(it.qty_milli)} ${esc(it.unit)} × ${money(it.price_kop)}
+        ${it.section ? `<span class="muted small">· ${esc(it.section)}</span>` : ""}</span>
+      </label>`).join("")
+      : `<p class="muted">В справочнике пока нет позиций${needle ? " по этому запросу" : ""}.
+         Добавить можно кнопкой «В справочник» в смете любого объекта.</p>`;
+  }
+  draw("");
+  m.querySelector("#fb-q").oninput = e => draw(e.target.value);
+  m.querySelector("#fb-cancel").onclick = closeModal;
+  m.querySelector("#fb-add").onclick = async e => {
+    const ids = [...list.querySelectorAll('input[type="checkbox"]:checked')].map(c => Number(c.value));
+    if (!ids.length) { setBanner(m, "Выберите хотя бы одну позицию."); return; }
+    busy(e.target, true);
+    try {
+      const r = await api(`/api/projects/${pid}/estimate/from-price-book`, { method: "POST", body: { ids } });
+      closeModal(); toast(`Добавлено позиций: ${r.added}`); renderProject(pid);
+    } catch (err) {
+      busy(e.target, false);
+      setBanner(m, err.message);
+    }
+  };
+}
+
 /* ---------- задачи ---------- */
 
 function renderTasksTab(body, data) {
@@ -528,6 +657,8 @@ function renderTasksTab(body, data) {
     <div class="card">
       <div class="pc-head"><h3>${esc(t.item_name)}</h3>${taskDueBadge(t)}</div>
       <div class="muted small">Прораб: ${esc(t.assignee_name)} · ставка сметы: ${money(t.price_kop)} / ${esc(t.unit)}</div>
+      <div class="muted small">Период: ${fmtDate(t.start_date || t.due_date)} — ${fmtDate(t.due_date)}${t.depends_on_id ? ` · после задачи №${t.depends_on_id}` : ""}</div>
+      <div class="actions"><button class="btn btn-ghost btn-sm" data-dates="${t.id}">Сроки и зависимости</button></div>
       ${progressBar(t.progress_pct, t.overdue)}
       <div class="kv four">
         <div><span class="muted">План</span><b>${qty(t.plan_milli)} ${esc(t.unit)}</b></div>
@@ -545,6 +676,47 @@ function renderTasksTab(body, data) {
           ? "Следующий шаг: создайте задачу — выберите позицию сметы, прораба, срок и плановый объём."
           : "Сначала загрузите смету на вкладке «Смета», затем создайте задачу."}</p></div>`}`;
   document.getElementById("task-btn").onclick = () => openTaskModal(data);
+  body.querySelectorAll("[data-dates]").forEach(b => b.onclick = () => {
+    const t = data.tasks.find(x => x.id === Number(b.dataset.dates));
+    openTaskDatesModal(t, data);
+  });
+}
+
+function openTaskDatesModal(t, data) {
+  const pid = data.project.id;
+  const others = data.tasks.filter(x => x.id !== t.id);
+  const m = openModal(`
+    <h2>Сроки и зависимости</h2>
+    <p class="muted small">Задача: <b>${esc(t.item_name)}</b>. Предшествующая задача не может создать цикл.</p>
+    <div id="td-err"></div>
+    <form id="td-form">
+      <label>Начало<input type="date" name="start" value="${esc(t.start_date || t.due_date)}"></label>
+      <label>Срок (окончание)<input type="date" name="due" value="${esc(t.due_date)}" required></label>
+      <label>После задачи
+        <select name="dep">
+          <option value="">— нет предшествующей —</option>
+          ${others.map(x => `<option value="${x.id}" ${x.id === t.depends_on_id ? "selected" : ""}>${esc(x.item_name)} (срок ${esc(x.due_date)})</option>`).join("")}
+        </select></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="td-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+      </div>
+    </form>`);
+  m.querySelector("#td-cancel").onclick = closeModal;
+  m.querySelector("#td-form").onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button[type=submit]");
+    busy(btn, true);
+    try {
+      await api(`/api/tasks/${t.id}`, { method: "PATCH", body: {
+        start_date: f.elements.start.value, due_date: f.elements.due.value,
+        depends_on_id: f.elements.dep.value || null } });
+      closeModal(); toast("Сроки задачи обновлены"); renderProject(pid);
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
 }
 
 function openTaskModal(data) {
@@ -564,7 +736,13 @@ function openTaskModal(data) {
           <option value="">— выберите —</option>
           ${data.foremen.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}
         </select></label>
+      <label>Начало<input type="date" name="start"></label>
       <label>Срок<input type="date" name="due" required></label>
+      <label>После задачи (необязательно)
+        <select name="dep">
+          <option value="">— нет предшествующей —</option>
+          ${data.tasks.map(x => `<option value="${x.id}">${esc(x.item_name)} (срок ${esc(x.due_date)})</option>`).join("")}
+        </select></label>
       <label>Плановый объём <span id="plan-unit" class="muted"></span>
         <input name="plan" inputmode="decimal" placeholder="например, 50" required></label>
       <div class="modal-actions">
@@ -575,6 +753,8 @@ function openTaskModal(data) {
   const f = m.querySelector("#task-form");
   const due = new Date(); due.setDate(due.getDate() + 7);
   f.due.value = due.toISOString().slice(0, 10);
+  const start = new Date(); start.setDate(start.getDate() - 2);
+  f.start.value = start.toISOString().slice(0, 10);
   f.item.onchange = () => {
     const it = data.estimate.find(x => x.id === Number(f.item.value));
     m.querySelector("#item-info").textContent = it
@@ -591,7 +771,9 @@ function openTaskModal(data) {
     try {
       await api(`/api/projects/${pid}/tasks`, { method: "POST", body: {
         estimate_item_id: Number(f.item.value), assignee_id: Number(f.assignee.value),
-        due_date: f.due.value, plan_qty: f.plan.value } });
+        start_date: f.start.value, due_date: f.due.value,
+        depends_on_id: f.dep.value ? Number(f.dep.value) : null,
+        plan_qty: f.plan.value } });
       closeModal(); toast("Задача создана"); state.tab = "tasks"; renderProject(pid);
     } catch (err) {
       busy(btn, false);
@@ -1078,6 +1260,620 @@ async function renderJournal() {
   bindShell();
 }
 
+
+/* ---------- владелец: график работ (Гант) ---------- */
+
+function ganttDate(iso) {
+  return iso ? new Date(iso + "T00:00:00") : null;
+}
+
+function renderGanttTab(body, data) {
+  const tasks = [...data.tasks].sort((a, b) =>
+    String(a.start_date || a.due_date).localeCompare(String(b.start_date || b.due_date)));
+  if (!tasks.length) {
+    body.innerHTML = `<div class="card empty"><h3>График пока пуст</h3>
+      <p>Следующий шаг: создайте задачу на вкладке «Задачи» — здесь появится график работ по срокам.</p></div>`;
+    return;
+  }
+  let min = null, max = null;
+  for (const t of tasks) {
+    const s = ganttDate(t.start_date || t.due_date), e = ganttDate(t.due_date);
+    if (!min || s < min) min = s;
+    if (!max || e > max) max = e;
+  }
+  const pad = 2 * 86400000;
+  min = new Date(min.getTime() - pad); max = new Date(max.getTime() + pad);
+  const span = Math.max(1, max - min);
+  const pct = d => ((d - min) / span * 100).toFixed(2) + "%";
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const months = [];
+  let cur = new Date(min.getFullYear(), min.getMonth(), 1);
+  while (cur <= max) {
+    months.push({ label: cur.toLocaleDateString("ru-RU", { month: "short", year: "2-digit" }),
+                  left: pct(cur) });
+    cur = new Date(cur.getFullYear(), cur.getMonth() + 1, 1);
+  }
+  const byId = {};
+  tasks.forEach(t => { byId[t.id] = t; });
+  const rows = tasks.map(t => {
+    const s = ganttDate(t.start_date || t.due_date), e = ganttDate(t.due_date);
+    const done = Math.max(0, Math.min(100, t.progress_pct || 0));
+    const dep = t.depends_on_id && byId[t.depends_on_id];
+    const arrow = dep ? `<span class="gantt-arrow" style="left:${pct(ganttDate(dep.due_date))}" title="После: ${esc(dep.item_name)}">←</span>` : "";
+    return `<div class="gantt-row">
+      <div class="gantt-label" title="${esc(t.item_name)}">
+        <b>${esc(t.item_name)}</b>
+        <span class="muted small">${esc(t.assignee_name)} · ${fmtDate(t.start_date || t.due_date)} — ${fmtDate(t.due_date)}</span>
+      </div>
+      <div class="gantt-track">
+        ${arrow}
+        <div class="gantt-bar${t.overdue ? " overdue" : ""}" style="left:${pct(s)};width:${Math.max(1.5, (e - s) / span * 100)}%" title="${esc(t.item_name)}: ${done}% плана">
+          <div class="gantt-fill" style="width:${done}%"></div>
+        </div>
+      </div>
+    </div>`;
+  }).join("");
+  body.innerHTML = `
+    <div class="card">
+      <div class="toolbar-row"><h3 style="margin:0">График работ по задачам</h3>
+        <span class="muted small">Полоса — период задачи, заливка — % принятого плана; ← — предшествующая задача; сегодня — вертикальная линия. На телефоне график прокручивается вбок внутри карточки.</span></div>
+      <div class="gantt">
+        <div class="gantt-head"><div class="gantt-label"></div>
+          <div class="gantt-track gantt-months">${months.map(mo =>
+            `<span class="gantt-month" style="left:${mo.left}">${esc(mo.label)}</span>`).join("")}</div></div>
+        <div class="gantt-body">
+          ${today >= min && today <= max ? `<div class="gantt-today" style="left:${pct(today)}"></div>` : ""}
+          ${rows}
+        </div>
+      </div>
+    </div>`;
+}
+
+/* ---------- чертежи, 3D и дефекты ---------- */
+
+const FILE_KIND_LABELS = { plan: "План / чертёж", model3d: "3D-модель", photo: "Фото", doc: "Документ (PDF)" };
+const SNAG_STATUS_LABELS = { open: "Открыт", fixed: "Исправлен", closed: "Закрыт" };
+
+async function renderPlansTab(body, data) {
+  const pid = data.project.id;
+  let filesData;
+  try {
+    filesData = await api(`/api/projects/${pid}/files`);
+  } catch (err) {
+    body.innerHTML = `<div class="card">${banner(err.message)}</div>`;
+    return;
+  }
+  const files = filesData.files || [];
+  const plans = files.filter(f => f.kind === "plan" || f.kind === "photo");
+  const models = files.filter(f => f.kind === "model3d");
+  const docs = files.filter(f => f.kind === "doc");
+  const fileCard = f => `
+    <div class="card doc-row">
+      <div><b>${esc(f.name)}</b> ${badge(FILE_KIND_LABELS[f.kind] || f.kind, f.kind === "model3d" ? "b-part" : "b-neutral")}
+        <div class="muted small">${fmtDate(f.created_at)} · ${(f.size_bytes / 1024).toFixed(0)} КБ${f.created_by_name ? ` · ${esc(f.created_by_name)}` : ""}
+        ${f.open_snags ? ` · <span class="err-text">открытых дефектов: ${f.open_snags}</span>` : ""}</div></div>
+      <div class="actions">
+        <a class="btn btn-ghost btn-sm" href="/api/files/${f.id}" target="_blank" rel="noopener">Открыть</a>
+        <button class="btn btn-bad btn-sm" data-del-file="${f.id}">Удалить</button>
+      </div>
+    </div>`;
+  body.innerHTML = `
+    <div class="toolbar-row">
+      <button class="btn btn-primary" id="upload-file-btn">Загрузить файл</button>
+      <span class="muted small">План этажа (PNG/JPG/PDF), фото, облегчённая 3D-модель (OBJ/STL/PLY/GLB) — до 25 МБ. Файлы хранятся локально в базе объекта.</span>
+    </div>
+    <h3>Планы и фото — отметки дефектов</h3>
+    ${plans.length ? plans.map(fileCard).join("") : `<div class="card empty"><p>Пока нет планов. Загрузите план этажа или фото объекта — и отмечайте дефекты прямо на нём.</p></div>`}
+    <h3>3D-модели</h3>
+    ${models.length ? models.map(fileCard).join("") : `<div class="card empty"><p>3D-моделей нет. Загрузите OBJ/STL/PLY/GLB — модель откроется в простом просмотрщике ниже (вращение мышью/пальцем).</p></div>`}
+    <div id="model-viewer"></div>
+    <h3>Документы</h3>
+    ${docs.length ? docs.map(fileCard).join("") : `<div class="card empty"><p>PDF-документов нет.</p></div>`}
+    <h3>Отметки дефектов</h3>
+    <div id="snag-area"><p class="muted">Загружаем отметки…</p></div>`;
+  document.getElementById("upload-file-btn").onclick = () => openUploadFileModal(data);
+  body.querySelectorAll("[data-del-file]").forEach(b => b.onclick = async () => {
+    if (!confirm("Удалить файл? Отметки дефектов на нём должны быть удалены заранее.")) return;
+    busy(b, true);
+    try {
+      await api(`/api/files/${b.dataset.delFile}`, { method: "DELETE" });
+      toast("Файл удалён"); renderPlansTab(body, data);
+    } catch (err) {
+      busy(b, false); toast(err.message, "error");
+    }
+  });
+  body.querySelectorAll("a[href^='/api/files/']").forEach(a => {
+    const f = files.find(x => `/api/files/${x.id}` === a.getAttribute("href"));
+    if (f && f.kind === "model3d") {
+      a.onclick = e => {
+        e.preventDefault();
+        openModelViewer(f, document.getElementById("model-viewer"));
+      };
+    }
+  });
+  await renderSnagsArea(document.getElementById("snag-area"), data, plans);
+}
+
+async function renderSnagsArea(area, data, plans) {
+  const pid = data.project.id;
+  let snags = [];
+  try {
+    snags = (await api(`/api/projects/${pid}/snags`)).snags || [];
+  } catch (err) {
+    area.innerHTML = banner(err.message);
+    return;
+  }
+  const byFile = {};
+  snags.forEach(s => { (byFile[s.file_id] = byFile[s.file_id] || []).push(s); });
+  const planBlock = f => `
+    <div class="card">
+      <h3 style="margin-top:0">${esc(f.name)} <span class="muted small">— нажмите на план, чтобы поставить отметку</span></h3>
+      <div class="plan-wrap" data-plan="${f.id}">
+        <img src="/api/files/${f.id}" alt="${esc(f.name)}">
+        ${(byFile[f.id] || []).map((s, i) => `
+          <button type="button" class="snag-pin snag-${s.status}" style="left:${s.x * 100}%;top:${s.y * 100}%"
+            data-snag="${s.id}" title="${esc(s.title)}">${i + 1}</button>`).join("")}
+      </div>
+      <div class="snag-list">
+        ${(byFile[f.id] || []).map((s, i) => `
+          <div class="doc-row" style="padding:6px 0">
+            <div><b>${i + 1}. ${esc(s.title)}</b> ${badge(SNAG_STATUS_LABELS[s.status] || s.status, s.status === "open" ? "b-bad" : s.status === "fixed" ? "b-part" : "b-ok")}
+              <div class="muted small">${esc(s.author_name)} · ${fmtDate(s.created_at)}${s.comment ? ` · ${esc(s.comment)}` : ""}</div></div>
+            <div class="actions">
+              <button class="btn btn-ghost btn-sm" data-snag-edit="${s.id}">Изменить</button>
+              <button class="btn btn-bad btn-sm" data-snag-del="${s.id}">Удалить</button>
+            </div>
+          </div>`).join("") || `<p class="muted small">Отметок на этом плане пока нет.</p>`}
+      </div>
+    </div>`;
+  area.innerHTML = plans.length
+    ? plans.map(planBlock).join("")
+    : `<div class="card empty"><p>Сначала загрузите план этажа или фото (кнопка «Загрузить файл» выше) — дефекты отмечаются прямо на изображении.</p></div>`;
+  area.querySelectorAll("[data-plan]").forEach(wrap => {
+    wrap.onclick = e => {
+      if (e.target.closest(".snag-pin")) return;
+      const rect = wrap.getBoundingClientRect();
+      const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+      const f = plans.find(p => p.id === Number(wrap.dataset.plan));
+      openSnagModal(f, x, y, data, area);
+    };
+  });
+  area.querySelectorAll("[data-snag]").forEach(pin => pin.onclick = () => {
+    const s = snags.find(x => x.id === Number(pin.dataset.snag));
+    if (s) openSnagEditModal(s, data, area);
+  });
+  area.querySelectorAll("[data-snag-edit]").forEach(b => b.onclick = () => {
+    const s = snags.find(x => x.id === Number(b.dataset.snagEdit));
+    if (s) openSnagEditModal(s, data, area);
+  });
+  area.querySelectorAll("[data-snag-del]").forEach(b => b.onclick = async () => {
+    busy(b, true);
+    try {
+      await api(`/api/snags/${b.dataset.snagDel}`, { method: "DELETE" });
+      toast("Отметка удалена");
+      renderPlansTab(document.getElementById("tab-body"), data);
+    } catch (err) {
+      busy(b, false); toast(err.message, "error");
+    }
+  });
+}
+
+function openUploadFileModal(data) {
+  const pid = data.project.id;
+  const m = openModal(`
+    <h2>Загрузить файл объекта</h2>
+    <p class="muted small">План этажа (PNG/JPG), фото, PDF или 3D-модель (OBJ/STL/PLY/GLB), до 25 МБ.
+    Файл хранится локально в базе этого объекта. Тип определится по расширению.</p>
+    <div id="up-err"></div>
+    <label class="file-label">Файл<input type="file" id="up-file" accept=".png,.jpg,.jpeg,.webp,.pdf,.obj,.stl,.ply,.glb,.gltf"></label>
+    <label>Подпись (необязательно)<input id="up-name" placeholder="например, План 1 этажа"></label>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="up-cancel">Отмена</button>
+      <button type="button" class="btn btn-primary" id="up-send" disabled>Загрузить</button>
+    </div>`);
+  let chosen = null;
+  m.querySelector("#up-cancel").onclick = closeModal;
+  m.querySelector("#up-file").onchange = e => {
+    chosen = e.target.files[0] || null;
+    m.querySelector("#up-send").disabled = !chosen;
+    if (chosen && !m.querySelector("#up-name").value) {
+      m.querySelector("#up-name").value = chosen.name.replace(/\.[^.]+$/, "");
+    }
+  };
+  m.querySelector("#up-send").onclick = async e => {
+    if (!chosen) return;
+    busy(e.target, true, "Загружаем…");
+    try {
+      const b64 = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result).split(",")[1]);
+        fr.onerror = () => reject(new Error("Не удалось прочитать файл"));
+        fr.readAsDataURL(chosen);
+      });
+      await api(`/api/projects/${pid}/files`, { method: "POST", body: {
+        filename: chosen.name, mime: chosen.type || "", content_b64: b64,
+        name: m.querySelector("#up-name").value } });
+      closeModal(); toast("Файл загружен");
+      state.tab = "plans"; renderProject(pid);
+    } catch (err) {
+      busy(e.target, false);
+      setBanner(m, err.message + " Выбранный файл сохранён — можно повторить.");
+    }
+  };
+}
+
+function openSnagModal(file, x, y, data, area) {
+  const m = openModal(`
+    <h2>Новая отметка дефекта</h2>
+    <p class="muted small">План: ${esc(file.name)} · место: ${Math.round(x * 100)}% × ${Math.round(y * 100)}%</p>
+    <div id="sn-err"></div>
+    <form id="sn-form">
+      <label>Что не так (заголовок)<input name="title" placeholder="например, трещина в перегородке" required></label>
+      <label>Комментарий<textarea name="comment" rows="3" placeholder="подробности, фото со слов прораба…"></textarea></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="sn-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Поставить отметку</button>
+      </div>
+    </form>`);
+  m.querySelector("#sn-cancel").onclick = closeModal;
+  m.querySelector("#sn-form").onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button[type=submit]");
+    busy(btn, true);
+    try {
+      await api("/api/snags", { method: "POST", body: {
+        file_id: file.id, x, y, title: f.elements.title.value, comment: f.elements.comment.value } });
+      closeModal(); toast("Отметка дефекта поставлена");
+      renderPlansTab(document.getElementById("tab-body"), data);
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
+  m.querySelector("input[name=title]").focus();
+}
+
+function openSnagEditModal(s, data, area) {
+  const m = openModal(`
+    <h2>Отметка дефекта</h2>
+    <p class="muted small">${esc(s.author_name)} · ${fmtDate(s.created_at)}</p>
+    <div id="se-err"></div>
+    <form id="se-form">
+      <label>Заголовок<input name="title" value="${esc(s.title)}" required></label>
+      <label>Комментарий<textarea name="comment" rows="3">${esc(s.comment)}</textarea></label>
+      <label>Статус
+        <select name="status">
+          ${Object.entries(SNAG_STATUS_LABELS).map(([k, label]) =>
+            `<option value="${k}" ${s.status === k ? "selected" : ""}>${label}</option>`).join("")}
+        </select></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="se-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сохранить</button>
+      </div>
+    </form>`);
+  m.querySelector("#se-cancel").onclick = closeModal;
+  m.querySelector("#se-form").onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button[type=submit]");
+    busy(btn, true);
+    try {
+      await api(`/api/snags/${s.id}`, { method: "PATCH", body: {
+        title: f.elements.title.value, comment: f.elements.comment.value, status: f.elements.status.value } });
+      closeModal(); toast("Отметка обновлена");
+      renderPlansTab(document.getElementById("tab-body"), data);
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
+}
+
+/* Простой локальный 3D-просмотр OBJ/STL без внешних библиотек:
+   вершины рисуем на canvas, вращение — перетаскиванием. Для GLB/PLY показываем подсказку. */
+async function openModelViewer(file, host) {
+  host.innerHTML = `<div class="card"><h3 style="margin-top:0">3D: ${esc(file.name)}</h3>
+    <p class="muted small">Загружаем модель локально…</p></div>`;
+  let text;
+  try {
+    const res = await fetch(`/api/files/${file.id}`);
+    if (!res.ok) throw new Error("Не удалось загрузить модель");
+    text = await res.text();
+  } catch (err) {
+    host.innerHTML = `<div class="card">${banner(err.message)}</div>`;
+    return;
+  }
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  let tris = null;
+  if (ext === "obj") tris = parseObj(text);
+  else if (ext === "stl") tris = parseStl(text);
+  if (!tris || !tris.length) {
+    host.innerHTML = `<div class="card"><h3 style="margin-top:0">3D: ${esc(file.name)}</h3>
+      <p>Этот формат (${esc(ext || "—")}) простой просмотрщик не рисует. Откройте файл через «Открыть» в полной BIM-программе,
+      а для быстрой проверки вида загрузите модель в формате OBJ или STL.</p></div>`;
+    return;
+  }
+  host.innerHTML = `<div class="card">
+    <div class="toolbar-row"><h3 style="margin:0">3D: ${esc(file.name)}</h3>
+      <span class="muted small">Тяните мышью или пальцем, чтобы вращать; колесо — масштаб. Треугольников: ${tris.length}</span></div>
+    <canvas class="model-canvas" width="860" height="420" style="width:100%;height:auto;display:block;background:#101418;border-radius:9px;touch-action:none"></canvas>
+  </div>`;
+  drawModel(host.querySelector(".model-canvas"), tris);
+}
+
+function parseObj(text) {
+  const verts = [], tris = [];
+  for (const line of text.split("\n")) {
+    const p = line.trim().split(/\s+/);
+    if (p[0] === "v") verts.push([parseFloat(p[1]), parseFloat(p[2]), parseFloat(p[3])]);
+    else if (p[0] === "f") {
+      const idx = p.slice(1, 4).map(tok => {
+        const i = parseInt(tok.split("/")[0], 10);
+        return verts[i < 0 ? verts.length + i : i - 1];
+      });
+      if (idx.every(Boolean)) tris.push(idx);
+    }
+  }
+  return tris;
+}
+
+function parseStl(text) {
+  const tris = [];
+  const nums = text.trim().split(/\s+/).map(Number);
+  if (nums.length >= 84 && (nums.length - 84) % 12 === 0) {
+    const n = (nums.length - 84) / 12;
+    for (let i = 0; i < n; i++) {
+      const o = 84 + i * 12;
+      tris.push([[nums[o + 3], nums[o + 4], nums[o + 5]],
+                 [nums[o + 6], nums[o + 7], nums[o + 8]],
+                 [nums[o + 9], nums[o + 10], nums[o + 11]]]);
+    }
+    return tris;
+  }
+  const verts = [];
+  for (const line of text.split("\n")) {
+    const p = line.trim().split(/\s+/);
+    if (p[0] === "vertex") verts.push([parseFloat(p[1]), parseFloat(p[2]), parseFloat(p[3])]);
+  }
+  for (let i = 0; i + 2 < verts.length; i += 3) tris.push([verts[i], verts[i + 1], verts[i + 2]]);
+  return tris;
+}
+
+function drawModel(canvas, tris) {
+  const ctx = canvas.getContext("2d");
+  const all = tris.flat();
+  const mins = [Infinity, Infinity, Infinity], maxs = [-Infinity, -Infinity, -Infinity];
+  all.forEach(v => v.forEach((c, i) => { mins[i] = Math.min(mins[i], c); maxs[i] = Math.max(maxs[i], c); }));
+  const center = mins.map((m, i) => (m + maxs[i]) / 2);
+  const size = Math.max(...maxs.map((m, i) => m - mins[i]), 1e-9);
+  let ax = -0.5, ay = 0.6, scale = Math.min(canvas.width, canvas.height) * 0.42 / size;
+  function render() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const cx = Math.cos(ax), sx = Math.sin(ax), cy = Math.cos(ay), sy = Math.sin(ay);
+    const proj = v => {
+      let [x, y, z] = [v[0] - center[0], v[1] - center[1], v[2] - center[2]];
+      let x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+      let y2 = y * cx - z1 * sx, z2 = y * sx + z1 * cx;
+      return [canvas.width / 2 + x1 * scale, canvas.height / 2 - y2 * scale, z2];
+    };
+    const faces = tris.map(t => {
+      const p = t.map(proj);
+      const depth = (p[0][2] + p[1][2] + p[2][2]) / 3;
+      return { p, depth };
+    }).sort((a, b) => a.depth - b.depth);
+    for (const f of faces) {
+      ctx.beginPath();
+      ctx.moveTo(f.p[0][0], f.p[0][1]);
+      ctx.lineTo(f.p[1][0], f.p[1][1]);
+      ctx.lineTo(f.p[2][0], f.p[2][1]);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(232,89,12,0.85)";
+      ctx.strokeStyle = "rgba(255,255,255,0.25)";
+      ctx.fill(); ctx.stroke();
+    }
+  }
+  render();
+  let drag = null;
+  canvas.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("pointermove", e => {
+    if (!drag) return;
+    ay += (e.clientX - drag[0]) * 0.01;
+    ax += (e.clientY - drag[1]) * 0.01;
+    drag = [e.clientX, e.clientY];
+    render();
+  });
+  canvas.addEventListener("pointerup", () => { drag = null; });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    scale *= e.deltaY < 0 ? 1.1 : 0.9;
+    render();
+  }, { passive: false });
+}
+
+/* ---------- владелец: справочник расценок ---------- */
+
+async function renderPriceBook() {
+  const data = await api("/api/price-book");
+  const items = data.items || [];
+  const bySection = {};
+  items.forEach(it => {
+    const sec = it.section || "Без раздела";
+    if (!bySection[sec]) bySection[sec] = [];
+    bySection[sec].push(it);
+  });
+  const row = it => `
+    <tr>
+      <td>${esc(it.name)}${it.note ? `<div class="muted small">${esc(it.note)}</div>` : ""}</td>
+      <td>${esc(it.unit)}</td>
+      <td class="num">${qty(it.qty_milli)}</td>
+      <td class="num">${money(it.price_kop)}</td>
+      <td class="num"><b>${money(it.amount_kop)}</b></td>
+      <td><button class="btn btn-bad btn-sm" data-pb-del="${it.id}">Удалить</button></td>
+    </tr>`;
+  app.innerHTML = shell(`
+    <h1>Справочник расценок</h1>
+    <p class="muted">Общая база компании: позиции с единицами и ставками. Из справочника позиции добавляются
+    в смету любого объекта одной кнопкой (вкладка «Смета» → «Из справочника расценок»), а в сам справочник
+    они попадают вручную или кнопкой «В справочник» из сметы.</p>
+    <div class="toolbar-row">
+      <button class="btn btn-primary" id="pb-new">Добавить позицию</button>
+      <label style="margin:0;flex:1;min-width:180px">Поиск<input id="pb-q" placeholder="название или раздел"></label>
+    </div>
+    <div id="pb-body">
+    ${items.length ? Object.entries(bySection).map(([sec, list]) => `
+      <h3>${esc(sec)}</h3>
+      <div class="card table-wrap"><table>
+        <thead><tr><th>Наименование</th><th>Ед.</th><th class="num">Количество</th><th class="num">Цена</th><th class="num">Сумма</th><th></th></tr></thead>
+        <tbody>${list.map(row).join("")}</tbody></table></div>`).join("")
+      : `<div class="card empty"><h3>Справочник пуст</h3>
+         <p>Следующий шаг: добавьте первую позицию кнопкой выше или сохраните позицию из сметы кнопкой «В справочник».</p></div>`}
+    </div>`);
+  bindShell();
+  document.getElementById("pb-new").onclick = openPriceBookModal;
+  const q = document.getElementById("pb-q");
+  q.oninput = async () => {
+    const d = await api(`/api/price-book?q=${encodeURIComponent(q.value)}`);
+    const list = d.items || [];
+    document.getElementById("pb-body").innerHTML = list.length
+      ? `<div class="card table-wrap"><table>
+          <thead><tr><th>Наименование</th><th>Ед.</th><th class="num">Количество</th><th class="num">Цена</th><th class="num">Сумма</th><th></th></tr></thead>
+          <tbody>${list.map(row).join("")}</tbody></table></div>`
+      : `<div class="card empty"><p>Ничего не нашлось по запросу «${esc(q.value)}».</p></div>`;
+    bindPbDeletes();
+  };
+  function bindPbDeletes() {
+    app.querySelectorAll("[data-pb-del]").forEach(b => b.onclick = async () => {
+      busy(b, true);
+      try {
+        await api(`/api/price-book/${b.dataset.pbDel}`, { method: "DELETE" });
+        toast("Позиция удалена из справочника"); renderPriceBook();
+      } catch (err) {
+        busy(b, false); toast(err.message, "error");
+      }
+    });
+  }
+  bindPbDeletes();
+}
+
+function openPriceBookModal() {
+  const m = openModal(`
+    <h2>Позиция справочника расценок</h2>
+    <div id="pb-err"></div>
+    <form id="pb-form">
+      <label>Наименование<input name="name" placeholder="например, Кладка перегородок из газоблока" required></label>
+      <label>Единица<input name="unit" placeholder="м², м, шт, т" required></label>
+      <label>Количество<input name="qty" inputmode="decimal" placeholder="по умолчанию 1"></label>
+      <label>Цена за единицу, ₽<input name="price" inputmode="decimal" placeholder="например, 1500" required></label>
+      <label>Раздел<input name="section" placeholder="например, Отделочные работы"></label>
+      <label>Заметка<input name="note"></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="pb-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Добавить в справочник</button>
+      </div>
+    </form>`);
+  m.querySelector("#pb-cancel").onclick = closeModal;
+  m.querySelector("#pb-form").onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button[type=submit]");
+    busy(btn, true);
+    try {
+      await api("/api/price-book", { method: "POST", body: {
+        name: f.elements.name.value, unit: f.elements.unit.value, qty: f.elements.qty.value,
+        price: f.elements.price.value, section: f.elements.section.value, note: f.elements.note.value } });
+      closeModal(); toast("Позиция добавлена в справочник"); renderPriceBook();
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
+}
+
+
+async function renderForemanPlans() {
+  const tasksData = await api("/api/my/tasks");
+  const projectIds = [...new Set((tasksData.tasks || []).map(t => t.project_id))];
+  const blocks = [];
+  for (const pid of projectIds) {
+    const [filesData, snagsData] = await Promise.all([
+      api(`/api/projects/${pid}/files`), api(`/api/projects/${pid}/snags`)]);
+    const files = filesData.files || [];
+    const plans = files.filter(f => f.kind === "plan" || f.kind === "photo");
+    const models = files.filter(f => f.kind === "model3d");
+    const snags = snagsData.snags || [];
+    const projName = (tasksData.tasks.find(t => t.project_id === pid) || {}).project_name || `Объект №${pid}`;
+    const byFile = {};
+    snags.forEach(s => { (byFile[s.file_id] = byFile[s.file_id] || []).push(s); });
+    blocks.push(`
+      <h2>${esc(projName)}</h2>
+      ${plans.length ? plans.map(f => `
+        <div class="card">
+          <h3 style="margin-top:0">${esc(f.name)}</h3>
+          <div class="plan-wrap" data-fp-plan="${f.id}">
+            <img src="/api/files/${f.id}" alt="${esc(f.name)}">
+            ${(byFile[f.id] || []).map((s, i) => `
+              <button type="button" class="snag-pin snag-${s.status}" style="left:${s.x * 100}%;top:${s.y * 100}%"
+                data-fp-snag="${s.id}" title="${esc(s.title)}">${i + 1}</button>`).join("")}
+          </div>
+          <div class="snag-list">
+            ${(byFile[f.id] || []).map((s, i) => `
+              <div class="doc-row" style="padding:6px 0">
+                <div><b>${i + 1}. ${esc(s.title)}</b> ${badge(SNAG_STATUS_LABELS[s.status] || s.status, s.status === "open" ? "b-bad" : s.status === "fixed" ? "b-part" : "b-ok")}
+                  <div class="muted small">${esc(s.author_name)} · ${fmtDate(s.created_at)}${s.comment ? ` · ${esc(s.comment)}` : ""}</div></div>
+              </div>`).join("") || `<p class="muted small">Отметок пока нет — нажмите на план, чтобы указать дефект.</p>`}
+          </div>
+        </div>`).join("")
+        : `<div class="card empty"><p>Планов на этом объекте пока нет — владелец загрузит их позже.</p></div>`}
+      ${models.length ? `<div class="card"><h3 style="margin-top:0">3D-модели</h3>
+        ${models.map(f => `<div class="doc-row" style="padding:4px 0"><span>${esc(f.name)}</span>
+          <a class="btn btn-ghost btn-sm" href="/api/files/${f.id}" target="_blank" rel="noopener">Скачать модель</a></div>`).join("")}</div>` : ""}
+    `);
+  }
+  app.innerHTML = shell(`
+    <h1>Чертежи объектов</h1>
+    <p class="muted">Планы ваших объектов. Нажмите на план, чтобы отметить дефект (snag) прямо на месте.
+    Отметка появится у владельца на вкладке «Чертежи и дефекты».</p>
+    ${blocks.join("") || `<div class="card empty"><h3>Задач пока нет</h3>
+      <p>Когда владелец назначит вам задачу, чертежи её объекта появятся здесь.</p></div>`}`);
+  bindShell();
+  app.querySelectorAll("[data-fp-plan]").forEach(wrap => {
+    wrap.onclick = e => {
+      if (e.target.closest(".snag-pin")) return;
+      const rect = wrap.getBoundingClientRect();
+      const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+      const fid = Number(wrap.dataset.fpPlan);
+      const fakeFile = { id: fid, name: "план объекта" };
+      const m = openModal(`
+        <h2>Отметить дефект</h2>
+        <div id="fp-err"></div>
+        <form id="fp-form">
+          <label>Что не так<input name="title" placeholder="например, трещина в перегородке" required></label>
+          <label>Комментарий<textarea name="comment" rows="3"></textarea></label>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" id="fp-cancel">Отмена</button>
+            <button type="submit" class="btn btn-primary">Поставить отметку</button>
+          </div>
+        </form>`);
+      m.querySelector("#fp-cancel").onclick = closeModal;
+      m.querySelector("#fp-form").onsubmit = async ev => {
+        ev.preventDefault();
+        const f = ev.target, btn = f.querySelector("button[type=submit]");
+        busy(btn, true);
+        try {
+          await api("/api/snags", { method: "POST", body: {
+            file_id: fid, x, y, title: f.elements.title.value, comment: f.elements.comment.value } });
+          closeModal(); toast("Отметка дефекта поставлена");
+          renderForemanPlans();
+        } catch (err) {
+          busy(btn, false);
+          setBanner(m, err.message + " Введённые поля сохранены.");
+        }
+      };
+      m.querySelector("input[name=title]").focus();
+    };
+  });
+}
+
 /* ---------- роутер ---------- */
 
 async function loadMe() {
@@ -1092,11 +1888,13 @@ async function render() {
     const hash = location.hash || "";
     if (!state.me) { renderLogin(); return; }
     if (state.me.role === "foreman") {
+      if (hash.startsWith("#/plans")) { await renderForemanPlans(); return; }
       if (hash.startsWith("#/project") || hash.startsWith("#/overview")) {
         location.hash = "#/my"; return;
       }
       await renderForeman(); return;
     }
+    if (hash.startsWith("#/pricebook")) { await renderPriceBook(); return; }
     if (hash.startsWith("#/company")) { await renderCompany(); return; }
     if (hash.startsWith("#/journal")) { await renderJournal(); return; }
     const pm = hash.match(/^#\/project\/(\d+)/);

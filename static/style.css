@@ -177,3 +177,36 @@ tr.row-bad td { background: var(--bad-bg); }
 .progress { height: 8px; background: #eef1f4; border-radius: 999px; overflow: hidden; margin: 6px 0 2px; }
 .progress-fill { height: 100%; background: var(--ok); border-radius: 999px; transition: width .3s; }
 .progress-fill.overdue { background: var(--bad); }
+
+/* график работ (Гант) */
+.gantt { overflow-x: auto; }
+.gantt-head, .gantt-row { display: flex; align-items: stretch; min-width: 560px; }
+.gantt-label { width: 230px; flex: 0 0 230px; padding: 6px 10px 6px 0; display: flex; flex-direction: column; justify-content: center; }
+.gantt-track { position: relative; flex: 1; min-height: 34px; }
+.gantt-months { min-height: 22px; border-bottom: 1px solid var(--line); }
+.gantt-month { position: absolute; top: 2px; font-size: 11px; color: var(--muted); transform: translateX(2px); white-space: nowrap; }
+.gantt-body { position: relative; }
+.gantt-row { border-bottom: 1px solid #eef1f4; }
+.gantt-bar { position: absolute; top: 9px; height: 16px; background: #dbe4f0; border-radius: 999px; overflow: hidden; }
+.gantt-bar.overdue { background: #f3c2c2; }
+.gantt-fill { height: 100%; background: var(--ok); }
+.gantt-arrow { position: absolute; top: 6px; transform: translateX(-50%); color: var(--muted); font-size: 13px; z-index: 2; }
+.gantt-today { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed var(--bad); margin-left: 230px; z-index: 1; pointer-events: none; }
+
+/* планы и отметки дефектов */
+.plan-wrap { position: relative; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; cursor: crosshair; background: #fff; }
+.plan-wrap img { display: block; width: 100%; height: auto; }
+.snag-pin {
+  position: absolute; transform: translate(-50%, -50%); width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid #fff; color: #fff; font-weight: 700; font-size: 13px; cursor: pointer;
+  box-shadow: 0 1px 5px rgba(0,0,0,.35); z-index: 3;
+}
+.snag-open { background: var(--bad); }
+.snag-fixed { background: var(--warn); }
+.snag-closed { background: var(--ok); }
+.snag-list { margin-top: 8px; }
+.model-canvas { touch-action: none; }
+@media (max-width: 640px) {
+  .gantt-label { width: 150px; flex-basis: 150px; }
+  .gantt-today { margin-left: 150px; }
+}

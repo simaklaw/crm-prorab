@@ -243,6 +243,32 @@ CREATE TABLE IF NOT EXISTS document_lines (
   description TEXT NOT NULL, unit TEXT NOT NULL,
   qty_milli INTEGER NOT NULL, price_kop INTEGER NOT NULL, amount_kop INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS price_book (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  name TEXT NOT NULL, unit TEXT NOT NULL,
+  qty_milli INTEGER NOT NULL DEFAULT 1000 CHECK (qty_milli > 0),
+  price_kop INTEGER NOT NULL CHECK (price_kop > 0),
+  section TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, UNIQUE (company_id, name, unit)
+);
+CREATE TABLE IF NOT EXISTS project_files (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  kind TEXT NOT NULL CHECK (kind IN ('plan','model3d','photo','doc')),
+  name TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '',
+  size_bytes INTEGER NOT NULL, data BLOB NOT NULL,
+  created_by INTEGER, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS snags (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  file_id INTEGER NOT NULL REFERENCES project_files(id),
+  x REAL NOT NULL CHECK (x >= 0 AND x <= 1), y REAL NOT NULL CHECK (y >= 0 AND y <= 1),
+  title TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','fixed','closed')),
+  author_id INTEGER, author_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_events (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   actor_id INTEGER, actor_name TEXT NOT NULL DEFAULT '',
@@ -260,6 +286,8 @@ _MIGRATIONS = [
     ("documents", "customer_name_snapshot", "TEXT"),
     ("documents", "project_name_snapshot", "TEXT"),
     ("documents", "project_address_snapshot", "TEXT"),
+    ("tasks", "start_date", "TEXT"),
+    ("tasks", "depends_on_id", "INTEGER"),
 ]
 
 
@@ -582,6 +610,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         self.handle_request("PATCH")
 
+    def do_DELETE(self):
+        self.handle_request("DELETE")
+
 
 def with_conn(fn):
     def wrapped(handler, **kw):
@@ -882,6 +913,52 @@ def edit_item(h, conn, iid):
                                      "зафиксированы в документе."})
 
 
+@route("POST", r"/api/projects/(?P<pid>\d+)/estimate/manual")
+def add_manual_item(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    body = h.json_body()
+    name = str(body.get("name") or "").strip()
+    unit = str(body.get("unit") or "").strip()
+    if not name:
+        raise ApiError(400, "Наименование обязательно")
+    if not unit:
+        raise ApiError(400, "Единица обязательна")
+    qty = qty_to_milli(body.get("qty"), "Количество")
+    price = price_to_kop(body.get("price"), "Цена")
+    cur = conn.execute("INSERT INTO estimate_items (project_id, name, unit, qty_milli, price_kop,"
+                       " source_row, created_at) VALUES (?,?,?,?,?,NULL,?)",
+                       (p["id"], name, unit, qty, price, now_iso()))
+    log_audit(conn, user, "estimate_item_manual", "estimate_item", cur.lastrowid,
+              f"Вручную: «{name}» {fmt_qty(qty)} {unit} × {fmt_money(price)}", project_id=p["id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid, "amount_kop": line_amount_kop(qty, price)}, status=201)
+
+
+@route("POST", r"/api/estimate-items/(?P<iid>\d+)/to-price-book")
+def item_to_price_book(h, conn, iid):
+    user = h.require_user(conn, "owner")
+    item = conn.execute(
+        "SELECT e.* FROM estimate_items e JOIN projects pr ON pr.id=e.project_id "
+        "WHERE e.id=? AND pr.company_id=?", (int(iid), user["company_id"])).fetchone()
+    if not item:
+        raise ApiError(404, "Позиция не найдена")
+    body = h.json_body()
+    section = str(body.get("section") or "").strip()[:100]
+    note = str(body.get("note") or "").strip()[:500]
+    try:
+        cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
+                           " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                           (user["company_id"], item["name"], item["unit"], item["qty_milli"],
+                            item["price_kop"], section, note, now_iso()))
+    except sqlite3.IntegrityError:
+        raise ApiError(400, "Такая позиция (наименование + единица) уже есть в справочнике")
+    log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
+              f"В справочник: «{item['name']}» {item['unit']} × {fmt_money(item['price_kop'])}",
+              project_id=item["project_id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid}, status=201)
+
+
 # ---------- задачи ----------
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/tasks")
@@ -896,18 +973,75 @@ def create_task(h, conn, pid):
                            (body.get("assignee_id"), p["company_id"])).fetchone()
     if not foreman:
         raise ApiError(400, "Выберите прораба")
-    due = (body.get("due_date") or "").strip()
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", due):
-        raise ApiError(400, "Укажите срок в формате ГГГГ-ММ-ДД")
+    due = valid_date_str(body.get("due_date"), "Срок")
+    start_raw = str(body.get("start_date") or "").strip()
+    start = valid_date_str(start_raw, "Начало") if start_raw else due
+    if start > due:
+        raise ApiError(400, "Начало задачи позже срока: укажите начало не позже срока")
+    dep_id = body.get("depends_on_id")
+    if dep_id in (None, ""):
+        dep_id = None
+    else:
+        dep = conn.execute("SELECT id FROM tasks WHERE id=? AND project_id=?",
+                           (dep_id, p["id"])).fetchone()
+        if not dep:
+            raise ApiError(400, "Предшествующая задача не найдена на этом объекте")
+        dep_id = dep["id"]
     plan = qty_to_milli(body.get("plan_qty"), "План")
     cur = conn.execute("INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date,"
-                       " plan_milli, created_at) VALUES (?,?,?,?,?,?)",
-                       (p["id"], item["id"], foreman["id"], due, plan, now_iso()))
+                       " plan_milli, created_at, start_date, depends_on_id) VALUES (?,?,?,?,?,?,?,?)",
+                       (p["id"], item["id"], foreman["id"], due, plan, now_iso(), start, dep_id))
     log_audit(conn, user, "task_created", "task", cur.lastrowid,
-              f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, срок {due}",
+              f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, "
+              f"период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ""),
               project_id=p["id"])
     conn.commit()
     h.send_json({"id": cur.lastrowid, "unit": item["unit"], "price_kop": item["price_kop"]})
+
+
+@route("PATCH", r"/api/tasks/(?P<tid>\d+)")
+def edit_task(h, conn, tid):
+    user, p = get_project_owner(conn, h, 0) if False else (None, None)
+    user = h.require_user(conn, "owner")
+    task = conn.execute(
+        "SELECT t.* FROM tasks t JOIN projects pr ON pr.id=t.project_id "
+        "WHERE t.id=? AND pr.company_id=?", (int(tid), user["company_id"])).fetchone()
+    if not task:
+        raise ApiError(404, "Задача не найдена")
+    body = h.json_body()
+    start = task["start_date"] or task["due_date"]
+    due = task["due_date"]
+    if body.get("start_date") not in (None, ""):
+        start = valid_date_str(body["start_date"], "Начало")
+    if body.get("due_date") not in (None, ""):
+        due = valid_date_str(body["due_date"], "Срок")
+    if start > due:
+        raise ApiError(400, "Начало задачи позже срока: укажите начало не позже срока")
+    dep_id = task["depends_on_id"]
+    if "depends_on_id" in body:
+        raw_dep = body.get("depends_on_id")
+        if raw_dep in (None, ""):
+            dep_id = None
+        else:
+            if int(raw_dep) == task["id"]:
+                raise ApiError(400, "Задача не может зависеть сама от себя")
+            dep = conn.execute("SELECT id FROM tasks WHERE id=? AND project_id=?",
+                               (raw_dep, task["project_id"])).fetchone()
+            if not dep:
+                raise ApiError(400, "Предшествующая задача не найдена на этом объекте")
+            dep_id = dep["id"]
+            rows = conn.execute("SELECT id, depends_on_id FROM tasks WHERE project_id=?",
+                                (task["project_id"],)).fetchall()
+            edges = {r["id"]: (dep_id if r["id"] == task["id"] else r["depends_on_id"]) for r in rows}
+            if _detect_cycles(edges):
+                raise ApiError(400, "Зависимость создаёт цикл: выберите другую предшествующую задачу")
+    conn.execute("UPDATE tasks SET start_date=?, due_date=?, depends_on_id=? WHERE id=?",
+                 (start, due, dep_id, task["id"]))
+    log_audit(conn, user, "task_edited", "task", task["id"],
+              f"Период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ", без предшествующей"),
+              project_id=task["project_id"])
+    conn.commit()
+    h.send_json({"ok": True, "start_date": start, "due_date": due, "depends_on_id": dep_id})
 
 
 @route("GET", r"/api/my/tasks")
@@ -1202,6 +1336,45 @@ def render_print(data):
 <div>Исполнитель<div class="line"></div><small>{e(c['name'])}</small></div>
 <div>Заказчик<div class="line"></div><small>{e(c['customer_name'])}</small></div>
 </div></div></body></html>"""
+
+
+def valid_date_str(s, field="Дата"):
+    s = str(s or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        raise ApiError(400, f"Поле «{field}» укажите в формате ГГГГ-ММ-ДД")
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+    except ValueError:
+        raise ApiError(400, f"Поле «{field}» не является существующей датой")
+    return s
+
+
+def _detect_cycles(edges):
+    """edges: {task_id: depends_on_id|None}. True, если есть цикл зависимостей."""
+    for start in edges:
+        seen, cur = set(), start
+        while cur is not None and cur in edges:
+            if cur in seen:
+                return True
+            seen.add(cur)
+            cur = edges.get(cur)
+    return False
+
+
+def _file_kind(filename, mime=""):
+    ext = Path(filename or "").suffix.lower()
+    m = (mime or "").lower()
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif") or m.startswith("image/"):
+        return "photo"
+    if ext in (".obj", ".stl", ".ply", ".glb", ".gltf") or m.startswith("model/"):
+        return "model3d"
+    if ext == ".pdf" or m == "application/pdf":
+        return "doc"
+    return "plan"
+
+
+def _snag_public(row):
+    return {**dict(row), "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
 
 # ---------- голос: faster-whisper (основной) + whisper.cpp (запасной) ----------
@@ -1547,6 +1720,260 @@ def export_estimate(h, conn, pid):
     h.send_header("X-Content-Type-Options", "nosniff")
     h.end_headers()
     h.wfile.write(data)
+
+
+# ---------- справочник расценок, файлы объекта, дефекты ----------
+
+@route("GET", r"/api/price-book")
+def price_book_list(h, conn):
+    user = h.require_user(conn, "owner")
+    q = parse_qs(urlparse(h.path).query)
+    search = (q.get("q") or [""])[0].strip().lower()
+    rows = conn.execute("SELECT * FROM price_book WHERE company_id=? ORDER BY section, name",
+                        (user["company_id"],)).fetchall()
+    out = []
+    for r in rows:
+        if search and search not in r["name"].lower() and search not in (r["section"] or "").lower():
+            continue
+        out.append({**dict(r), "amount_kop": line_amount_kop(r["qty_milli"], r["price_kop"])})
+    sections = sorted({r["section"] for r in rows if r["section"]})
+    h.send_json({"items": out, "sections": sections})
+
+
+@route("POST", r"/api/price-book")
+def price_book_create(h, conn):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    name = str(body.get("name") or "").strip()
+    unit = str(body.get("unit") or "").strip()
+    if not name:
+        raise ApiError(400, "Наименование обязательно")
+    if not unit:
+        raise ApiError(400, "Единица обязательна")
+    qty_raw = body.get("qty")
+    qty = qty_to_milli(qty_raw, "Количество") if qty_raw not in (None, "") else 1000
+    price = price_to_kop(body.get("price"), "Цена")
+    section = str(body.get("section") or "").strip()[:100]
+    note = str(body.get("note") or "").strip()[:500]
+    try:
+        cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
+                           " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                           (user["company_id"], name, unit, qty, price, section, note, now_iso()))
+    except sqlite3.IntegrityError:
+        raise ApiError(400, "Такая позиция (наименование + единица) уже есть в справочнике")
+    log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
+              f"В справочник: «{name}» {unit} × {fmt_money(price)}")
+    conn.commit()
+    h.send_json({"id": cur.lastrowid}, status=201)
+
+
+@route("DELETE", r"/api/price-book/(?P<bid>\d+)")
+def price_book_delete(h, conn, bid):
+    user = h.require_user(conn, "owner")
+    row = conn.execute("SELECT * FROM price_book WHERE id=? AND company_id=?",
+                       (int(bid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Позиция справочника не найдена")
+    conn.execute("DELETE FROM price_book WHERE id=?", (row["id"],))
+    log_audit(conn, user, "price_book_deleted", "price_book", row["id"],
+              f"Удалено из справочника: «{row['name']}»")
+    conn.commit()
+    h.send_json({"ok": True})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/estimate/from-price-book")
+def estimate_from_price_book(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    body = h.json_body()
+    ids = body.get("ids") or []
+    if not ids:
+        raise ApiError(400, "Выберите хотя бы одну позицию справочника")
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            added = 0
+            for bid in ids:
+                row = conn.execute("SELECT * FROM price_book WHERE id=? AND company_id=?",
+                                   (bid, user["company_id"])).fetchone()
+                if not row:
+                    raise ApiError(400, "Позиция справочника не найдена")
+                conn.execute("INSERT INTO estimate_items (project_id, name, unit, qty_milli,"
+                             " price_kop, source_row, created_at) VALUES (?,?,?,?,?,NULL,?)",
+                             (p["id"], row["name"], row["unit"], row["qty_milli"],
+                              row["price_kop"], now_iso()))
+                added += 1
+            log_audit(conn, user, "estimate_from_price_book", "project", p["id"],
+                      f"Из справочника добавлено позиций: {added}", project_id=p["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"added": added})
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/files")
+def project_files(h, conn, pid):
+    user = h.require_user(conn)
+    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                     (int(pid), user["company_id"])).fetchone()
+    if not p:
+        raise ApiError(404, "Объект не найден")
+    rows = conn.execute(
+        "SELECT f.id, f.project_id, f.kind, f.name, f.mime, f.size_bytes, f.created_at,"
+        " u.name created_by_name,"
+        " (SELECT COUNT(*) FROM snags s WHERE s.file_id=f.id AND s.status='open') open_snags"
+        " FROM project_files f LEFT JOIN users u ON u.id=f.created_by"
+        " WHERE f.project_id=? ORDER BY f.id DESC", (p["id"],)).fetchall()
+    h.send_json({"files": [dict(r) for r in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/files")
+def upload_project_file(h, conn, pid):
+    user = h.require_user(conn)
+    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                     (int(pid), user["company_id"])).fetchone()
+    if not p:
+        raise ApiError(404, "Объект не найден")
+    body = h.json_body()
+    filename = str(body.get("filename") or "file").strip()[:200] or "file"
+    mime = str(body.get("mime") or "").strip()[:100]
+    try:
+        data = base64.b64decode(body.get("content_b64") or "", validate=True)
+    except Exception:
+        raise ApiError(400, "Не удалось прочитать содержимое файла")
+    if not data:
+        raise ApiError(400, "Файл пуст")
+    if len(data) > 25 * 1024 * 1024:
+        raise ApiError(400, "Файл больше 25 МБ: для больших BIM-моделей используйте полевое хранилище, "
+                            "а сюда загружайте план этажа (PNG/PDF) или облегчённую 3D-модель")
+    kind = _file_kind(filename, mime)
+    if body.get("kind") in ("plan", "model3d", "photo", "doc"):
+        kind = body["kind"]
+    cur = conn.execute("INSERT INTO project_files (project_id, company_id, kind, name, mime,"
+                       " size_bytes, data, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (p["id"], p["company_id"], kind, filename, mime, len(data), data,
+                        user["id"], now_iso()))
+    log_audit(conn, user, "file_uploaded", "project_file", cur.lastrowid,
+              f"{kind}: «{filename}» ({len(data)} байт)", project_id=p["id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid, "kind": kind, "name": filename, "size_bytes": len(data)},
+                status=201)
+
+
+def _get_file_checked(conn, user, fid):
+    row = conn.execute("SELECT * FROM project_files WHERE id=? AND company_id=?",
+                       (int(fid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Файл не найден")
+    return row
+
+
+@route("GET", r"/api/files/(?P<fid>\d+)")
+def download_project_file(h, conn, fid):
+    user = h.require_user(conn)
+    row = _get_file_checked(conn, user, fid)
+    data = bytes(row["data"])
+    h.send_response(200)
+    h.send_header("Content-Type", row["mime"] or "application/octet-stream")
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Content-Disposition", "inline")
+    h.send_header("Cache-Control", "private, max-age=300")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
+
+
+@route("DELETE", r"/api/files/(?P<fid>\d+)")
+def delete_project_file(h, conn, fid):
+    user = h.require_user(conn, "owner")
+    row = _get_file_checked(conn, user, fid)
+    n = conn.execute("SELECT COUNT(*) c FROM snags WHERE file_id=?", (row["id"],)).fetchone()["c"]
+    if n:
+        raise ApiError(409, "У файла есть отметки дефектов: сначала удалите отметки на вкладке «Дефекты»")
+    conn.execute("DELETE FROM project_files WHERE id=?", (row["id"],))
+    log_audit(conn, user, "file_deleted", "project_file", row["id"],
+              f"Удалён файл «{row['name']}»", project_id=row["project_id"])
+    conn.commit()
+    h.send_json({"ok": True})
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/snags")
+def snag_list(h, conn, pid):
+    user = h.require_user(conn)
+    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                     (int(pid), user["company_id"])).fetchone()
+    if not p:
+        raise ApiError(404, "Объект не найден")
+    rows = conn.execute("SELECT * FROM snags WHERE project_id=? ORDER BY id DESC",
+                        (p["id"],)).fetchall()
+    h.send_json({"snags": [_snag_public(r) for r in rows]})
+
+
+@route("POST", r"/api/snags")
+def snag_create(h, conn):
+    user = h.require_user(conn)
+    body = h.json_body()
+    f = _get_file_checked(conn, user, body.get("file_id"))
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise ApiError(400, "Укажите, что не так (заголовок дефекта)")
+    try:
+        x, y = float(body.get("x")), float(body.get("y"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Координаты отметки не заданы: нажмите на план")
+    if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+        raise ApiError(400, "Координаты отметки вне плана")
+    comment = str(body.get("comment") or "").strip()[:2000]
+    ts = now_iso()
+    cur = conn.execute("INSERT INTO snags (project_id, company_id, file_id, x, y, title, comment,"
+                       " status, author_id, author_name, created_at, updated_at)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (f["project_id"], f["company_id"], f["id"], x, y, title, comment,
+                        "open", user["id"], user.get("name", ""), ts, ts))
+    log_audit(conn, user, "snag_created", "snag", cur.lastrowid,
+              f"Дефект «{title}» на файле «{f['name']}»", project_id=f["project_id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid}, status=201)
+
+
+@route("PATCH", r"/api/snags/(?P<sid>\d+)")
+def snag_edit(h, conn, sid):
+    user = h.require_user(conn)
+    row = conn.execute("SELECT * FROM snags WHERE id=? AND company_id=?",
+                       (int(sid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Отметка не найдена")
+    body = h.json_body()
+    title = str(body.get("title", row["title"])).strip()
+    if not title:
+        raise ApiError(400, "Заголовок дефекта не может быть пустым")
+    comment = str(body.get("comment", row["comment"])).strip()[:2000]
+    status = body.get("status", row["status"])
+    if status not in ("open", "fixed", "closed"):
+        raise ApiError(400, "Статус: open (открыт), fixed (исправлен) или closed (закрыт)")
+    conn.execute("UPDATE snags SET title=?, comment=?, status=?, updated_at=? WHERE id=?",
+                 (title, comment, status, now_iso(), row["id"]))
+    log_audit(conn, user, "snag_edited", "snag", row["id"],
+              f"«{title}»: статус {status}", project_id=row["project_id"])
+    conn.commit()
+    h.send_json({"ok": True})
+
+
+@route("DELETE", r"/api/snags/(?P<sid>\d+)")
+def snag_delete(h, conn, sid):
+    user = h.require_user(conn)
+    row = conn.execute("SELECT * FROM snags WHERE id=? AND company_id=?",
+                       (int(sid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Отметка не найдена")
+    conn.execute("DELETE FROM snags WHERE id=?", (row["id"],))
+    log_audit(conn, user, "snag_deleted", "snag", row["id"],
+              f"Удалена отметка «{row['title']}»", project_id=row["project_id"])
+    conn.commit()
+    h.send_json({"ok": True})
 
 
 # ---------- запуск ----------

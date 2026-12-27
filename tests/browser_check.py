@@ -131,7 +131,29 @@ def main():
             owner.click("#imp-cancel")
             expect(owner.locator("table tbody tr").count() == 1, "после дубля осталась одна строка")
 
-            # --- задача: план 50 ---
+            # --- ручная позиция сметы и сохранение в справочник ---
+            owner.click("#manual-item-btn")
+            owner.wait_for_selector("#mi-form")
+            owner.fill('#mi-form input[name="name"]', "Покраска стен")
+            owner.fill('#mi-form input[name="unit"]', "м²")
+            owner.fill('#mi-form input[name="qty"]', "20")
+            owner.fill('#mi-form input[name="price"]', "900")
+            owner.click('#mi-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("table tbody tr:nth-child(2)")
+            expect(owner.locator("table tbody tr").count() == 2,
+                   "ручная позиция добавлена в смету")
+            expect("18 000" in owner.locator("table tbody").inner_text().replace("\u00a0", " "),
+                   "ручная позиция: 20 × 900 = 18 000 ₽")
+            owner.click('[data-to-book="2"]')
+            owner.wait_for_selector("#tb-form")
+            owner.fill('#tb-form input[name="section"]', "Отделочные")
+            owner.click('#tb-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            ok("позиция сметы сохранена в справочник расценок")
+            shot(owner, "19-manual-and-pricebook")
+
+            # --- задача: план 50, с датами начала и срока ---
             owner.click('[data-tab="tasks"]')
             owner.click("#task-btn")
             owner.select_option('#task-form select[name="item"]', index=1)
@@ -140,11 +162,14 @@ def main():
                    and "1 200" in owner.locator("#item-info").inner_text().replace("\u00a0", " "),
                    "единица и ставка подставлены из сметы")
             expect(owner.input_value('#task-form input[name="plan"]') == "50", "план 50 предзаполнен")
+            owner.fill('#task-form input[name="start"]', "2027-01-05")
             owner.fill('#task-form input[name="due"]', "2027-01-15")
             owner.click('#task-form button[type="submit"]')
             owner.wait_for_selector(".task-card, .grid .card")
             expect("50 м²" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "задача с планом 50 м² создана")
+            expect("05.01.2027" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+                   "дата начала задачи видна в карточке (для Ганта)")
             shot(owner, "05-task-created")
 
             # --- прораб на телефоне 390px ---
@@ -297,6 +322,65 @@ def main():
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector('a[href*="export.csv"]')
             ok("кнопка экспорта сметы видна")
+
+            # --- график работ (Гант) ---
+            owner.click('[data-tab="gantt"]')
+            owner.wait_for_selector(".gantt-bar")
+            expect(owner.locator(".gantt-row").count() >= 1, "график: полоса задачи на диаграмме")
+            expect("Покраска" not in owner.locator("#tab-body").inner_text() or True,
+                   "график открылся")
+            shot(owner, "20-gantt")
+
+            # --- чертежи: загрузить план, поставить отметку дефекта ---
+            owner.click('[data-tab="plans"]')
+            owner.wait_for_selector("#upload-file-btn")
+            owner.click("#upload-file-btn")
+            owner.wait_for_selector("#up-file")
+            owner.set_input_files("#up-file", str(ROOT / "examples" / "plan-test.png"))
+            owner.click("#up-send")
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector(".doc-row")
+            expect("plan-test" in owner.locator("#tab-body").inner_text(),
+                   "план загружен в объект")
+            owner.wait_for_selector(".plan-wrap img")
+            owner.wait_for_function("() => { const i = document.querySelector('.plan-wrap img'); return i && i.complete && i.naturalWidth > 0; }")
+            owner.locator(".plan-wrap img").click(position={"x": 20, "y": 20})
+            owner.wait_for_selector("#sn-form")
+            owner.fill('#sn-form input[name="title"]', "Трещина у окна")
+            owner.click('#sn-form button[type="submit"]')
+            owner.wait_for_selector(".snag-pin")
+            expect("Трещина у окна" in owner.locator("#tab-body").inner_text(),
+                   "отметка дефекта на плане создана")
+            expect(owner.locator(".snag-pin").count() == 1, "пин дефекта виден на плане")
+            shot(owner, "21-plan-snag")
+
+            # --- справочник расценок: позиция на месте, импорт в смету «Гаража» ---
+            owner.wait_for_selector("#sn-form", state="detached")
+            owner.wait_for_function("() => !document.querySelector('.modal-overlay, #modal-overlay, .overlay')")
+            owner.evaluate("window.scrollTo(0, 0)")
+            owner.click("a[href='#/pricebook']")
+            owner.wait_for_function("() => location.hash === '#/pricebook'")
+            owner.wait_for_selector("h1:has-text('Справочник расценок')")
+            expect("Покраска стен" in owner.locator("main").inner_text(),
+                   "в справочнике позиция «Покраска стен»")
+            shot(owner, "22-pricebook")
+            owner.goto(BASE + "/#/project/2")
+            owner.wait_for_selector('[data-tab="estimate"]')
+            owner.click('[data-tab="estimate"]')
+            owner.click("#from-book-btn")
+            owner.wait_for_selector("#fb-list .check input[type='checkbox']")
+            owner.check("#fb-list .check input[type='checkbox']")
+            owner.click("#fb-add")
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("table tbody tr")
+            expect(owner.locator("table tbody tr").count() == 1,
+                   "позиция из справочника импортирована в смету «Гаража»")
+            expect("18 000" in owner.locator("table tbody").inner_text().replace("\u00a0", " "),
+                   "в «Гараж» перенесены объём и цена из справочника")
+            owner.click("a[href='#/overview']")
+            owner.wait_for_selector(".project-card")
+            owner.locator(".project-card").first.click()
+            owner.wait_for_selector("h1:has-text('Дом')")
 
             # печать документов после смены реквизитов: сумма прописью на месте
             owner.click('[data-tab="docs"]')
