@@ -431,6 +431,16 @@ CREATE TABLE IF NOT EXISTS purchase_request_history (
   action TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS suppliers (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  name TEXT NOT NULL, name_key TEXT NOT NULL, inn TEXT NOT NULL DEFAULT '',
+  contact_name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(company_id, name_key)
+);
+CREATE INDEX IF NOT EXISTS ix_suppliers_company ON suppliers(company_id, is_active, name);
 CREATE INDEX IF NOT EXISTS ix_purchase_request_history
   ON purchase_request_history(purchase_request_id, id);
 CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id);
@@ -476,6 +486,7 @@ _MIGRATIONS = [
     ("doc_batches", "request_fingerprint", "TEXT"),
     ("purchase_requests", "request_id", "TEXT"),
     ("purchase_requests", "request_fingerprint", "TEXT"),
+    ("purchase_requests", "supplier_id", "INTEGER REFERENCES suppliers(id)"),
 ]
 
 
@@ -3378,6 +3389,110 @@ def _purchase_payload(conn, request_row):
     return request
 
 
+
+@route("GET", r"/api/suppliers")
+def list_suppliers(h, conn):
+    user = h.require_user(conn, "owner")
+    rows = conn.execute(
+        "SELECT s.*, COUNT(DISTINCT pr.id) order_count FROM suppliers s "
+        "LEFT JOIN purchase_requests pr ON pr.supplier_id=s.id AND pr.company_id=s.company_id "
+        "WHERE s.company_id=? GROUP BY s.id ORDER BY s.is_active DESC, s.name COLLATE NOCASE",
+        (user["company_id"],)).fetchall()
+    out = []
+    for row in rows:
+        item = dict(row)
+        receipts = conn.execute(
+            "SELECT qty_milli, price_kop FROM purchase_receipts rc "
+            "JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
+            "WHERE pr.supplier_id=? AND pr.company_id=?",
+            (row["id"], user["company_id"])).fetchall()
+        item["received_value_kop"] = sum((int(x["qty_milli"]) * int(x["price_kop"]) + 500) // 1000 for x in receipts)
+        out.append(item)
+    h.send_json({"suppliers": out})
+
+
+@route("POST", r"/api/suppliers")
+def create_supplier(h, conn):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    name = str(body.get("name") or "").strip()[:200]
+    if not name:
+        raise ApiError(400, "Укажите наименование поставщика")
+    name_key = " ".join(name.casefold().split())
+    inn = re.sub(r"\s+", "", str(body.get("inn") or ""))
+    if inn and not re.fullmatch(r"\d{10}|\d{12}", inn):
+        raise ApiError(400, "ИНН должен содержать 10 или 12 цифр")
+    values = (name, name_key, inn, str(body.get("contact_name") or "").strip()[:160],
+              str(body.get("phone") or "").strip()[:40], str(body.get("email") or "").strip()[:160],
+              str(body.get("note") or "").strip()[:1000])
+    with write_transaction(conn):
+        existing = conn.execute("SELECT * FROM suppliers WHERE company_id=? AND name_key=?",
+                                (user["company_id"], name_key)).fetchone()
+        if existing:
+            h.send_json({"supplier": dict(existing), "idempotent": True})
+            return
+        cur = conn.execute(
+            "INSERT INTO suppliers (company_id,name,name_key,inn,contact_name,phone,email,note,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], *values, now_iso(), now_iso()))
+        row = conn.execute("SELECT * FROM suppliers WHERE id=?", (cur.lastrowid,)).fetchone()
+        log_audit(conn, user, "supplier_created", "supplier", row["id"], f"Добавлен поставщик: {name}")
+    h.send_json({"supplier": dict(row), "idempotent": False}, status=201)
+
+
+@route("PATCH", r"/api/suppliers/(?P<sid>\d+)")
+def update_supplier(h, conn, sid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    allowed = {"name", "inn", "contact_name", "phone", "email", "note", "is_active"}
+    if not body or not set(body).issubset(allowed):
+        raise ApiError(400, "Переданы недопустимые или пустые поля поставщика")
+    with write_transaction(conn):
+        row = conn.execute("SELECT * FROM suppliers WHERE id=? AND company_id=?",
+                           (int(sid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Поставщик не найден")
+        name = str(body.get("name", row["name"]) or "").strip()[:200]
+        if not name:
+            raise ApiError(400, "Наименование поставщика не может быть пустым")
+        name_key = " ".join(name.casefold().split())
+        inn = re.sub(r"\s+", "", str(body.get("inn", row["inn"]) or ""))
+        if inn and not re.fullmatch(r"\d{10}|\d{12}", inn):
+            raise ApiError(400, "ИНН должен содержать 10 или 12 цифр")
+        try:
+            conn.execute(
+                "UPDATE suppliers SET name=?,name_key=?,inn=?,contact_name=?,phone=?,email=?,note=?,is_active=?,updated_at=? "
+                "WHERE id=? AND company_id=?",
+                (name,name_key,inn,str(body.get("contact_name",row["contact_name"]) or "").strip()[:160],
+                 str(body.get("phone",row["phone"]) or "").strip()[:40],
+                 str(body.get("email",row["email"]) or "").strip()[:160],
+                 str(body.get("note",row["note"]) or "").strip()[:1000],
+                 int(bool(body.get("is_active",row["is_active"]))),now_iso(),row["id"],user["company_id"]))
+        except sqlite3.IntegrityError:
+            raise ApiError(409, "Поставщик с таким названием уже существует")
+        updated = conn.execute("SELECT * FROM suppliers WHERE id=?", (row["id"],)).fetchone()
+        log_audit(conn, user, "supplier_updated", "supplier", row["id"], f"Обновлён поставщик: {name}")
+    h.send_json({"supplier": dict(updated)})
+
+
+@route("GET", r"/api/suppliers/(?P<sid>\d+)/price-history")
+def supplier_price_history(h, conn, sid):
+    user = h.require_user(conn, "owner")
+    supplier = conn.execute("SELECT * FROM suppliers WHERE id=? AND company_id=?",
+                            (int(sid), user["company_id"])).fetchone()
+    if not supplier:
+        raise ApiError(404, "Поставщик не найден")
+    rows = conn.execute(
+        "SELECT rc.id receipt_id, rc.qty_milli, rc.price_kop, rc.created_at, "
+        "pr.id purchase_request_id, pr.order_number, pr.project_id, p.name project_name, "
+        "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
+        "FROM purchase_receipts rc JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
+        "JOIN purchase_request_lines ln ON ln.id=rc.line_id JOIN projects p ON p.id=pr.project_id "
+        "WHERE pr.company_id=? AND pr.supplier_id=? ORDER BY rc.id DESC LIMIT 200",
+        (user["company_id"], supplier["id"])).fetchall()
+    h.send_json({"supplier": dict(supplier), "prices": [dict(x) for x in rows]})
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/purchase-requests")
 def list_purchase_requests(h, conn, pid):
     user = h.require_user(conn)
@@ -3585,14 +3700,26 @@ def update_purchase_order(h, conn, rid):
         if request["status"] not in ("approved", "ordered"):
             raise ApiError(409, "Заказ можно оформить только по согласованной заявке")
         before_snapshot = _purchase_snapshot(conn, request)
+        supplier_key = " ".join(supplier.casefold().split())
+        supplier_row = conn.execute("SELECT * FROM suppliers WHERE company_id=? AND name_key=?",
+                                    (user["company_id"], supplier_key)).fetchone()
+        if supplier_row is None:
+            cur_supplier = conn.execute(
+                "INSERT INTO suppliers (company_id,name,name_key,created_at,updated_at) VALUES (?,?,?,?,?)",
+                (user["company_id"], supplier, supplier_key, now_iso(), now_iso()))
+            supplier_id = cur_supplier.lastrowid
+            log_audit(conn, user, "supplier_created_from_order", "supplier", supplier_id,
+                      f"Поставщик добавлен из заказа: {supplier}")
+        else:
+            supplier_id = supplier_row["id"]
         if request["status"] == "approved":
             conn.execute(
-                "UPDATE purchase_requests SET status='ordered', supplier=?, order_number=?, expected_delivery=?, updated_at=? WHERE id=?",
-                (supplier, order_number, expected, now_iso(), request["id"]))
+                "UPDATE purchase_requests SET status='ordered', supplier=?, supplier_id=?, order_number=?, expected_delivery=?, updated_at=? WHERE id=?",
+                (supplier, supplier_id, order_number, expected, now_iso(), request["id"]))
         else:
             conn.execute(
-                "UPDATE purchase_requests SET supplier=?, order_number=?, expected_delivery=?, updated_at=? WHERE id=?",
-                (supplier, order_number, expected, now_iso(), request["id"]))
+                "UPDATE purchase_requests SET supplier=?, supplier_id=?, order_number=?, expected_delivery=?, updated_at=? WHERE id=?",
+                (supplier, supplier_id, order_number, expected, now_iso(), request["id"]))
         log_audit(conn, user, "purchase_order_updated", "purchase_request", request["id"],
                   f"Поставщик: {supplier}; заказ №{order_number}; поставка: {expected or 'не указана'}",
                   project_id=request["project_id"])
