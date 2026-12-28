@@ -299,6 +299,14 @@ def main():
             foreman.click('[data-submit-task]')
             foreman.fill('#report-form input[name="qty"]', "45")
             foreman.fill('#report-form textarea[name="comment"]', "Второй этаж")
+            foreman.set_input_files("#rep-photos", {
+                "name": "progress.png", "mimeType": "image/png",
+                "buffer": base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/"
+                    "lXcAAAAASUVORK5CYII="),
+            })
+            expect(foreman.locator(".report-photo-preview-item").count() == 1,
+                   "прораб видит предварительный просмотр прикреплённой фотографии")
             hint = foreman.locator("#voice-hint").inner_text()
             expect("вручную" in hint.lower() or "недоступ" in hint.lower(),
                    "без whisper-модели показан ручной путь")
@@ -331,6 +339,8 @@ def main():
             owner.wait_for_selector(".report-card")
             expect("45 м²" in owner.locator(".report-card").inner_text().replace("\u00a0", " "),
                    "владелец видит сданные 45 м²")
+            expect(owner.locator(".report-card .report-photo-grid img").count() == 1,
+                   "владелец видит фотографию внутри отчёта на приёмке")
             # попытка принять больше сданного — ошибка с сохранением полей
             owner.click('[data-act="part"]')
             owner.fill("#part-qty", "46")
@@ -352,7 +362,7 @@ def main():
             expect(owner.locator(".project-attention").count() == 1,
                    "карточка оперативной сводки отображается на странице объекта")
             expect(owner.locator("[data-go-tab]").count() == 5,
-                   "оперативная сводка показывает четыре перехода к рабочим разделам")
+                   "оперативная сводка показывает пять переходов к рабочим разделам")
             owner.click('[data-go-tab="stock"]')
             owner.wait_for_selector('.tab.active[data-tab="stock"]')
             owner.click('[data-tab="tasks"]')
