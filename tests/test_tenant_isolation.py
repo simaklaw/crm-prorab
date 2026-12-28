@@ -558,6 +558,118 @@ class TenantIsolationTests(unittest.TestCase):
                 "PATCH", f"/api/estimate-items/{self.item2_id}", {"price": "100"})
             self.assertEqual(status, 200, restored)
 
+    def test_project_financial_totals_reconcile_manual_price_override_and_reissue(self):
+        status, project = self.owner2.json("POST", "/api/projects", {
+            "name": "Финансовая сверка — несколько отчётов",
+            "address": "Тестовый адрес",
+        })
+        self.assertEqual(status, 201, project)
+        pid = project["id"]
+        status, item = self.owner2.json("POST", f"/api/projects/{pid}/estimate/manual", {
+            "name": "Отделочные работы", "unit": "м2", "qty": "10", "price": "100",
+        })
+        self.assertEqual(status, 201, item)
+
+        report_ids = []
+        for index in range(2):
+            status, task = self.owner2.json("POST", f"/api/projects/{pid}/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+                "due_date": "2027-03-20", "plan_qty": "2",
+            })
+            self.assertEqual(status, 200, task)
+            status, report = self.foreman2.json("POST", "/api/reports", {
+                "task_id": task["id"], "qty": "2",
+                "comment": f"Финансовая сверка, отчёт {index + 1}",
+            })
+            self.assertIn(status, (200, 201), report)
+            status, decision = self.owner2.json(
+                "POST", f"/api/reports/{report['id']}/decision", {"action": "accept"})
+            self.assertEqual(status, 200, decision)
+            report_ids.append(report["id"])
+
+        # Изменение текущей сметы не должно менять цену двух уже принятых отчётов.
+        status, changed = self.owner2.json(
+            "PATCH", f"/api/estimate-items/{item['id']}", {"price": "200"})
+        self.assertEqual(status, 200, changed)
+        status, before_docs = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, before_docs)
+        self.assertEqual(
+            [r["accepted_price_kop"] for r in before_docs["reports"] if r["id"] in report_ids],
+            [10000, 10000])
+
+        status, batch = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "finance-override-batch-01",
+            "lines": [{"report_id": report_ids[0], "price": "125"},
+                      {"report_id": report_ids[1]}],
+        })
+        self.assertEqual(status, 200, batch)
+        act = next(d for d in batch["documents"] if d["kind"] == "act")
+        invoice = next(d for d in batch["documents"] if d["kind"] == "invoice")
+        self.assertEqual(invoice["total_kop"], 45000)
+        status, invoice_detail = self.owner2.json("GET", f"/api/documents/{invoice['id']}")
+        self.assertEqual(status, 200, invoice_detail)
+        self.assertEqual(
+            [(line["price_kop"], line["amount_kop"]) for line in invoice_detail["lines"]],
+            [(12500, 25000), (10000, 20000)])
+
+        status, detail = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, detail)
+        self.assertEqual(detail["accepted_total_kop"], 40000)
+        self.assertEqual(detail["invoiced_total_kop"], 45000)
+        self.assertEqual(detail["unbilled_kop"], 0)
+        self.assertEqual(detail["billing_variance_kop"], 5000)
+        self.assertEqual(detail["paid_kop"], 0)
+        self.assertEqual(detail["debt_kop"], 45000)
+
+        status, overview = self.owner2.json("GET", "/api/overview")
+        self.assertEqual(status, 200, overview)
+        overview_project = next(p for p in overview["projects"] if p["id"] == pid)
+        self.assertEqual(overview_project["accepted_total_kop"], 40000)
+        self.assertEqual(overview_project["invoiced_total_kop"], 45000)
+        self.assertEqual(overview_project["unbilled_kop"], 0)
+        self.assertEqual(overview_project["billing_variance_kop"], 5000)
+        self.assertEqual(overview_project["debt_kop"], 45000)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            audit = conn.execute(
+                "SELECT details FROM audit_events WHERE action='documents_created' "
+                "AND entity_id=(SELECT id FROM doc_batches WHERE request_id=?)",
+                ("finance-override-batch-01",)).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(audit)
+        self.assertIn("100,00", audit[0])
+        self.assertIn("125,00", audit[0])
+        self.assertIn("50,00", audit[0])
+
+        # Сторно освобождает объёмы и исключает цену аннулированной партии из variance.
+        status, voided = self.owner2.json("POST", f"/api/documents/{act['id']}/void", {
+            "reason": "Проверка пересборки финансовых итогов",
+        })
+        self.assertEqual(status, 200, voided)
+        status, after_void = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, after_void)
+        self.assertEqual(after_void["accepted_total_kop"], 40000)
+        self.assertEqual(after_void["invoiced_total_kop"], 0)
+        self.assertEqual(after_void["unbilled_kop"], 40000)
+        self.assertEqual(after_void["billing_variance_kop"], 0)
+
+        # Повторный выпуск по умолчанию использует цену приёмки, даже если смета уже дороже.
+        status, reissued = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "finance-reissue-batch-01",
+            "lines": [{"report_id": report_ids[0]}, {"report_id": report_ids[1]}],
+        })
+        self.assertEqual(status, 200, reissued)
+        self.assertEqual(reissued["documents"][0]["total_kop"], 40000)
+        status, after_reissue = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, after_reissue)
+        self.assertEqual(after_reissue["accepted_total_kop"], 40000)
+        self.assertEqual(after_reissue["invoiced_total_kop"], 40000)
+        self.assertEqual(after_reissue["unbilled_kop"], 0)
+        self.assertEqual(after_reissue["billing_variance_kop"], 0)
+        self.assertEqual(after_reissue["debt_kop"], 40000)
+
     def test_document_idempotency_key_cannot_cross_project_or_tenant(self):
         request_id = "shared-batch-0001"
         report_id = self._new_accepted_report("Документ для проверки изоляции")
