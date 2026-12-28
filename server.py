@@ -4443,6 +4443,12 @@ def _get_file_checked(conn, user, fid):
     if not row:
         raise ApiError(404, "Файл не найден")
     _project_member(conn, user, row["project_id"])
+    purchase_doc = conn.execute(
+        "SELECT pr.requested_by FROM purchase_documents pd "
+        "JOIN purchase_requests pr ON pr.id=pd.purchase_request_id "
+        "WHERE pd.file_id=?", (row["id"],)).fetchone()
+    if purchase_doc and user["role"] != "owner" and purchase_doc["requested_by"] != user["id"]:
+        raise ApiError(404, "Файл не найден")
     return row
 
 @route("GET", r"/api/files/(?P<fid>\d+)")
