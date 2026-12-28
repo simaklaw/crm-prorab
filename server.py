@@ -985,7 +985,23 @@ def project_totals(conn, project_id):
         "SELECT COALESCE(SUM(p.amount_kop),0) s FROM invoice_payments p "
         "JOIN documents d ON d.id=p.document_id "
         "WHERE d.project_id=? AND d.kind='invoice' AND d.status='issued'", (project_id,)).fetchone()["s"]
-    return estimate_kop, inv, accepted_kop, unbilled_kop, paid_kop
+    # Сравниваем действующие строки счетов с теми же объёмами по ставкам,
+    # зафиксированным при приёмке. Сторнированные строки не участвуют.
+    billed_lines = conn.execute(
+        "SELECT dl.qty_milli, dl.price_kop, "
+        "COALESCE(r.accepted_price_kop, e.price_kop) accepted_price_kop "
+        "FROM document_lines dl "
+        "JOIN documents d ON d.id=dl.document_id "
+        "JOIN reports r ON r.id=dl.report_id "
+        "JOIN tasks t ON t.id=r.task_id "
+        "JOIN estimate_items e ON e.id=t.estimate_item_id "
+        "WHERE d.project_id=? AND d.kind='invoice' AND d.status='issued'",
+        (project_id,)).fetchall()
+    billing_variance_kop = sum(
+        line_amount_kop(r["qty_milli"], r["price_kop"])
+        - line_amount_kop(r["qty_milli"], r["accepted_price_kop"])
+        for r in billed_lines)
+    return estimate_kop, inv, accepted_kop, unbilled_kop, paid_kop, billing_variance_kop
 
 
 @route("GET", r"/api/overview")
@@ -999,7 +1015,7 @@ def overview(h, conn):
     out = []
     archived_out = []
     for p in [*projects, *archived_projects]:
-        est_kop, inv_kop, acc_kop, unb_kop, paid_kop = project_totals(conn, p["id"])
+        est_kop, inv_kop, acc_kop, unb_kop, paid_kop, variance_kop = project_totals(conn, p["id"])
         cnt = conn.execute(
             "SELECT (SELECT COUNT(*) FROM estimate_items WHERE project_id=?) items,"
             " (SELECT COUNT(*) FROM tasks WHERE project_id=?) tasks,"
@@ -1009,6 +1025,7 @@ def overview(h, conn):
         row = {**dict(p), "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
                 "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
                 "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
+                "billing_variance_kop": variance_kop,
                 "items_count": cnt["items"], "tasks_count": cnt["tasks"],
                 "pending_reports": cnt["pending"]}
         (archived_out if p["archived_at"] else out).append(row)
@@ -1023,7 +1040,7 @@ def project_detail(h, conn, pid):
                      (pid, user["company_id"])).fetchone()
     if not p:
         raise ApiError(404, "Объект не найден")
-    est_kop, inv_kop, acc_kop, unb_kop, paid_kop = project_totals(conn, pid)
+    est_kop, inv_kop, acc_kop, unb_kop, paid_kop, variance_kop = project_totals(conn, pid)
     items = [dict(r, amount_kop=line_amount_kop(r["qty_milli"], r["price_kop"]))
              for r in conn.execute("SELECT * FROM estimate_items WHERE project_id=? ORDER BY id", (pid,))]
     tasks = []
@@ -1069,6 +1086,7 @@ def project_detail(h, conn, pid):
                  "documents": docs, "foremen": foremen,
                  "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
                  "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
+                 "billing_variance_kop": variance_kop,
                  "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop})
 
 
@@ -1665,9 +1683,19 @@ def create_documents(h, conn, pid):
             for x in prepared:
                 conn.execute("UPDATE reports SET invoiced_milli=accepted_milli WHERE id=?",
                              (x["report"]["id"],))
+            price_changes = [
+                f"отчёт №{x['report']['id']}: ставка при приёмке "
+                f"{fmt_money(x['report']['estimate_price_kop'])}, ставка документа "
+                f"{fmt_money(x['price_kop'])}, отклонение "
+                f"{fmt_money(x['amount_kop'] - line_amount_kop(x['qty_milli'], x['report']['estimate_price_kop']))}"
+                for x in prepared
+                if x["price_kop"] != x["report"]["estimate_price_kop"]
+            ]
+            audit_details = f"Акт и счёт на {fmt_money(total)}: строк {len(prepared)}"
+            if price_changes:
+                audit_details += ". Ручное изменение ставок: " + "; ".join(price_changes)
             log_audit(conn, user, "documents_created", "batch", batch_id,
-                      f"Акт и счёт на {fmt_money(total)}: строк {len(prepared)}",
-                      project_id=p["id"])
+                      audit_details, project_id=p["id"])
             conn.execute("COMMIT")
         except Exception:
             try:
