@@ -3668,7 +3668,7 @@ def _build_procurement_price_trends(rows):
     groups = {}
     for row in rows:
         month = str(row["created_at"] or "")[:7]
-        if not re.fullmatch(r"\\d{4}-\\d{2}", month):
+        if not re.fullmatch(r"\d{4}-\d{2}", month):
             continue
         qty = int(row["qty_milli"] or 0)
         if qty <= 0:
