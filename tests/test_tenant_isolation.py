@@ -400,6 +400,127 @@ class TenantIsolationTests(unittest.TestCase):
             conn.close()
         self.assertEqual(total_accepted, 3000)
 
+    def test_project_progress_uses_accepted_volume_and_plan_value_weighting(self):
+        status, project = self.owner2.json("POST", "/api/projects", {
+            "name": "Проверка фактического прогресса", "address": "Тестовый объект",
+        })
+        self.assertEqual(status, 201, project)
+        pid = project["id"]
+        status, item = self.owner2.json("POST", f"/api/projects/{pid}/estimate/manual", {
+            "name": "Единая позиция для двух задач", "unit": "м2",
+            "qty": "10", "price": "100",
+        })
+        self.assertEqual(status, 201, item)
+
+        tasks = []
+        for plan, due in (("1", "2027-04-01"), ("9", "2027-04-02")):
+            status, task = self.owner2.json("POST", f"/api/projects/{pid}/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+                "due_date": due, "plan_qty": plan,
+            })
+            self.assertEqual(status, 200, task)
+            tasks.append(task["id"])
+
+        status, small_report = self.foreman2.json("POST", "/api/reports", {
+            "task_id": tasks[0], "qty": "1", "comment": "Полностью выполнена малая задача",
+        })
+        self.assertIn(status, (200, 201), small_report)
+        status, accepted_small = self.owner2.json(
+            "POST", f"/api/reports/{small_report['id']}/decision", {"action": "accept"})
+        self.assertEqual(status, 200, accepted_small)
+
+        status, pending_report = self.foreman2.json("POST", "/api/reports", {
+            "task_id": tasks[1], "qty": "3", "comment": "Ожидает проверки",
+        })
+        self.assertIn(status, (200, 201), pending_report)
+        status, pending_detail = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, pending_detail)
+        self.assertEqual(pending_detail["work_progress_pct"], 10.0)
+        large_task = next(x for x in pending_detail["tasks"] if x["id"] == tasks[1])
+        self.assertEqual(large_task["pending_milli"], 3000)
+        self.assertEqual(large_task["accepted_milli"], 0)
+        self.assertEqual(large_task["remaining_milli"], 9000)
+
+        status, partial = self.owner2.json(
+            "POST", f"/api/reports/{pending_report['id']}/decision",
+            {"action": "accept", "accepted_qty": "2"})
+        self.assertEqual(status, 200, partial)
+        status, after_partial = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, after_partial)
+        self.assertEqual(after_partial["work_progress_pct"], 30.0)
+        large_task = next(x for x in after_partial["tasks"] if x["id"] == tasks[1])
+        self.assertEqual(large_task["pending_milli"], 0)
+        self.assertEqual(large_task["accepted_milli"], 2000)
+        self.assertEqual(large_task["remaining_milli"], 7000)
+
+        status, returned_report = self.foreman2.json("POST", "/api/reports", {
+            "task_id": tasks[1], "qty": "1", "comment": "Нужна доработка",
+        })
+        self.assertIn(status, (200, 201), returned_report)
+        status, returned = self.owner2.json(
+            "POST", f"/api/reports/{returned_report['id']}/decision",
+            {"action": "return", "comment": "Исправить замечания"},
+        )
+        self.assertEqual(status, 200, returned)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("UPDATE reports SET accepted_milli=7000 WHERE id=?",
+                         (returned_report["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+
+        status, after_return = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, after_return)
+        self.assertEqual(after_return["work_progress_pct"], 30.0)
+        large_task = next(x for x in after_return["tasks"] if x["id"] == tasks[1])
+        self.assertEqual(large_task["returned_milli"], 1000)
+        self.assertEqual(large_task["accepted_milli"], 2000)
+        estimate_item = next(x for x in after_return["estimate"] if x["id"] == item["id"])
+        self.assertEqual(estimate_item["planned_milli"], 10000)
+        self.assertEqual(estimate_item["accepted_milli"], 3000)
+
+        status, overview = self.owner2.json("GET", "/api/overview")
+        self.assertEqual(status, 200, overview)
+        overview_project = next(x for x in overview["projects"] if x["id"] == pid)
+        self.assertEqual(overview_project["work_progress_pct"], 30.0)
+
+        status, batch = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "progress-docs-batch-01",
+            "lines": [{"report_id": small_report["id"]}, {"report_id": pending_report["id"]}],
+        })
+        self.assertEqual(status, 200, batch)
+        act = next(x for x in batch["documents"] if x["kind"] == "act")
+        status, voided = self.owner2.json("POST", f"/api/documents/{act['id']}/void", {
+            "reason": "Проверка независимости прогресса от сторно",
+        })
+        self.assertEqual(status, 200, voided)
+        status, after_void = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, after_void)
+        self.assertEqual(after_void["work_progress_pct"], 30.0)
+        status, reissued = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "progress-docs-batch-02",
+            "lines": [{"report_id": small_report["id"]}, {"report_id": pending_report["id"]}],
+        })
+        self.assertEqual(status, 200, reissued)
+        status, after_reissue = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, after_reissue)
+        self.assertEqual(after_reissue["work_progress_pct"], 30.0)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("UPDATE reports SET accepted_milli=12000 WHERE id=?",
+                         (pending_report["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        status, overaccepted = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, overaccepted)
+        large_task = next(x for x in overaccepted["tasks"] if x["id"] == tasks[1])
+        self.assertEqual(large_task["progress_pct"], 100.0)
+        self.assertEqual(large_task["remaining_milli"], 0)
+        self.assertEqual(overaccepted["work_progress_pct"], 100.0)
+
     def test_concurrent_task_creation_cannot_overallocate_estimate_item(self):
         from concurrent.futures import ThreadPoolExecutor
         status, item = self.owner2.json("POST",
