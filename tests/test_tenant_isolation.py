@@ -2229,6 +2229,73 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(moves_b["moves"], [])
         self.assertEqual(moves_b["material"]["balance_milli"], 0)
 
+
+    def test_report_photos_are_validated_idempotent_and_tenant_scoped(self):
+        report_id = self._new_accepted_report("Фотофиксация принятой работы")
+        # Минимальное корректное PNG-изображение; проверяем не только расширение,
+        # но и сигнатуру фактических байтов файла.
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/"
+            "lXcAAAAASUVORK5CYII=")
+        payload = {
+            "request_id": "report-photo-batch-001",
+            "photos": [{
+                "filename": "work-progress.png",
+                "content_b64": base64.b64encode(png).decode("ascii"),
+            }],
+        }
+        status, uploaded = self.foreman2.json(
+            "POST", f"/api/reports/{report_id}/photos", payload)
+        self.assertEqual(status, 201, uploaded)
+        self.assertFalse(uploaded["idempotent"])
+        self.assertEqual(len(uploaded["photos"]), 1)
+        photo_id = uploaded["photos"][0]["id"]
+
+        # Повтор того же запроса возвращает прежний файл, не создавая дубль.
+        status, repeated = self.foreman2.json(
+            "POST", f"/api/reports/{report_id}/photos", payload)
+        self.assertEqual(status, 200, repeated)
+        self.assertTrue(repeated["idempotent"])
+        self.assertEqual([x["id"] for x in repeated["photos"]], [photo_id])
+
+        changed = {
+            **payload,
+            "photos": [{
+                "filename": "different.png",
+                "content_b64": base64.b64encode(png).decode("ascii"),
+            }],
+        }
+        status, conflict = self.foreman2.json(
+            "POST", f"/api/reports/{report_id}/photos", changed)
+        self.assertEqual(status, 409, conflict)
+
+        # Чужая компания не может прикрепить фото к отчёту или скачать его.
+        status, denied = self.foreman1.json(
+            "POST", f"/api/reports/{report_id}/photos", payload)
+        self.assertEqual(status, 404, denied)
+        status, _ = self.owner1.request("GET", f"/api/files/{photo_id}")
+        self.assertEqual(status, 404)
+
+        status, content = self.foreman2.request("GET", f"/api/files/{photo_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(content, png)
+
+        status, project = self.owner2.json(
+            "GET", f"/api/projects/{self.project2_id}")
+        self.assertEqual(status, 200, project)
+        report = next(x for x in project["reports"] if x["id"] == report_id)
+        self.assertEqual([x["id"] for x in report["photos"]], [photo_id])
+
+        status, invalid = self.foreman2.json(
+            "POST", f"/api/reports/{report_id}/photos", {
+                "request_id": "report-photo-invalid-01",
+                "photos": [{
+                    "filename": "fake.png",
+                    "content_b64": base64.b64encode(b"not an image").decode("ascii"),
+                }],
+            })
+        self.assertEqual(status, 400, invalid)
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
