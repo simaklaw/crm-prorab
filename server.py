@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS reports (
   status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','accepted','returned')),
   accepted_milli INTEGER, decision_comment TEXT NOT NULL DEFAULT '',
   invoiced_milli INTEGER NOT NULL DEFAULT 0,
+  request_id TEXT,
   created_at TEXT NOT NULL, decided_at TEXT
 );
 CREATE TABLE IF NOT EXISTS doc_batches (
@@ -336,6 +337,7 @@ _MIGRATIONS = [
     ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
     ("reports", "decided_by", "INTEGER"),
     ("reports", "accepted_price_kop", "INTEGER"),
+    ("reports", "request_id", "TEXT"),
     ("documents", "company_name_snapshot", "TEXT"),
     ("documents", "company_inn_snapshot", "TEXT"),
     ("documents", "customer_name_snapshot", "TEXT"),
@@ -1289,13 +1291,44 @@ def create_report(h, conn):
     comment = str(body.get("comment") or "").strip()
     if len(comment) > 2000:
         raise ApiError(400, "Комментарий длиннее 2000 символов")
-    cur = conn.execute("INSERT INTO reports (task_id, author_id, qty_milli, comment, created_at) "
-                       "VALUES (?,?,?,?,?)", (task["id"], user["id"], qty, comment, now_iso()))
-    log_audit(conn, user, "report_created", "report", cur.lastrowid,
-              f"Сдано {fmt_qty(qty)}: {comment[:120]}", project_id=task["project_id"])
-    conn.commit()
-    h.send_json({"id": cur.lastrowid, "status": "submitted"})
+    request_id = str(body.get("request_id") or "").strip()
+    if request_id and not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
+        raise ApiError(400, "Идентификатор отчёта должен содержать 8–64 символа: латиница, цифры, дефис или подчёркивание")
 
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if request_id:
+                existing = conn.execute(
+                    "SELECT * FROM reports WHERE request_id=?", (request_id,)).fetchone()
+                if existing:
+                    same_request = (
+                        existing["author_id"] == user["id"]
+                        and existing["task_id"] == task["id"]
+                        and existing["qty_milli"] == qty
+                        and existing["comment"] == comment
+                    )
+                    if not same_request:
+                        raise ApiError(409, "Этот идентификатор уже использован для другого отчёта")
+                    conn.execute("ROLLBACK")
+                    h.send_json({"id": existing["id"], "status": existing["status"],
+                                 "idempotent": True})
+                    return
+
+            cur = conn.execute(
+                "INSERT INTO reports (task_id, author_id, qty_milli, comment, request_id, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (task["id"], user["id"], qty, comment, request_id or None, now_iso()))
+            log_audit(conn, user, "report_created", "report", cur.lastrowid,
+                      f"Сдано {fmt_qty(qty)}: {comment[:120]}", project_id=task["project_id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"id": cur.lastrowid, "status": "submitted", "idempotent": False})
 
 @route("GET", r"/api/my/reports")
 def my_reports(h, conn):
@@ -2367,12 +2400,20 @@ def _valid_time_str(s, field="Время"):
 
 
 def _project_member(conn, user, pid):
+    """Проверяет доступ к объекту: владелец видит компанию, прораб — только назначенные объекты."""
     p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
                      (int(pid), user["company_id"])).fetchone()
     if not p:
         raise ApiError(404, "Объект не найден")
+    if user["role"] == "foreman":
+        assigned = conn.execute(
+            "SELECT 1 FROM tasks WHERE project_id=? AND assignee_id=? LIMIT 1",
+            (p["id"], user["id"])).fetchone()
+        if not assigned:
+            raise ApiError(403, "У вас нет активных задач на этом объекте")
+    elif user["role"] != "owner":
+        raise ApiError(403, "Недостаточно прав для доступа к объекту")
     return p
-
 
 def _shift_user(conn, company_id, uid, field="Сотрудник"):
     u = conn.execute("SELECT * FROM users WHERE id=? AND company_id=? AND is_active=1",
@@ -2386,9 +2427,14 @@ def _shift_user(conn, company_id, uid, field="Сотрудник"):
 def list_shifts(h, conn, pid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
-    rows = conn.execute(
-        "SELECT s.*, u.name user_name FROM shifts s JOIN users u ON u.id=s.user_id"
-        " WHERE s.project_id=? ORDER BY s.work_date DESC, s.start_time, s.id DESC", (p["id"],)).fetchall()
+    sql = ("SELECT s.*, u.name user_name FROM shifts s JOIN users u ON u.id=s.user_id "
+           "WHERE s.project_id=?")
+    params = [p["id"]]
+    if user["role"] == "foreman":
+        sql += " AND s.user_id=?"
+        params.append(user["id"])
+    sql += " ORDER BY s.work_date DESC, s.start_time, s.id DESC"
+    rows = conn.execute(sql, params).fetchall()
     out = []
     for r in rows:
         d = dict(r)
@@ -2397,7 +2443,7 @@ def list_shifts(h, conn, pid):
             eh, em = int(d["end_time"][:2]), int(d["end_time"][3:5])
             mins = (eh * 60 + em) - (sh * 60 + sm)
             if mins < 0:
-                mins += 24 * 60  # ночная смена через полночь
+                mins += 24 * 60
             d["duration_minutes"] = mins
             d["is_night"] = d["end_time"] < d["start_time"]
         except Exception:
@@ -2405,7 +2451,6 @@ def list_shifts(h, conn, pid):
             d["is_night"] = False
         out.append(d)
     h.send_json({"shifts": out})
-
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/shifts")
 def create_shift(h, conn, pid):
@@ -2450,13 +2495,21 @@ def delete_shift(h, conn, sid):
 def list_time_entries(h, conn, pid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
-    rows = conn.execute(
-        "SELECT t.*, u.name user_name FROM time_entries t JOIN users u ON u.id=t.user_id"
-        " WHERE t.project_id=? ORDER BY t.work_date DESC, t.id DESC", (p["id"],)).fetchall()
-    total = conn.execute("SELECT COALESCE(SUM(minutes),0) m FROM time_entries WHERE project_id=?",
-                         (p["id"],)).fetchone()["m"]
+    sql = ("SELECT t.*, u.name user_name FROM time_entries t JOIN users u ON u.id=t.user_id "
+           "WHERE t.project_id=?")
+    params = [p["id"]]
+    if user["role"] == "foreman":
+        sql += " AND t.user_id=?"
+        params.append(user["id"])
+    sql += " ORDER BY t.work_date DESC, t.id DESC"
+    rows = conn.execute(sql, params).fetchall()
+    total_sql = "SELECT COALESCE(SUM(minutes),0) m FROM time_entries WHERE project_id=?"
+    total_params = [p["id"]]
+    if user["role"] == "foreman":
+        total_sql += " AND user_id=?"
+        total_params.append(user["id"])
+    total = conn.execute(total_sql, total_params).fetchone()["m"]
     h.send_json({"entries": [dict(r) for r in rows], "total_minutes": int(total)})
-
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/time-entries")
 def create_time_entry(h, conn, pid):
@@ -2611,6 +2664,14 @@ def add_stock_move(h, conn, pid, mid):
             balance = _material_balance(conn, m["id"])
             if move_type == "out" and qty > balance:
                 raise ApiError(400, f"Нельзя списать больше остатка: доступно {fmt_qty(balance)} {m['unit']}")
+            if move_type == "return":
+                outstanding_issued = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN move_type='out' THEN qty_milli "
+                    "WHEN move_type='return' THEN -qty_milli ELSE 0 END),0) q "
+                    "FROM stock_moves WHERE material_id=?", (m["id"],)).fetchone()["q"]
+                if qty > max(0, int(outstanding_issued)):
+                    raise ApiError(400,
+                        f"Нельзя вернуть больше выданного: не возвращено {fmt_qty(max(0, int(outstanding_issued)))} {m['unit']}")
             cur = conn.execute(
                 "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?)",
@@ -2735,10 +2796,7 @@ def estimate_from_price_book(h, conn, pid):
 @route("GET", r"/api/projects/(?P<pid>\d+)/files")
 def project_files(h, conn, pid):
     user = h.require_user(conn)
-    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
-                     (int(pid), user["company_id"])).fetchone()
-    if not p:
-        raise ApiError(404, "Объект не найден")
+    p = _project_member(conn, user, pid)
     rows = conn.execute(
         "SELECT f.id, f.project_id, f.kind, f.name, f.mime, f.size_bytes, f.created_at,"
         " u.name created_by_name,"
@@ -2747,14 +2805,10 @@ def project_files(h, conn, pid):
         " WHERE f.project_id=? ORDER BY f.id DESC", (p["id"],)).fetchall()
     h.send_json({"files": [dict(r) for r in rows]})
 
-
 @route("POST", r"/api/projects/(?P<pid>\d+)/files")
 def upload_project_file(h, conn, pid):
     user = h.require_user(conn)
-    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
-                     (int(pid), user["company_id"])).fetchone()
-    if not p:
-        raise ApiError(404, "Объект не найден")
+    p = _project_member(conn, user, pid)
     body = h.json_body()
     filename = str(body.get("filename") or "file").strip()[:200] or "file"
     mime = str(body.get("mime") or "").strip()[:100]
@@ -2780,14 +2834,13 @@ def upload_project_file(h, conn, pid):
     h.send_json({"id": cur.lastrowid, "kind": kind, "name": filename, "size_bytes": len(data)},
                 status=201)
 
-
 def _get_file_checked(conn, user, fid):
     row = conn.execute("SELECT * FROM project_files WHERE id=? AND company_id=?",
                        (int(fid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Файл не найден")
+    _project_member(conn, user, row["project_id"])
     return row
-
 
 @route("GET", r"/api/files/(?P<fid>\d+)")
 def download_project_file(h, conn, fid):
@@ -2831,14 +2884,10 @@ def delete_project_file(h, conn, fid):
 @route("GET", r"/api/projects/(?P<pid>\d+)/snags")
 def snag_list(h, conn, pid):
     user = h.require_user(conn)
-    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
-                     (int(pid), user["company_id"])).fetchone()
-    if not p:
-        raise ApiError(404, "Объект не найден")
+    p = _project_member(conn, user, pid)
     rows = conn.execute("SELECT * FROM snags WHERE project_id=? ORDER BY id DESC",
                         (p["id"],)).fetchall()
     h.send_json({"snags": [_snag_public(r) for r in rows]})
-
 
 @route("POST", r"/api/snags")
 def snag_create(h, conn):
@@ -2874,6 +2923,9 @@ def snag_edit(h, conn, sid):
                        (int(sid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Отметка не найдена")
+    _project_member(conn, user, row["project_id"])
+    if user["role"] == "foreman" and row["author_id"] != user["id"]:
+        raise ApiError(403, "Прораб может изменять только собственные отметки дефектов")
     body = h.json_body()
     title = str(body.get("title", row["title"])).strip()
     if not title:
@@ -2889,7 +2941,6 @@ def snag_edit(h, conn, sid):
     conn.commit()
     h.send_json({"ok": True})
 
-
 @route("DELETE", r"/api/snags/(?P<sid>\d+)")
 def snag_delete(h, conn, sid):
     user = h.require_user(conn)
@@ -2897,12 +2948,14 @@ def snag_delete(h, conn, sid):
                        (int(sid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Отметка не найдена")
+    _project_member(conn, user, row["project_id"])
+    if user["role"] == "foreman" and row["author_id"] != user["id"]:
+        raise ApiError(403, "Прораб может удалять только собственные отметки дефектов")
     conn.execute("DELETE FROM snags WHERE id=?", (row["id"],))
     log_audit(conn, user, "snag_deleted", "snag", row["id"],
               f"Удалена отметка «{row['title']}»", project_id=row["project_id"])
     conn.commit()
     h.send_json({"ok": True})
-
 
 # ---------- запуск ----------
 
@@ -2956,6 +3009,9 @@ def make_server(host, port, db_path):
     try:
         conn.executescript(SCHEMA)
         ensure_columns(conn)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_reports_request_id "
+            "ON reports(request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
         seed(conn)
     finally:
         conn.close()
