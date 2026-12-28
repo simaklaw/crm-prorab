@@ -1230,11 +1230,11 @@ async function openStockMoveModal(data, mat, moveType) {
     <h2>${titles[moveType]}: ${esc(mat.name)}</h2>
     <p class="muted small">Текущий остаток склада: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
     ${recipientHint}
-    ${moveType === "out" && isOwner ? ownerOutRecipients : ""}
-    ${moveType === "return" && isOwner ? ownerReturnRecipients : ""}
     ${noReturnBalance ? `<div class="banner banner-warn">${isOwner ? "Нет открытых выдач для возврата." : "По вашим выдачам нет материала, доступного к возврату. Обратитесь к владельцу для проверки журнала."}</div>` : ""}
     <div id="move-err"></div>
     <form id="move-form">
+      ${moveType === "out" && isOwner ? ownerOutRecipients : ""}
+      ${moveType === "return" && isOwner ? ownerReturnRecipients : ""}
       <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required ${noReturnBalance ? "disabled" : ""}></label>
       ${moveType === "in" ? `<label>Цена закупки за единицу, ₽<input name="price" inputmode="decimal" placeholder="необязательно"></label>` : ""}
       <label>Комментарий<input name="comment" placeholder="накладная, объект работ…"></label>
