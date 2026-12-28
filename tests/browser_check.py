@@ -347,13 +347,22 @@ def main():
             owner.fill('#purchase-receive-form input[name="price"]', "100")
             owner.click('#purchase-receive-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_selector("[data-purchase-receive]")
+            owner.wait_for_function("""async materialId => {
+                const d = await (await fetch('/api/projects/1/purchase-requests')).json();
+                return d.requests.some(r => r.lines.some(line =>
+                    line.material_id === materialId && line.received_milli === 2000));
+            }""", arg=material_id)
+            owner.wait_for_function("() => document.querySelectorAll('[data-purchase-receive]').length === 1")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
             owner.fill('#purchase-receive-form input[name="qty"]', "5")
             owner.fill('#purchase-receive-form input[name="price"]', "50")
             owner.click('#purchase-receive-form button[type="submit"]')
-            owner.wait_for_selector(".toast")
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""async () => {
+                const d = await (await fetch('/api/projects/1/purchase-requests')).json();
+                return d.requests.some(r => r.status === "received");
+            }""")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Поставка принята')")
             received_stock = owner.evaluate("""async () => {
                 const d = await (await fetch('/api/projects/1/materials')).json();
