@@ -319,6 +319,7 @@ async function renderOverview() {
       <div class="kv">
         <div><span class="muted">Стоимость сметы</span><b>${money(p.estimate_total_kop)}</b></div>
         <div><span class="muted">Выставлено счетов</span><b>${money(p.invoiced_total_kop)}</b></div>
+        ${p.billing_variance_kop ? `<div><span class="muted">Отклонение ставок</span><b>${money(p.billing_variance_kop)}</b></div>` : ""}
         <div><span class="muted">Позиций сметы</span><b>${p.items_count}</b></div>
         <div><span class="muted">Задач</span><b>${p.tasks_count}</b></div>
       </div>
@@ -466,6 +467,8 @@ async function renderProject(pid) {
       <div class="stat card"><span class="muted">Принято, но не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Долг по счетам</span><b>${money(data.debt_kop || 0)}</b></div>
+      <div class="stat card"><span class="muted">Отклонение ставок к приёмке</span><b>${money(data.billing_variance_kop || 0)}</b>
+        <span class="muted small">По действующим счетам; плюс — выше ставки приёмки, минус — ниже</span></div>
     </div>
     <div class="section-heading project-tabs-heading">
       <div><h2>Рабочие разделы</h2><p class="section-subtitle">Управление процессами на объекте</p></div>
@@ -1344,14 +1347,15 @@ function openDocumentsModal(data, billable) {
   const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   const m = openModal(`
     <h2>Акт и счёт из принятых работ</h2>
-    <p class="muted small">Ставка подставляется из сметы; владелец может ввести её вручную.
-    Ставка и объём фиксируются в документе — поздняя правка сметы не изменит этот счёт.
-    Акт и счёт создаются одной транзакцией; повторный запрос не выставит работу дважды.</p>
+    <p class="muted small">По умолчанию подставляется ставка, зафиксированная при приёмке, а не текущая цена сметы.
+    Владелец может изменить её вручную: отклонение будет записано в журнал действий.
+    Ставка и объём фиксируются в документе. Акт и счёт создаются одной транзакцией.</p>
     <div id="doc-err"></div>
     <form id="doc-form">
       ${billable.map(r => {
         const remain = r.accepted_milli - r.invoiced_milli;
-        const rate = (r.price_kop / 100).toFixed(2).replace(".", ",").replace(",00", "");
+        const rateKop = r.accepted_price_kop ?? r.price_kop;
+        const rate = (rateKop / 100).toFixed(2).replace(".", ",").replace(",00", "");
         return `
         <div class="bill-line">
           <label class="check"><input type="checkbox" name="sel" value="${r.id}" checked>
