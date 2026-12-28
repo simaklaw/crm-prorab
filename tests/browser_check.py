@@ -256,7 +256,7 @@ def main():
             shot(owner, "12-documents-list")
 
             # --- печать каждого документа отдельно ---
-            hrefs = owner.eval_on_selector_all(".doc-row a", "els => els.map(e => e.getAttribute('href'))")
+            hrefs = owner.eval_on_selector_all(".doc-row a[href*='/print']", "els => els.map(e => e.getAttribute('href'))")
             expect(len(hrefs) == 2, "у каждого документа своя страница печати")
             for i, href in enumerate(hrefs):
                 pg = owner_ctx.new_page()

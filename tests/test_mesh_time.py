@@ -152,10 +152,17 @@ class MeshTimeTest(unittest.TestCase):
         self.assertEqual(st, 201, data)
         shift_id = data["id"]
 
-        # Конец раньше начала запрещён.
-        st, _ = self.owner.json("POST", "/api/projects/1/shifts", {
+        # Конец раньше начала = ночная смена через полночь (17:00–08:00 = 15 часов).
+        st, data = self.owner.json("POST", "/api/projects/1/shifts", {
             "user_id": 2, "work_date": "2027-02-02",
             "start_time": "17:00", "end_time": "08:00"})
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["duration_minutes"], 900)
+        self.assertTrue(data["is_night"])
+        # Совпадение начала и конца по-прежнему запрещено.
+        st, _ = self.owner.json("POST", "/api/projects/1/shifts", {
+            "user_id": 2, "work_date": "2027-02-03",
+            "start_time": "08:00", "end_time": "08:00"})
         self.assertEqual(st, 400)
         # Несуществующая дата запрещена.
         st, _ = self.owner.json("POST", "/api/projects/1/shifts", {
@@ -170,7 +177,7 @@ class MeshTimeTest(unittest.TestCase):
 
         st, data = self.owner.json("GET", "/api/projects/1/shifts")
         self.assertEqual(st, 200)
-        self.assertEqual(len(data["shifts"]), 1)
+        self.assertEqual(len(data["shifts"]), 2)
         self.assertEqual(data["shifts"][0]["user_name"], "Иван Петров")
 
         # Время: владелец ведёт за прораба, прораб — только за себя.

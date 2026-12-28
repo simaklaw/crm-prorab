@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="CRM Прораб — локальная CRM строительной компании: сметы, задачи, приёмка, акты, счета, оплаты, склад и учёт времени.">
+<meta name="theme-color" content="#06261b">
+<title>CRM Прораб — локальная строительная CRM</title>
+<style>
+:root{--deep:#06261b;--deep2:#07382a;--cream:#f5f4ec;--coral:#ff7049;--mint:#8fd4b1;--ink:#14231d;--muted:#5f6f66}
+*{box-sizing:border-box}body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);background:var(--cream)}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+header{background:linear-gradient(135deg,var(--deep),var(--deep2));color:var(--cream);padding:64px 0 56px}
+.eyebrow{letter-spacing:.14em;text-transform:uppercase;font-size:12px;color:var(--mint);font-weight:700}
+h1{font-size:clamp(32px,6vw,56px);line-height:1.05;margin:14px 0 16px;max-width:760px}
+.lead{max-width:680px;color:#dfe9df;font-size:18px}
+.cta{display:inline-block;margin-top:22px;background:var(--coral);color:#fff;font-weight:700;padding:13px 22px;border-radius:12px;text-decoration:none}
+.cta:hover{background:#e8592f}.note{font-size:13px;color:#b9cdbd;margin-top:12px;max-width:640px}
+section{padding:44px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.card{background:#fff;border:1px solid #dde3d8;border-radius:16px;padding:20px;box-shadow:0 8px 28px rgba(6,38,27,.08)}
+.card h2{font-size:18px;margin:0 0 8px}.card p{margin:0;color:var(--muted)}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-weight:700}
+.pill{background:var(--deep);color:#fff;border-radius:999px;padding:8px 14px}.arrow{color:var(--coral)}
+footer{padding:28px 0 40px;color:var(--muted);font-size:13px;border-top:1px solid #dde3d8}
+code{background:#eef3ec;padding:1px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<div class="eyebrow">Локальная строительная CRM</div>
+<h1>CRM Прораб</h1>
+<p class="lead">Смета → задачи бригады → сдача с телефона → приёмка → акт и счёт → оплата. Всё хранится локально в SQLite, без облаков и внешних сервисов.</p>
+<a class="cta" href="https://github.com/simakmuslim-source/crm-prorab">Открыть репозиторий на GitHub</a>
+<p class="note">Эта страница — публичная витрина проекта. Сама CRM запускается локально: сервер на Python и SQLite, демо-входы <code>owner / owner123</code> и <code>prorab / prorab123</code> создаются при первом старте.</p>
+</div></header>
+<main>
+<section><div class="wrap"><div class="flow"><span class="pill">Смета</span><span class="arrow">→</span><span class="pill">Задачи</span><span class="arrow">→</span><span class="pill">Отчёт прораба</span><span class="arrow">→</span><span class="pill">Приёмка</span><span class="arrow">→</span><span class="pill">Акт и счёт</span><span class="arrow">→</span><span class="pill">Оплата</span></div></div></section>
+<section><div class="wrap"><div class="grid">
+<div class="card"><h2>Деньги без сюрпризов</h2><p>План, сданный и принятый объём хранятся раздельно. Ставка фиксируется снимком при приёмке и в документе; поздняя правка сметы старые акты не меняет.</p></div>
+<div class="card"><h2>Оплаты и сторно</h2><p>Частичные оплаты по счетам, долг и статус оплаты, аннулирование с причиной и освобождением объёма для корректного перевыставления.</p></div>
+<div class="card"><h2>Смены, время, склад</h2><p>Ночные смены через полночь, отпуск и больничный в таймшите с экспортом CSV, журнальный склад материалов без отрицательных остатков.</p></div>
+<div class="card"><h2>Работа с объекта</h2><p>Прораб сдаёт работу с телефона, офлайн-отчёт встанет в очередь IndexedDB и отправится сам. Фото, чертежи, дефекты и 3D-метаданные — локально.</p></div>
+<div class="card"><h2>Экспорт для бухгалтера</h2><p>Документ в XLSX, реестр документов и таймшит в CSV, смета обратно в CSV, резервная копия базы одной кнопкой владельца.</p></div>
+<div class="card"><h2>Безопасность локального запуска</h2><p>Сессии с TTL, троттлинг входа, смена пароля, Host/Origin-гард от DNS rebinding, CSP и MIME-whitelist для файлов проекта.</p></div>
+</div></div></section>
+<section><div class="wrap"><div class="card"><h2>Запуск</h2><p><code>pip install -r requirements.txt</code> затем <code>python -B server.py --host 127.0.0.1 --port 8765 --db ./demo.sqlite3</code> и открыть <code>http://127.0.0.1:8765</code>.</p></div></div></section>
+</main>
+<footer><div class="wrap">CRM Прораб · локальная CRM для небольшой строительной компании · Python + SQLite, интерфейс на русском.</div></footer>
+</body>
+</html>

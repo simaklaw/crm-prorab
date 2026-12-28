@@ -1,0 +1,317 @@
+"""Тесты v5: платежи по счетам, аннулирование документов, склад,
+экспорт таймшита/реестра, смена пароля, Host-гард, GLB/IFC-метаданные,
+ночные смены и виды времени отпуск/больничный.
+
+Запуск: python -B -m unittest tests.test_v5 -v
+"""
+import base64
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def start_server(db, port):
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "server.py", "--host", "127.0.0.1",
+         "--port", str(port), "--db", str(db)],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            with urllib.request.urlopen(base + "/api/health", timeout=1) as r:
+                if r.status == 200:
+                    return proc, base
+        except Exception:
+            time.sleep(0.1)
+    proc.kill()
+    raise RuntimeError("сервер не поднялся")
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+        self.cookie = ""
+
+    def json(self, method, path, body=None, headers_extra=None):
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        if headers_extra:
+            headers.update(headers_extra)
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                if r.headers.get("Set-Cookie"):
+                    self.cookie = r.headers["Set-Cookie"].split(";")[0]
+                return r.status, json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode())
+
+    def raw(self, method, path, headers_extra=None):
+        headers = {}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        if headers_extra:
+            headers.update(headers_extra)
+        req = urllib.request.Request(self.base + path, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+
+    def login(self, u, p):
+        return self.json("POST", "/api/login", {"username": u, "password": p})
+
+
+def make_glb():
+    js = json.dumps({"asset": {"version": "2.0", "generator": "test"},
+                     "meshes": [{"primitives": []}], "nodes": [{}],
+                     "accessors": [{}, {}], "materials": [], "scenes": [{}]}).encode()
+    js += b" " * ((4 - len(js) % 4) % 4)
+    return b"glTF" + struct.pack("<II", 2, 12 + len(js)) + struct.pack("<I4s", len(js), b"JSON") + js
+
+
+IFC_SAMPLE = b"""ISO-10303-21;
+HEADER;
+FILE_NAME('house.ifc','2026-01-01T00:00:00',('Tester'),('CRM'),'test','test','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCWALL('id1',#2,'Wall',$, $, #3, #4, .NOTDEFINED.);
+#2=IFCSLAB('id2',#2,'Slab',$, $, #3, #4, .NOTDEFINED.);
+#3=IFCDOOR('id3',#2,'Door',$, $, #4, #5, .NOTDEFINED.);
+ENDSEC;
+END-ISO-10303-21;
+"""
+
+
+class V5Test(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="crm_v5_")
+        cls.db = Path(cls.tmp) / "v5.sqlite3"
+        cls.proc, cls.base = start_server(cls.db, 8891)
+        cls.owner = Client(cls.base)
+        st, _ = cls.owner.login("owner", "owner123")
+        assert st == 200, st
+        cls.foreman = Client(cls.base)
+        st, _ = cls.foreman.login("prorab", "prorab123")
+        assert st == 200, st
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(timeout=10)
+
+    def _accepted_report_and_docs(self, suffix):
+        """Создаёт позицию сметы, задачу, отчёт 10 шт по 100 ₽ и принимает; возвращает (report_id, doc_ids)."""
+        st, data = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": f"Работа {suffix}", "unit": "шт", "qty": "100", "price": "100"})
+        self.assertEqual(st, 201, data)
+        item_id = data["id"]
+        st, data = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": item_id, "assignee_id": 2,
+            "due_date": "2027-03-01", "plan_qty": "100"})
+        self.assertEqual(st, 200, data)
+        task_id = data["id"]
+        st, data = self.foreman.json("POST", "/api/reports", {
+            "task_id": task_id, "qty": "10", "comment": "готово"})
+        self.assertIn(st, (200, 201), data)
+        rid = data["id"]
+        st, data = self.owner.json("POST", f"/api/reports/{rid}/decision", {
+            "action": "accept", "comment": "ok"})
+        self.assertEqual(st, 200, data)
+        st, data = self.owner.json("POST", "/api/projects/1/documents", {
+            "request_id": f"req-{suffix}-0001",
+            "lines": [{"report_id": rid, "price": "100"}]})
+        self.assertEqual(st, 200, data)
+        return rid, [d["id"] for d in data["documents"]], data["documents"]
+
+    def test_01_payments_partial_paid_and_overpay_blocked(self):
+        rid, doc_ids, docs = self._accepted_report_and_docs("pay")
+        invoice = [d for d in docs if d["kind"] == "invoice"][0]
+        self.assertEqual(invoice["total_kop"], 100000)  # 10 * 100 ₽
+        # Частичная оплата 400 ₽
+        st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount": "400", "paid_date": "2027-03-02", "method": "bank"})
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["payment_status"], "partial")
+        self.assertEqual(data["debt_kop"], 60000)
+        # Переплата запрещена
+        st, _ = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount": "700", "paid_date": "2027-03-03"})
+        self.assertEqual(st, 400)
+        # Доплата остатка — полностью оплачен
+        st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount": "600", "paid_date": "2027-03-04", "method": "cash"})
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["payment_status"], "paid")
+        self.assertEqual(data["debt_kop"], 0)
+        # Прораб оплаты не вносит
+        st, _ = self.foreman.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount": "1", "paid_date": "2027-03-04"})
+        self.assertEqual(st, 403)
+        # Оплата по акту запрещена
+        act = [d for d in docs if d["kind"] == "act"][0]
+        st, _ = self.owner.json("POST", f"/api/documents/{act['id']}/payments", {
+            "amount": "1", "paid_date": "2027-03-04"})
+        self.assertEqual(st, 400)
+        type(self).paid_invoice_id = invoice["id"]
+
+    def test_02_void_frees_volume_and_blocks_paid_invoice(self):
+        # Счёт с оплатой аннулировать нельзя
+        st, _ = self.owner.json("POST", f"/api/documents/{self.paid_invoice_id}/void",
+                                {"reason": "ошибка"})
+        self.assertEqual(st, 409)
+        # Свежий пакет без оплат аннулируется целиком, объём освобождается
+        rid, doc_ids, docs = self._accepted_report_and_docs("void")
+        st, data = self.owner.json("POST", f"/api/documents/{doc_ids[0]}/void",
+                                   {"reason": "Неверная ставка"})
+        self.assertEqual(st, 200, data)
+        st, proj = self.owner.json("GET", "/api/projects/1")
+        report = [r for r in proj["reports"] if r["id"] == rid][0]
+        self.assertEqual(report["invoiced_milli"], 0)
+        voided = [d for d in proj["documents"] if d["id"] in doc_ids]
+        self.assertTrue(all(d["status"] == "voided" for d in voided))
+        # Повторное выставление теперь возможно новым запросом
+        st, data = self.owner.json("POST", "/api/projects/1/documents", {
+            "request_id": "req-void-0002",
+            "lines": [{"report_id": rid, "price": "100"}]})
+        self.assertEqual(st, 200, data)
+        # Повторное аннулирование уже аннулированного — конфликт
+        st, _ = self.owner.json("POST", f"/api/documents/{doc_ids[0]}/void",
+                                {"reason": "ещё раз"})
+        self.assertEqual(st, 409)
+
+    def test_03_stock_journal_and_negative_balance_blocked(self):
+        st, data = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Цемент М400", "unit": "мешок", "min_qty": "5"})
+        self.assertEqual(st, 201, data)
+        mid = data["id"]
+        # Неверный минимальный остаток — ошибка, а не молчаливый ноль
+        st, _ = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Песок", "unit": "т", "min_qty": "abc"})
+        self.assertEqual(st, 400)
+        # Приход только владельцем
+        st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "move_type": "in", "qty": "10"})
+        self.assertEqual(st, 403)
+        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "move_type": "in", "qty": "20", "price": "350"})
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["balance_milli"], 20000)
+        # Прораб списывает со склада объекта
+        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "move_type": "out", "qty": "7", "comment": "фундамент"})
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["balance_milli"], 13000)
+        # Расход больше остатка запрещён
+        st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "move_type": "out", "qty": "99"})
+        self.assertEqual(st, 400)
+        st, data = self.owner.json("GET", "/api/projects/1/materials")
+        self.assertEqual(st, 200)
+        mat = [m for m in data["materials"] if m["id"] == mid][0]
+        self.assertEqual(mat["balance_milli"], 13000)
+        self.assertFalse(mat["low_stock"])
+
+    def test_04_exports_timesheet_registry_xlsx(self):
+        st, data = self.owner.json("POST", "/api/projects/1/time-entries", {
+            "user_id": 2, "work_date": "2027-03-05", "minutes": 480, "kind": "vacation"})
+        self.assertEqual(st, 201, data)
+        st, data = self.owner.json("POST", "/api/projects/1/time-entries", {
+            "user_id": 2, "work_date": "2027-03-06", "minutes": 480, "kind": "sick"})
+        self.assertEqual(st, 201, data)
+        st, raw, headers = self.owner.raw("GET", "/api/projects/1/timesheet/export.csv")
+        self.assertEqual(st, 200)
+        text = raw.decode("utf-8-sig")
+        self.assertIn("Отпуск", text)
+        self.assertIn("Больничный", text)
+        st, raw, _ = self.owner.raw("GET", "/api/projects/1/documents/export.csv")
+        self.assertEqual(st, 200)
+        self.assertIn("Аннулирован", raw.decode("utf-8-sig"))
+        # XLSX документа (первый выданный акт)
+        st, proj = self.owner.json("GET", "/api/projects/1")
+        did = [d for d in proj["documents"] if d["status"] == "issued"][0]["id"]
+        st, raw, headers = self.owner.raw("GET", f"/api/documents/{did}/export.xlsx")
+        self.assertEqual(st, 200)
+        self.assertEqual(raw[:2], b"PK")
+
+    def test_05_password_change_and_session_invalidation(self):
+        # Отдельный пользователь, чтобы не ломать owner-сессию класса
+        st, data = self.owner.json("POST", "/api/users", {
+            "username": "v5temp", "name": "Временный", "role": "foreman",
+            "password": "temp123"})
+        self.assertEqual(st, 201, data)
+        tmp = Client(self.base)
+        st, _ = tmp.login("v5temp", "temp123")
+        self.assertEqual(st, 200)
+        st, _ = tmp.json("PATCH", "/api/me/password", {
+            "current_password": "wrong", "new_password": "newpass1"})
+        self.assertEqual(st, 401)
+        old_cookie = tmp.cookie
+        st, data = tmp.json("PATCH", "/api/me/password", {
+            "current_password": "temp123", "new_password": "newpass1"})
+        self.assertEqual(st, 200, data)
+        tmp.cookie = old_cookie  # старая сессия должна быть мертва, даже если клиент подставит её снова
+        # Старая сессия завершена: /api/me больше не возвращает пользователя
+        st, data = tmp.json("GET", "/api/me")
+        self.assertEqual(st, 200)
+        self.assertIsNone(data.get("user"))
+        st, _ = tmp.json("GET", "/api/overview")
+        self.assertEqual(st, 401)
+        # Вход новым паролем работает, старым — нет
+        st, _ = Client(self.base).login("v5temp", "temp123")
+        self.assertEqual(st, 401)
+        st, _ = Client(self.base).login("v5temp", "newpass1")
+        self.assertEqual(st, 200)
+
+    def test_06_host_guard_and_glb_ifc_metadata(self):
+        # Чужой Host отклоняется
+        st, _, _ = self.owner.raw("GET", "/api/health", headers_extra={"Host": "evil.example.com"})
+        self.assertEqual(st, 403)
+        # GLB: метаданные без рендера
+        st, data = self.owner.json("POST", "/api/projects/1/files", {
+            "filename": "house.glb", "mime": "model/gltf-binary",
+            "content_b64": base64.b64encode(make_glb()).decode()})
+        self.assertEqual(st, 201, data)
+        st, info = self.owner.json("GET", f"/api/files/{data['id']}/mesh-info")
+        self.assertEqual(st, 200, info)
+        self.assertEqual(info["format"], "GLB")
+        self.assertFalse(info["rendered"])
+        self.assertEqual(info["meshes"], 1)
+        self.assertEqual(info["accessors"], 2)
+        # IFC: заголовок и счётчики, без рендера
+        st, data = self.owner.json("POST", "/api/projects/1/files", {
+            "filename": "house.ifc", "mime": "application/octet-stream",
+            "content_b64": base64.b64encode(IFC_SAMPLE).decode()})
+        self.assertEqual(st, 201, data)
+        st, info = self.owner.json("GET", f"/api/files/{data['id']}/mesh-info")
+        self.assertEqual(st, 200, info)
+        self.assertEqual(info["format"], "IFC")
+        self.assertFalse(info["rendered"])
+        self.assertEqual(info["ifc_wall"], 1)
+        self.assertIn("IFC4", info["file_schema"])
+
+    def test_07_backup_zip_owner_only(self):
+        st, raw, headers = self.owner.raw("GET", "/api/admin/backup.zip")
+        self.assertEqual(st, 200)
+        self.assertEqual(raw[:2], b"PK")
+        st, _, _ = self.foreman.raw("GET", "/api/admin/backup.zip")
+        self.assertEqual(st, 403)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

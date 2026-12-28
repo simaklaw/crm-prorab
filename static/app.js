@@ -127,13 +127,15 @@ function shell(content, opts = {}) {
       <div class="brand"><span class="logo">▲</span> CRM Прораб</div>
       <nav class="topnav">${nav}</nav>
       <div class="who">
-        <span class="who-name">${esc(u.name)} ${badge(roleLabel, u.role === "owner" ? "b-owner" : "b-foreman")}</span>
+        <span class="who-name">${esc(u.name)} ${badge(roleLabel, u.role === "owner" ? "Владелец" : "Прораб")}</span>
+        <span id="offline-pill" class="badge b-neutral hidden" title="Неотправленные отчёты в офлайн-очереди"></span>
+        <button class="btn btn-ghost btn-sm" id="change-password">Пароль</button>
         <button class="btn btn-ghost btn-sm" id="logout">Выйти</button>
       </div>
     </div>
   </header>
   <main class="wrap">${content}</main>
-  <footer class="wrap foot">Локальная демо-CRM. Данные хранятся в SQLite на этом компьютере.</footer>`;
+  <footer class="wrap foot">CRM Прораб · локальная строительная CRM. Данные хранятся в SQLite на этом компьютере. Сбои сети не теряют отчёт: он встанет в офлайн-очередь и отправится сам.</footer>`;
 }
 
 function bindShell() {
@@ -142,7 +144,102 @@ function bindShell() {
     await api("/api/logout", { method: "POST" });
     state.me = null; location.hash = "#/login"; render();
   };
+  const pw = document.getElementById("change-password");
+  if (pw) pw.onclick = openChangePasswordModal;
+  updateOfflinePill();
+  flushOfflineQueue();
 }
+
+function openChangePasswordModal() {
+  const m = openModal(`
+    <h2>Сменить пароль</h2>
+    <p class="muted small">После смены все сессии этого пользователя завершатся — нужно будет войти заново новым паролем.</p>
+    <div id="pw-err"></div>
+    <form id="pw-form">
+      <label>Текущий пароль<input type="password" name="current_password" autocomplete="current-password" required></label>
+      <label>Новый пароль (не короче 6 символов)<input type="password" name="new_password" autocomplete="new-password" required></label>
+      <label>Повторите новый пароль<input type="password" name="repeat" autocomplete="new-password" required></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="pw-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сменить пароль</button>
+      </div>
+    </form>`);
+  m.querySelector("#pw-cancel").onclick = closeModal;
+  const f = m.querySelector("#pw-form");
+  f.onsubmit = async e => {
+    e.preventDefault();
+    if (f.new_password.value !== f.repeat.value) { setBanner(m, "Новый пароль и повтор не совпадают."); return; }
+    const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api("/api/me/password", { method: "PATCH", body: {
+        current_password: f.current_password.value, new_password: f.new_password.value } });
+      closeModal(); state.me = null; location.hash = "#/login";
+      toast("Пароль изменён. Войдите снова новым паролем.");
+      render();
+    } catch (err) { busy(btn, false); setBanner(m, err.message); }
+  };
+}
+
+/* ---------- офлайн-очередь отчётов (IndexedDB, без внешних библиотек) ---------- */
+const OFFLINE_DB = "crm-prorab-offline";
+function offlineStore() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(OFFLINE_DB, 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore("queue", { keyPath: "id", autoIncrement: true }); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function offlineAdd(item) {
+  const db = await offlineStore();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("queue", "readwrite");
+    tx.objectStore("queue").add(item);
+    tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
+  });
+}
+async function offlineAll() {
+  const db = await offlineStore();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction("queue", "readonly").objectStore("queue").getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function offlineRemove(id) {
+  const db = await offlineStore();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("queue", "readwrite");
+    tx.objectStore("queue").delete(id);
+    tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
+  });
+}
+async function updateOfflinePill() {
+  const pill = document.getElementById("offline-pill");
+  if (!pill) return;
+  try {
+    const q = await offlineAll();
+    pill.classList.toggle("hidden", !q.length);
+    pill.textContent = q.length ? `В очереди: ${q.length}` : "";
+    pill.className = "badge " + (q.length ? "b-part" : "b-neutral") + (q.length ? "" : " hidden");
+  } catch { /* IndexedDB недоступен — очередь просто не используется */ }
+}
+async function flushOfflineQueue() {
+  try {
+    const q = await offlineAll();
+    for (const item of q) {
+      try {
+        await api("/api/reports", { method: "POST", body: item.payload });
+        await offlineRemove(item.id);
+      } catch (err) {
+        if (err.status && err.status >= 400 && err.status < 500) await offlineRemove(item.id);
+        break;
+      }
+    }
+  } catch { /* сеть ещё недоступна */ }
+  updateOfflinePill();
+}
+window.addEventListener("online", () => { flushOfflineQueue(); toast("Сеть вернулась: отправляем очередь отчётов"); });
 
 /* ---------- вход ---------- */
 
@@ -271,6 +368,7 @@ async function renderProject(pid) {
     ["gantt", "График работ"],
     ["plans", "Чертежи и дефекты"],
     ["shifts", "Смены и время"],
+    ["stock", "Склад"],
     ["reports", `Отчёты (${data.reports.filter(r => r.status === "submitted").length} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
   ];
@@ -284,6 +382,8 @@ async function renderProject(pid) {
       <div class="stat card"><span class="muted">Принято работ</span><b>${money(data.accepted_total_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Сумма выставленных счетов</span><b>${money(data.invoiced_total_kop)}</b></div>
       <div class="stat card"><span class="muted">Принято, но ещё не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
+      <div class="stat card"><span class="muted">Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b></div>
+      <div class="stat card"><span class="muted">Долг по счетам</span><b>${money(data.debt_kop || 0)}</b></div>
     </div>
     <div class="tabs">${tabs.map(([k, label]) =>
       `<button class="tab ${state.tab === k ? "active" : ""}" data-tab="${k}">${esc(label)}</button>`).join("")}
@@ -300,6 +400,7 @@ async function renderProject(pid) {
   if (state.tab === "gantt") renderGanttTab(body, data);
   if (state.tab === "plans") renderPlansTab(body, data);
   if (state.tab === "shifts") renderShiftsTab(body, data);
+  if (state.tab === "stock") renderStockTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
 }
@@ -874,18 +975,33 @@ function renderDocsTab(body, data) {
     r.status === "accepted" && r.accepted_milli > r.invoiced_milli);
   const acts = data.documents.filter(d => d.kind === "act");
   const invoices = data.documents.filter(d => d.kind === "invoice");
+  const payBadge = d => {
+    if (d.status === "voided") return badge("Аннулирован", "b-bad");
+    if (d.kind !== "invoice") return badge("Выставлен", "b-ok");
+    if (d.payment_status === "paid") return badge("Оплачен", "b-ok");
+    if (d.payment_status === "partial") return badge(`Частично: долг ${money(d.debt_kop || 0)}`, "b-part");
+    return badge("Не оплачен", "b-wait");
+  };
   const docRow = d => `
     <div class="card doc-row">
       <div>
-        <b>${esc(d.number)}</b> ${badge(d.kind === "act" ? "Акт" : "Счёт", d.kind === "act" ? "b-ok" : "b-part")}
-        <div class="muted small">${fmtDate(d.created_at)} · ${money(d.total_kop)}</div>
+        <b>${esc(d.number)}</b> ${badge(d.kind === "act" ? "Акт" : "Счёт", d.kind === "act" ? "b-ok" : "b-part")} ${payBadge(d)}
+        <div class="muted small">${fmtDate(d.created_at)} · ${money(d.total_kop)}
+          ${d.kind === "invoice" && d.status !== "voided" ? `· оплачено ${money(d.paid_kop || 0)} · долг ${money(d.debt_kop || 0)}` : ""}
+          ${d.status === "voided" ? `· причина: ${esc(d.void_reason || "—")}` : ""}</div>
       </div>
-      <a class="btn btn-ghost btn-sm" href="/documents/${d.id}/print" target="_blank" rel="noopener">Открыть и печать</a>
+      <div class="actions doc-actions">
+        <a class="btn btn-ghost btn-sm" href="/documents/${d.id}/print" target="_blank" rel="noopener">Печать</a>
+        <a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/export.xlsx">XLSX</a>
+        ${d.kind === "invoice" && d.status !== "voided" ? `<button class="btn btn-primary btn-sm" data-pay="${d.id}">Внести оплату</button>` : ""}
+        ${d.status !== "voided" ? `<button class="btn btn-bad btn-sm" data-void="${d.id}">Аннулировать</button>` : ""}
+      </div>
     </div>`;
   body.innerHTML = `
     <div class="toolbar-row">
       <button class="btn btn-primary" id="doc-btn" ${billable.length ? "" : "disabled"}>
         Выставить акт и счёт</button>
+      <a class="btn btn-ghost" href="/api/projects/${data.project.id}/documents/export.csv">Реестр документов (CSV)</a>
       <span class="muted small">${billable.length
         ? `Принятых работ, готовых к выставлению: ${billable.length}`
         : "Выставлять можно только принятые и ещё не выставленные работы"}</span>
@@ -897,6 +1013,141 @@ function renderDocsTab(body, data) {
        <p>Следующий шаг: примите отчёт прораба (полностью или частично), затем выставьте акт и счёт
        из принятых работ. Ставка предлагается из сметы, её можно ввести вручную.</p></div>`}`;
   document.getElementById("doc-btn").onclick = () => openDocumentsModal(data, billable);
+  body.querySelectorAll("[data-pay]").forEach(b => b.onclick = () => openPaymentModal(data, b.dataset.pay));
+  body.querySelectorAll("[data-void]").forEach(b => b.onclick = () => openVoidModal(data, b.dataset.void));
+}
+
+function openPaymentModal(data, did) {
+  const d = data.documents.find(x => x.id === Number(did));
+  const m = openModal(`
+    <h2>Оплата по счёту ${esc(d.number)}</h2>
+    <p class="muted small">Сумма счёта: <b>${money(d.total_kop)}</b> · уже оплачено: <b>${money(d.paid_kop || 0)}</b> · долг: <b>${money(d.debt_kop || 0)}</b>. Переплата запрещена.</p>
+    <div id="pay-err"></div>
+    <form id="pay-form">
+      <label>Сумма оплаты, ₽<input name="amount" inputmode="decimal" placeholder="например, 12000" required></label>
+      <label>Дата оплаты<input type="date" name="paid_date" required></label>
+      <label>Способ<select name="method"><option value="bank">Банк</option><option value="cash">Наличные</option><option value="card">Карта</option></select></label>
+      <label>Комментарий<input name="comment" placeholder="платёжное поручение, приходник…"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="pay-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Внести оплату</button></div>
+    </form>`);
+  const f = m.querySelector("#pay-form");
+  f.paid_date.value = new Date().toISOString().slice(0, 10);
+  m.querySelector("#pay-cancel").onclick = closeModal;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      const res = await api(`/api/documents/${did}/payments`, { method: "POST", body: {
+        amount: f.amount.value, paid_date: f.paid_date.value, method: f.method.value, comment: f.comment.value } });
+      closeModal(); toast(`Оплата внесена. Долг теперь ${money(res.debt_kop)}`); renderProject(data.project.id);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
+}
+
+function openVoidModal(data, did) {
+  const d = data.documents.find(x => x.id === Number(did));
+  const m = openModal(`
+    <h2>Аннулировать ${d.kind === "act" ? "акт" : "счёт"} ${esc(d.number)}?</h2>
+    <p class="muted small">Сторно помечает аннулированным документ и парный документ той же партии, а выставленный объём снова можно будет выставить корректным документом. Документ с оплатами аннулировать нельзя. Причина обязательна и попадёт в журнал.</p>
+    <div id="void-err"></div>
+    <form id="void-form">
+      <label>Причина аннулирования<input name="reason" placeholder="например, неверная ставка" required></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="void-cancel">Отмена</button>
+      <button type="submit" class="btn btn-bad">Аннулировать</button></div>
+    </form>`);
+  m.querySelector("#void-cancel").onclick = closeModal;
+  const f = m.querySelector("#void-form");
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/documents/${did}/void`, { method: "POST", body: { reason: f.reason.value } });
+      closeModal(); toast("Документ аннулирован, объём освобождён"); renderProject(data.project.id);
+    } catch (err) { busy(btn, false); setBanner(m, err.message); }
+  };
+}
+
+/* ---------- склад объекта (журнал движений) ---------- */
+
+async function renderStockTab(body, data) {
+  const pid = data.project.id;
+  const isOwner = state.me && state.me.role === "owner";
+  let mats = [];
+  try { mats = (await api(`/api/projects/${pid}/materials`)).materials || []; }
+  catch (err) { body.innerHTML = banner(err.message); return; }
+  body.innerHTML = `
+    <div class="toolbar-row">
+      ${isOwner ? `<button class="btn btn-primary" id="mat-btn">Добавить материал</button>` : ""}
+      <span class="muted small">Остаток считается только из журнала движений и не перезаписывается вручную. Расход больше остатка запрещён.</span>
+    </div>
+    ${mats.length ? mats.map(m => `
+      <div class="card doc-row"><div>
+        <b>${esc(m.name)}</b> ${m.low_stock ? badge("заканчивается", "b-part") : ""}
+        <div class="muted small">Остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""} · закуплено на ${money(m.purchased_kop || 0)}</div>
+      </div><div class="actions">
+        ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Приход</button>` : ""}
+        <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
+        <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
+      </div></div>`).join("")
+      : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет позицию, приход оформляет владелец, расход и возврат со склада объекта ведёт прораб.</p></div>`}`;
+  const addBtn = document.getElementById("mat-btn");
+  if (addBtn) addBtn.onclick = () => openMaterialModal(data);
+  body.querySelectorAll("[data-move]").forEach(b => b.onclick = () => {
+    const [type, mid] = b.dataset.move.split(":");
+    const mat = mats.find(x => x.id === Number(mid));
+    openStockMoveModal(data, mat, type);
+  });
+}
+
+function openMaterialModal(data) {
+  const m = openModal(`
+    <h2>Новый материал объекта</h2><div id="mat-err"></div>
+    <form id="mat-form">
+      <label>Наименование<input name="name" placeholder="например, Цемент М400" required></label>
+      <label>Единица<input name="unit" value="шт"></label>
+      <label>Минимальный остаток (необязательно)<input name="min_qty" inputmode="decimal" placeholder="например, 5"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="mat-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Добавить</button></div>
+    </form>`);
+  m.querySelector("#mat-cancel").onclick = closeModal;
+  const f = m.querySelector("#mat-form");
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/projects/${data.project.id}/materials`, { method: "POST", body: {
+        name: f.name.value, unit: f.unit.value, min_qty: f.min_qty.value || undefined } });
+      closeModal(); toast("Материал добавлен"); renderProject(data.project.id);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
+}
+
+function openStockMoveModal(data, mat, moveType) {
+  const titles = { in: "Приход на склад", out: "Расход со склада", return: "Возврат на склад" };
+  const m = openModal(`
+    <h2>${titles[moveType]}: ${esc(mat.name)}</h2>
+    <p class="muted small">Текущий остаток: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
+    <div id="move-err"></div>
+    <form id="move-form">
+      <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required></label>
+      ${moveType === "in" ? `<label>Цена закупки за единицу, ₽<input name="price" inputmode="decimal" placeholder="необязательно"></label>` : ""}
+      <label>Комментарий<input name="comment" placeholder="накладная, объект работ…"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="move-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Провести</button></div>
+    </form>`);
+  m.querySelector("#move-cancel").onclick = closeModal;
+  const f = m.querySelector("#move-form");
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`, { method: "POST", body: {
+        move_type: moveType, qty: f.qty.value,
+        price: f.price ? f.price.value : undefined, comment: f.comment.value } });
+      closeModal(); toast("Движение проведено"); renderProject(data.project.id);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
 }
 
 function openDocumentsModal(data, billable) {
@@ -1063,12 +1314,22 @@ async function renderForeman() {
     e.preventDefault();
     const btn = document.getElementById("rep-submit");
     busy(btn, true, "Отправляем…");
+    const payload = { task_id: Number(form.task.value), qty: form.qty.value, comment: form.comment.value };
     try {
-      await api("/api/reports", { method: "POST", body: {
-        task_id: Number(form.task.value), qty: form.qty.value, comment: form.comment.value } });
+      await api("/api/reports", { method: "POST", body: payload });
       toast("Отчёт отправлен на приёмку владельцу");
       renderForeman();
     } catch (err) {
+      // Сетевой сбой: кладём отчёт в офлайн-очередь IndexedDB и честно говорим об этом.
+      if (!err.status) {
+        try {
+          await offlineAdd({ payload, queued_at: new Date().toISOString() });
+          await updateOfflinePill();
+          toast("Нет сети: отчёт сохранён в очередь и отправится сам при восстановлении связи", "warn");
+          renderForeman();
+          return;
+        } catch { /* IndexedDB недоступен — ниже обычный показ ошибки */ }
+      }
       busy(btn, false);
       setBanner(document.getElementById("report-card"),
         err.message + " Заполненные поля сохранены — исправьте и отправьте снова.");
@@ -1181,6 +1442,11 @@ async function renderCompany() {
     </div>
     <div class="toolbar-row"><h2 style="margin:0">Команда</h2>
       <button class="btn btn-primary btn-sm" id="new-user">+ Добавить сотрудника</button></div>
+    <div class="card">
+      <h2 style="margin-top:0">Резервная копия</h2>
+      <p class="muted small">ZIP с онлайн-копией базы SQLite. Скачивание доступно только владельцу; сервер при этом продолжает работать.</p>
+      <a class="btn btn-ghost" href="/api/admin/backup.zip">Скачать бэкап базы (.zip)</a>
+    </div>
     ${users.map(userRow).join("") || `<div class="card empty"><h3>Сотрудников пока нет</h3></div>`}`);
   bindShell();
   const cf = document.getElementById("comp-form");
@@ -1760,7 +2026,7 @@ function drawModel(canvas, tris) {
 
 /* ---------- смены и учёт времени ---------- */
 
-const TIME_KIND_LABELS = { work: "Работа", break: "Перерыв", travel: "Дорога", other: "Прочее" };
+const TIME_KIND_LABELS = { work: "Работа", break: "Перерыв", travel: "Дорога", other: "Прочее", vacation: "Отпуск", sick: "Больничный", dayoff: "Выходной" };
 
 async function renderShiftsTab(body, data) {
   const pid = data.project.id;
@@ -1775,11 +2041,12 @@ async function renderShiftsTab(body, data) {
     <div class="toolbar-row">
       <button class="btn btn-primary" id="shift-btn">Назначить смену</button>
       <button class="btn btn-ghost" id="time-btn">Добавить время</button>
+      <a class="btn btn-ghost" href="/api/projects/${pid}/timesheet/export.csv">Экспорт таймшита (CSV)</a>
       <span class="muted small">Всего учтено: <b>${fmtMin(timeData.total_minutes || 0)}</b> по объекту.</span>
     </div>
     <h3>Смены</h3>
     ${shifts.length ? shifts.map(sh => `
-      <div class="card doc-row"><div><b>${esc(sh.user_name)}</b> · ${fmtDate(sh.work_date)} · ${esc(sh.start_time)}–${esc(sh.end_time)}
+      <div class="card doc-row"><div><b>${esc(sh.user_name)}</b> · ${fmtDate(sh.work_date)} · ${esc(sh.start_time)}–${esc(sh.end_time)}${sh.is_night ? badge("ночная", "b-wait") : ""} <span class="muted small">(${fmtMin(sh.duration_minutes || 0)})</span>
         ${sh.note ? `<div class="muted small">${esc(sh.note)}</div>` : ""}</div>
         <div class="actions"><button class="btn btn-bad btn-sm" data-del-shift="${sh.id}">Удалить</button></div></div>`).join("")
       : `<div class="card empty"><p>Смен пока нет. Назначьте смену сотруднику кнопкой выше.</p></div>`}
@@ -1816,6 +2083,7 @@ function openShiftModal(data) {
       <label>Дата<input type="date" name="work_date" required></label>
       <label>Начало<input type="time" name="start_time" value="08:00"></label>
       <label>Конец<input type="time" name="end_time" value="17:00"></label>
+      <p class="muted small">Ночная смена: укажите конец раньше начала, например 20:00–08:00 — смена пройдёт через полночь.</p>
       <label>Заметка<input name="note" placeholder="например, бригада А, объект с 8:00"></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="sh-cancel">Отмена</button>
       <button type="submit" class="btn btn-primary">Назначить</button></div>
@@ -1850,7 +2118,8 @@ function openTimeModal(data, ownerMode) {
       <label>Минут<input name="minutes" inputmode="numeric" placeholder="например, 480" required></label>
       <label>Вид<select name="kind">
         <option value="work">Работа</option><option value="break">Перерыв</option>
-        <option value="travel">Дорога</option><option value="other">Прочее</option></select></label>
+        <option value="travel">Дорога</option><option value="other">Прочее</option>
+        <option value="vacation">Отпуск</option><option value="sick">Больничный</option><option value="dayoff">Выходной</option></select></label>
       <label>Заметка<input name="note"></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="tm-cancel">Отмена</button>
       <button type="submit" class="btn btn-primary">Добавить</button></div>

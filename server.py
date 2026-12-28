@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.cookies import SimpleCookie
@@ -187,7 +188,8 @@ CREATE TABLE IF NOT EXISTS users (
   salt TEXT NOT NULL, password_hash TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
-  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -235,6 +237,8 @@ CREATE TABLE IF NOT EXISTS documents (
   number TEXT NOT NULL, total_kop INTEGER NOT NULL, created_at TEXT NOT NULL,
   company_name_snapshot TEXT, company_inn_snapshot TEXT, customer_name_snapshot TEXT,
   project_name_snapshot TEXT, project_address_snapshot TEXT,
+  status TEXT NOT NULL DEFAULT 'issued' CHECK (status IN ('issued','voided')),
+  void_reason TEXT NOT NULL DEFAULT '', voided_at TEXT, voided_by INTEGER,
   UNIQUE (company_id, kind, number)
 );
 CREATE TABLE IF NOT EXISTS document_lines (
@@ -282,7 +286,7 @@ CREATE TABLE IF NOT EXISTS time_entries (
   project_id INTEGER NOT NULL REFERENCES projects(id),
   user_id INTEGER NOT NULL REFERENCES users(id),
   work_date TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes > 0),
-  kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('work','break','travel','other')),
+  kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('work','break','travel','other','vacation','sick','dayoff')),
   note TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -291,19 +295,59 @@ CREATE TABLE IF NOT EXISTS audit_events (
   action TEXT NOT NULL, entity TEXT NOT NULL DEFAULT '', entity_id INTEGER,
   project_id INTEGER, details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS materials (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL, unit TEXT NOT NULL DEFAULT 'шт',
+  min_qty_milli INTEGER NOT NULL DEFAULT 0 CHECK (min_qty_milli >= 0),
+  created_at TEXT NOT NULL, UNIQUE (project_id, name, unit)
+);
+CREATE TABLE IF NOT EXISTS stock_moves (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  material_id INTEGER NOT NULL REFERENCES materials(id),
+  move_type TEXT NOT NULL CHECK (move_type IN ('in','out','return')),
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  price_kop INTEGER NOT NULL DEFAULT 0 CHECK (price_kop >= 0),
+  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invoice_payments (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  document_id INTEGER NOT NULL REFERENCES documents(id),
+  amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
+  paid_date TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'bank'
+    CHECK (method IN ('bank','cash','card')),
+  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id);
+CREATE INDEX IF NOT EXISTS ix_reports_task ON reports(task_id, status);
+CREATE INDEX IF NOT EXISTS ix_items_project ON estimate_items(project_id);
+CREATE INDEX IF NOT EXISTS ix_docs_project ON documents(project_id, kind);
+CREATE INDEX IF NOT EXISTS ix_snags_file ON snags(file_id, status);
+CREATE INDEX IF NOT EXISTS ix_audit_company ON audit_events(company_id, id);
+CREATE INDEX IF NOT EXISTS ix_stock_moves_mat ON stock_moves(material_id, id);
+CREATE INDEX IF NOT EXISTS ix_payments_doc ON invoice_payments(document_id, id);
+CREATE INDEX IF NOT EXISTS ix_shifts_project ON shifts(project_id, work_date);
+CREATE INDEX IF NOT EXISTS ix_time_project ON time_entries(project_id, work_date);
 """
 
 
 _MIGRATIONS = [
     ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
     ("reports", "decided_by", "INTEGER"),
+    ("reports", "accepted_price_kop", "INTEGER"),
     ("documents", "company_name_snapshot", "TEXT"),
     ("documents", "company_inn_snapshot", "TEXT"),
     ("documents", "customer_name_snapshot", "TEXT"),
     ("documents", "project_name_snapshot", "TEXT"),
     ("documents", "project_address_snapshot", "TEXT"),
+    ("documents", "status", "TEXT NOT NULL DEFAULT 'issued'"),
+    ("documents", "void_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("documents", "voided_at", "TEXT"),
+    ("documents", "voided_by", "INTEGER"),
     ("tasks", "start_date", "TEXT"),
     ("tasks", "depends_on_id", "INTEGER"),
+    ("sessions", "expires_at", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -313,6 +357,42 @@ def ensure_columns(conn):
         cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
         if col not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    # Старые сессии без срока: выдаём им срок 7 дней от создания, а не бессрочный вход.
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)")]
+        if "expires_at" in cols:
+            conn.execute("UPDATE sessions SET expires_at = datetime(created_at, '+7 days') "
+                         "WHERE expires_at IS NULL OR expires_at = ''")
+    except sqlite3.Error:
+        pass
+    # Старая таблица time_entries имела CHECK только work/break/travel/other.
+    # SQLite не умеет ослаблять CHECK через ALTER — безопасно пересобираем таблицу с сохранением данных и индексов.
+    try:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='time_entries'").fetchone()
+        if row and row["sql"] and "vacation" not in row["sql"]:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE time_entries_new (
+                  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+                  project_id INTEGER NOT NULL REFERENCES projects(id),
+                  user_id INTEGER NOT NULL REFERENCES users(id),
+                  work_date TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes > 0),
+                  kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('work','break','travel','other','vacation','sick','dayoff')),
+                  note TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+                );
+                INSERT INTO time_entries_new SELECT * FROM time_entries;
+                DROP TABLE time_entries;
+                ALTER TABLE time_entries_new RENAME TO time_entries;
+                CREATE INDEX IF NOT EXISTS ix_time_project ON time_entries(project_id, work_date);
+                COMMIT;
+            """)
+            conn.execute("PRAGMA foreign_keys = ON")
+    except sqlite3.Error:
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+        except sqlite3.Error:
+            pass
     conn.commit()
 
 
@@ -576,6 +656,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                         "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -585,8 +669,20 @@ class Handler(BaseHTTPRequestHandler):
         if not morsel:
             return None
         row = conn.execute(
-            "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token=?",
+            "SELECT u.*, s.expires_at AS session_expires_at FROM sessions s "
+            "JOIN users u ON u.id = s.user_id WHERE s.token=?",
             (morsel.value,)).fetchone()
+        if row and row["session_expires_at"]:
+            # ISO-строки сравниваются лексикографически; пустой срок = старая сессия без срока (до миграции)
+            if row["session_expires_at"] <= now_iso():
+                conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
+                conn.commit()
+                return None
+        elif row:
+            # Пустой срок у строки, не прошедшей ensure_columns: считаем сессию истёкшей.
+            conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
+            conn.commit()
+            return None
         return dict(row) if row else None
 
     def require_user(self, conn, role=None):
@@ -600,11 +696,33 @@ class Handler(BaseHTTPRequestHandler):
                          ("владелец" if role == "owner" else "прораб"))
         return user
 
+    _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+    def _check_local_host(self):
+        """Защита от DNS rebinding: запросы только с локального Host/Origin."""
+        raw_host = (self.headers.get("Host") or "").strip().lower()
+        if raw_host.startswith("["):
+            host = raw_host[1:].split("]", 1)[0]
+        else:
+            host = raw_host.split(":")[0].strip()
+        # Браузерный тест и curl всегда шлют Host; пустой Host у HTTP/1.0 допустим только для health-пинга — не пропускаем API.
+        if host and host not in self._LOCAL_HOSTS:
+            raise ApiError(403, "Недопустимый Host: CRM доступна только локально")
+        origin = self.headers.get("Origin")
+        if origin:
+            try:
+                oh = (urlparse(origin).hostname or "").lower()
+            except Exception:
+                oh = ""
+            if oh and oh not in self._LOCAL_HOSTS:
+                raise ApiError(403, "Недопустимый Origin: запрос отклонён")
+
     def handle_request(self, method):
         path = urlparse(self.path).path
         try:
+            self._check_local_host()
             length = int(self.headers.get("Content-Length") or 0)
-            if length > 25 * 1024 * 1024:
+            if length > 34 * 1024 * 1024:
                 raise ApiError(413, "Слишком большой запрос")
             # Тело читаем всегда, даже если endpoint вернёт 403/404:
             # иначе непрочитанные байты ломают следующий запрос на keep-alive соединении.
@@ -615,7 +733,8 @@ class Handler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         except Exception as e:
-            self.send_json({"error": f"Внутренняя ошибка: {e}"}, status=500)
+            traceback.print_exc()
+            self.send_json({"error": "Внутренняя ошибка сервера. Подробности — в консоли сервера."}, status=500)
 
     def do_GET(self):
         self.handle_request("GET")
@@ -673,22 +792,77 @@ def static_file(h, conn, name):
 
 # ---------- аутентификация ----------
 
+_SESSION_TTL_SECONDS = 7 * 24 * 3600
+_login_failures = {}  # username -> (count, last_fail_iso)
+_LOGIN_MAX_FAILS = 5
+_LOGIN_LOCK_SECONDS = 60
+
+
+def _session_expiry_iso():
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) + timedelta(seconds=_SESSION_TTL_SECONDS)).isoformat()
+
+
+def _login_locked(username):
+    rec = _login_failures.get(username)
+    if not rec or rec[0] < _LOGIN_MAX_FAILS:
+        return False
+    try:
+        from datetime import datetime
+        last = datetime.fromisoformat(rec[1])
+        from datetime import timezone
+        delta = (datetime.now(timezone.utc) - last).total_seconds()
+    except Exception:
+        return False
+    return delta < _LOGIN_LOCK_SECONDS
+
+
+def _login_note_fail(username):
+    rec = _login_failures.get(username, (0, ""))
+    _login_failures[username] = (rec[0] + 1, now_iso())
+
+
 @route("POST", r"/api/login")
 def login(h, conn):
     body = h.json_body()
     username = (body.get("username") or "").strip()
     password = body.get("password") or ""
+    if _login_locked(username):
+        raise ApiError(429, "Слишком много неудачных попыток входа. Подождите минуту и попробуйте снова.")
     row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
     if not row or not hmac.compare_digest(row["password_hash"], hash_password(password, row["salt"])):
+        _login_note_fail(username)
         raise ApiError(401, "Неверный логин или пароль. Для демо: owner / owner123 или prorab / prorab123")
     if "is_active" in row.keys() and row["is_active"] == 0:
         raise ApiError(403, "Учётная запись отключена. Обратитесь к владельцу компании.")
+    _login_failures.pop(username, None)
     token = secrets.token_urlsafe(32)
-    conn.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)",
-                 (token, row["id"], now_iso()))
+    conn.execute("INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?,?,?,?)",
+                 (token, row["id"], now_iso(), _session_expiry_iso()))
     conn.commit()
     h.send_json({"user": public_user(row)}, headers={
         "Set-Cookie": f"crm_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"})
+
+
+@route("PATCH", r"/api/me/password")
+def change_password(h, conn):
+    user = h.require_user(conn)
+    body = h.json_body()
+    current = body.get("current_password") or ""
+    new = body.get("new_password") or ""
+    row = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+    if not row or not hmac.compare_digest(row["password_hash"], hash_password(current, row["salt"])):
+        raise ApiError(401, "Текущий пароль введён неверно")
+    if len(new) < 6:
+        raise ApiError(400, "Новый пароль должен быть не короче 6 символов")
+    salt = secrets.token_hex(16)
+    conn.execute("UPDATE users SET salt=?, password_hash=? WHERE id=?",
+                 (salt, hash_password(new, salt), user["id"]))
+    # Все сессии пользователя завершаются: вход нужно повторить новым паролем.
+    conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+    log_audit(conn, user, "password_changed", "user", user["id"], "Пароль изменён, сессии завершены")
+    conn.commit()
+    h.send_json({"ok": True}, headers={"Set-Cookie": "crm_session=; Path=/; HttpOnly; Max-Age=0"})
 
 
 @route("POST", r"/api/logout")
@@ -723,15 +897,20 @@ def project_totals(conn, project_id):
                        (project_id,)).fetchall()
     estimate_kop = sum(line_amount_kop(r["qty_milli"], r["price_kop"]) for r in est)
     inv = conn.execute("SELECT COALESCE(SUM(total_kop),0) s FROM documents "
-                       "WHERE project_id=? AND kind='invoice'", (project_id,)).fetchone()["s"]
+                       "WHERE project_id=? AND kind='invoice' AND status='issued'", (project_id,)).fetchone()["s"]
     acc_rows = conn.execute(
-        "SELECT r.accepted_milli, r.invoiced_milli, e.price_kop FROM reports r "
+        "SELECT r.accepted_milli, r.invoiced_milli, COALESCE(r.accepted_price_kop, e.price_kop) AS price_kop "
+        "FROM reports r "
         "JOIN tasks t ON t.id=r.task_id JOIN estimate_items e ON e.id=t.estimate_item_id "
         "WHERE t.project_id=? AND r.status='accepted'", (project_id,)).fetchall()
     accepted_kop = sum(line_amount_kop(r["accepted_milli"] or 0, r["price_kop"]) for r in acc_rows)
     unbilled_kop = sum(line_amount_kop((r["accepted_milli"] or 0) - r["invoiced_milli"], r["price_kop"])
                        for r in acc_rows if (r["accepted_milli"] or 0) > r["invoiced_milli"])
-    return estimate_kop, inv, accepted_kop, unbilled_kop
+    paid_kop = conn.execute(
+        "SELECT COALESCE(SUM(p.amount_kop),0) s FROM invoice_payments p "
+        "JOIN documents d ON d.id=p.document_id "
+        "WHERE d.project_id=? AND d.kind='invoice' AND d.status='issued'", (project_id,)).fetchone()["s"]
+    return estimate_kop, inv, accepted_kop, unbilled_kop, paid_kop
 
 
 @route("GET", r"/api/overview")
@@ -741,7 +920,7 @@ def overview(h, conn):
                             (user["company_id"],)).fetchall()
     out = []
     for p in projects:
-        est_kop, inv_kop, acc_kop, unb_kop = project_totals(conn, p["id"])
+        est_kop, inv_kop, acc_kop, unb_kop, paid_kop = project_totals(conn, p["id"])
         cnt = conn.execute(
             "SELECT (SELECT COUNT(*) FROM estimate_items WHERE project_id=?) items,"
             " (SELECT COUNT(*) FROM tasks WHERE project_id=?) tasks,"
@@ -750,6 +929,7 @@ def overview(h, conn):
             (p["id"], p["id"], p["id"])).fetchone()
         out.append({**dict(p), "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
                     "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
+                    "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
                     "items_count": cnt["items"], "tasks_count": cnt["tasks"],
                     "pending_reports": cnt["pending"]})
     h.send_json({"projects": out})
@@ -763,7 +943,7 @@ def project_detail(h, conn, pid):
                      (pid, user["company_id"])).fetchone()
     if not p:
         raise ApiError(404, "Объект не найден")
-    est_kop, inv_kop, acc_kop, unb_kop = project_totals(conn, pid)
+    est_kop, inv_kop, acc_kop, unb_kop, paid_kop = project_totals(conn, pid)
     items = [dict(r, amount_kop=line_amount_kop(r["qty_milli"], r["price_kop"]))
              for r in conn.execute("SELECT * FROM estimate_items WHERE project_id=? ORDER BY id", (pid,))]
     tasks = []
@@ -787,8 +967,17 @@ def project_detail(h, conn, pid):
         "JOIN estimate_items e ON e.id=t.estimate_item_id JOIN users u ON u.id=r.author_id "
         "LEFT JOIN users dec ON dec.id=r.decided_by "
         "WHERE t.project_id=? ORDER BY r.id DESC", (pid,))]
-    docs = [dict(r) for r in conn.execute(
-        "SELECT * FROM documents WHERE project_id=? ORDER BY id", (pid,))]
+    docs = []
+    for r in conn.execute("SELECT * FROM documents WHERE project_id=? ORDER BY id", (pid,)):
+        d = dict(r)
+        paid = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+                            (d["id"],)).fetchone()["s"]
+        d["paid_kop"] = int(paid)
+        d["debt_kop"] = int(d["total_kop"] - paid) if d["kind"] == "invoice" and d.get("status", "issued") == "issued" else 0
+        d["payment_status"] = ("voided" if d.get("status") == "voided" else
+                               ("paid" if d["kind"] == "invoice" and paid >= d["total_kop"] and d["total_kop"] > 0 else
+                                ("partial" if d["kind"] == "invoice" and paid > 0 else "issued")))
+        docs.append(d)
     foremen = [dict(r) for r in conn.execute(
         "SELECT id, name, username FROM users WHERE company_id=? AND role='foreman' ORDER BY id",
         (user["company_id"],))]
@@ -797,7 +986,8 @@ def project_detail(h, conn, pid):
                  "estimate": items, "tasks": tasks, "reports": reports,
                  "documents": docs, "foremen": foremen,
                  "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
-                 "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop})
+                 "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
+                 "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop})
 
 
 # ---------- импорт ----------
@@ -987,8 +1177,8 @@ def create_task(h, conn, pid):
         raise ApiError(400, "Выберите позицию сметы")
     foreman = conn.execute("SELECT * FROM users WHERE id=? AND company_id=? AND role='foreman'",
                            (body.get("assignee_id"), p["company_id"])).fetchone()
-    if not foreman:
-        raise ApiError(400, "Выберите прораба")
+    if not foreman or "is_active" in foreman.keys() and foreman["is_active"] == 0:
+        raise ApiError(400, "Выберите активного прораба")
     due = valid_date_str(body.get("due_date"), "Срок")
     start_raw = str(body.get("start_date") or "").strip()
     start = valid_date_str(start_raw, "Начало") if start_raw else due
@@ -1017,7 +1207,6 @@ def create_task(h, conn, pid):
 
 @route("PATCH", r"/api/tasks/(?P<tid>\d+)")
 def edit_task(h, conn, tid):
-    user, p = get_project_owner(conn, h, 0) if False else (None, None)
     user = h.require_user(conn, "owner")
     task = conn.execute(
         "SELECT t.* FROM tasks t JOIN projects pr ON pr.id=t.project_id "
@@ -1039,10 +1228,14 @@ def edit_task(h, conn, tid):
         if raw_dep in (None, ""):
             dep_id = None
         else:
-            if int(raw_dep) == task["id"]:
+            try:
+                raw_dep_int = int(raw_dep)
+            except (TypeError, ValueError):
+                raise ApiError(400, "Предшествующая задача указана неверно")
+            if raw_dep_int == task["id"]:
                 raise ApiError(400, "Задача не может зависеть сама от себя")
             dep = conn.execute("SELECT id FROM tasks WHERE id=? AND project_id=?",
-                               (raw_dep, task["project_id"])).fetchone()
+                               (raw_dep_int, task["project_id"])).fetchone()
             if not dep:
                 raise ApiError(400, "Предшествующая задача не найдена на этом объекте")
             dep_id = dep["id"]
@@ -1091,6 +1284,8 @@ def create_report(h, conn):
     if not task:
         raise ApiError(403, "Можно сдавать работы только по своим задачам")
     qty = qty_to_milli(body.get("qty"))
+    if qty > 10 ** 12:
+        raise ApiError(400, "Количество слишком большое: проверьте ввод")
     comment = str(body.get("comment") or "").strip()
     if len(comment) > 2000:
         raise ApiError(400, "Комментарий длиннее 2000 символов")
@@ -1120,7 +1315,7 @@ def decide_report(h, conn, rid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
     report = conn.execute(
-        "SELECT r.*, t.project_id AS project_id, e.name item_name, e.unit AS unit "
+        "SELECT r.*, t.project_id AS project_id, e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
         "FROM reports r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
         "JOIN estimate_items e ON e.id=t.estimate_item_id "
         "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
@@ -1150,13 +1345,15 @@ def decide_report(h, conn, rid):
                     accepted = report["qty_milli"]
                 else:
                     accepted = qty_to_milli(body["accepted_qty"], "Принятый объём")
+                if accepted > 10 ** 12:
+                    raise ApiError(400, "Принятый объём слишком большой: проверьте ввод")
                 if accepted > report["qty_milli"]:
                     raise ApiError(400, f"Нельзя принять больше сданного: сдано "
                                         f"{fmt_qty(report['qty_milli'])}, нельзя принять "
                                         f"{fmt_qty(accepted)}")
-                conn.execute("UPDATE reports SET status='accepted', accepted_milli=?, decision_comment=?,"
-                             " decided_at=?, decided_by=? WHERE id=?",
-                             (accepted, comment, now_iso(), user["id"], report["id"]))
+                conn.execute("UPDATE reports SET status='accepted', accepted_milli=?, accepted_price_kop=?,"
+                             " decision_comment=?, decided_at=?, decided_by=? WHERE id=?",
+                             (accepted, report["estimate_price_kop"], comment, now_iso(), user["id"], report["id"]))
                 log_audit(conn, user, "report_accepted", "report", report["id"],
                           f"Принято {fmt_qty(accepted)} из {fmt_qty(report['qty_milli'])} {report['unit']}"
                           f" по «{report['item_name']}»", project_id=report["project_id"])
@@ -1253,8 +1450,12 @@ def create_documents(h, conn, pid):
                                 (p["company_id"],)).fetchone()
             docs = []
             for kind, prefix in (("act", "АКТ"), ("invoice", "СЧЁТ")):
-                n = conn.execute("SELECT COUNT(*) c FROM documents WHERE company_id=? AND kind=?",
-                                 (p["company_id"], kind)).fetchone()["c"] + 1
+                # Номер — следующий после максимального существующего (в т.ч. аннулированного):
+                # COUNT()+1 переиспользовал бы номер после удаления/сторно.
+                mx = conn.execute(
+                    "SELECT MAX(CAST(substr(number, instr(number,'-')+1) AS INTEGER)) m FROM documents "
+                    "WHERE company_id=? AND kind=?", (p["company_id"], kind)).fetchone()["m"]
+                n = (int(mx) if mx is not None else 0) + 1
                 number = f"{prefix}-{n:04d}"
                 cur = conn.execute("INSERT INTO documents (batch_id, company_id, project_id, kind,"
                                    " number, total_kop, created_at, company_name_snapshot,"
@@ -1292,6 +1493,214 @@ def create_documents(h, conn, pid):
 def get_document(h, conn, did):
     user = h.require_user(conn, "owner")
     h.send_json(document_payload(conn, did, user))
+
+
+def _document_owner_row(conn, user, did):
+    d = conn.execute("SELECT * FROM documents WHERE id=? AND company_id=?",
+                     (int(did), user["company_id"])).fetchone()
+    if not d:
+        raise ApiError(404, "Документ не найден")
+    return d
+
+
+def _payment_status(d, paid_kop):
+    if ("status" in d.keys() if hasattr(d, "keys") else d.get("status")) == "voided":
+        return "voided"
+    if d["kind"] != "invoice":
+        return "issued"
+    if paid_kop >= d["total_kop"] and d["total_kop"] > 0:
+        return "paid"
+    return "partial" if paid_kop > 0 else "issued"
+
+
+@route("GET", r"/api/documents/(?P<did>\d+)/payments")
+def list_payments(h, conn, did):
+    user = h.require_user(conn, "owner")
+    d = _document_owner_row(conn, user, did)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM invoice_payments WHERE document_id=? ORDER BY paid_date, id", (d["id"],))]
+    paid = sum(r["amount_kop"] for r in rows)
+    h.send_json({"payments": rows, "paid_kop": paid,
+                 "debt_kop": int(d["total_kop"] - paid) if ("status" not in d.keys() or d["status"] != "voided") else 0,
+                 "payment_status": _payment_status(d, paid)})
+
+
+@route("POST", r"/api/documents/(?P<did>\d+)/payments")
+def add_payment(h, conn, did):
+    user = h.require_user(conn, "owner")
+    d = _document_owner_row(conn, user, did)
+    if d["kind"] != "invoice":
+        raise ApiError(400, "Оплаты вносятся только по счёту")
+    if "status" in d.keys() and d["status"] == "voided":
+        raise ApiError(409, "Счёт аннулирован: оплаты не принимаются")
+    body = h.json_body()
+    # Сумма — строкой в рублях (как ставки в остальном API) или готовыми копейками amount_kop.
+    if body.get("amount_kop") not in (None, ""):
+        try:
+            amount_kop = int(body["amount_kop"])
+        except (TypeError, ValueError):
+            raise ApiError(400, "Сумма указана неверно")
+    else:
+        amount_kop = price_to_kop(body.get("amount"), "Сумма оплаты")
+    if amount_kop <= 0:
+        raise ApiError(400, "Сумма оплаты должна быть больше нуля")
+    paid_date = valid_date_str(body.get("paid_date"), "Дата оплаты")
+    method = str(body.get("method") or "bank").strip()
+    if method not in ("bank", "cash", "card"):
+        raise ApiError(400, "Способ оплаты: банк, наличные или карта")
+    comment = str(body.get("comment") or "").strip()[:300]
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur_d = conn.execute("SELECT status, total_kop FROM documents WHERE id=?", (d["id"],)).fetchone()
+            if cur_d["status"] == "voided":
+                raise ApiError(409, "Счёт аннулирован: оплаты не принимаются")
+            already = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+                                   (d["id"],)).fetchone()["s"]
+            if already + amount_kop > cur_d["total_kop"]:
+                raise ApiError(400, "Сумма оплат превышает сумму счёта")
+            cur = conn.execute(
+                "INSERT INTO invoice_payments (company_id, document_id, amount_kop, paid_date, method, comment, created_by, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (user["company_id"], d["id"], amount_kop, paid_date, method, comment, user["id"], now_iso()))
+            log_audit(conn, user, "payment_created", "document", d["id"],
+                      f"{fmt_money(amount_kop)} по счёту {d['number']}", project_id=d["project_id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    paid_total = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+                              (d["id"],)).fetchone()["s"]
+    h.send_json({"id": cur.lastrowid, "paid_kop": int(paid_total),
+                 "debt_kop": int(d["total_kop"] - paid_total),
+                 "payment_status": _payment_status(d, int(paid_total))}, status=201)
+
+
+@route("POST", r"/api/documents/(?P<did>\d+)/void")
+def void_document(h, conn, did):
+    user = h.require_user(conn, "owner")
+    d = _document_owner_row(conn, user, did)
+    body = h.json_body()
+    reason = str(body.get("reason") or "").strip()
+    if not reason:
+        raise ApiError(400, "Укажите причину аннулирования")
+    if len(reason) > 500:
+        raise ApiError(400, "Причина длиннее 500 символов")
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur_d = conn.execute("SELECT * FROM documents WHERE id=?", (d["id"],)).fetchone()
+            if cur_d["status"] == "voided":
+                raise ApiError(409, "Документ уже аннулирован")
+            paid = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+                                (cur_d["id"],)).fetchone()["s"]
+            if cur_d["kind"] == "invoice" and paid > 0:
+                raise ApiError(409, "Нельзя аннулировать счёт с внесёнными оплатами")
+            conn.execute("UPDATE documents SET status='voided', void_reason=?, voided_at=?, voided_by=? WHERE id=?",
+                         (reason, now_iso(), user["id"], cur_d["id"]))
+            # Парный документ той же партии помечаем аннулированным той же причиной.
+            conn.execute("UPDATE documents SET status='voided', void_reason=?, voided_at=?, voided_by=? "
+                         "WHERE batch_id=? AND status='issued'",
+                         (reason, now_iso(), user["id"], cur_d["batch_id"]))
+            # Освобождаем выставленный объём пересчётом по живым документам:
+            # invoiced_milli = сумма строк только issued-документов. Так повторное
+            # выставление после сторно не потеряет объём, выставленный другим документом.
+            affected = [r["report_id"] for r in conn.execute(
+                "SELECT DISTINCT report_id FROM document_lines WHERE document_id IN "
+                "(SELECT id FROM documents WHERE batch_id=?)", (cur_d["batch_id"],))]
+            for rid in affected:
+                live = conn.execute(
+                    "SELECT COALESCE(SUM(dl.qty_milli),0) s FROM document_lines dl "
+                    "JOIN documents d ON d.id=dl.document_id "
+                    "WHERE dl.report_id=? AND d.status='issued'", (rid,)).fetchone()["s"]
+                conn.execute("UPDATE reports SET invoiced_milli=? WHERE id=?", (int(live), rid))
+            log_audit(conn, user, "document_voided", "document", cur_d["id"],
+                      f"{cur_d['number']}: {reason}", project_id=cur_d["project_id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"ok": True, "status": "voided"})
+
+
+def _build_document_xlsx(data):
+    import openpyxl
+    d, p, c = data["document"], data["project"], data["company"]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = (d["number"] or "document")[:31]
+    ws.append([f"Исполнитель: {c['name']}", f"ИНН: {c['inn']}"])
+    ws.append([f"Заказчик: {c['customer_name']}"])
+    kind_name = "Акт" if d["kind"] == "act" else "Счёт на оплату"
+    ws.append([f"{kind_name} № {d['number']} от {d['created_at'][:10]}"])
+    ws.append([f"Объект: {p['name']}, {p['address']}"])
+    if d.get("status") == "voided":
+        ws.append([f"АННУЛИРОВАН: {d.get('void_reason', '')}"])
+    ws.append([])
+    ws.append(["№", "Наименование работ", "Ед. изм.", "Количество", "Ставка, ₽", "Сумма, ₽"])
+    for i, ln in enumerate(data["lines"], 1):
+        ws.append([i, ln["description"], ln["unit"], ln["qty_milli"] / 1000.0,
+                   ln["price_kop"] / 100.0, ln["amount_kop"] / 100.0])
+    ws.append([])
+    ws.append(["", "", "", "", "Итого:", d["total_kop"] / 100.0])
+    ws.append([f"Всего наименований: {len(data['lines'])}"])
+    ws.append([f"Сумма прописью: {data.get('amount_words', '')}"])
+    for col in ("A", "B", "C", "D", "E", "F"):
+        ws.column_dimensions[col].width = 18
+    ws.column_dimensions["B"].width = 42
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@route("GET", r"/api/documents/(?P<did>\d+)/export\.xlsx")
+def export_document_xlsx(h, conn, did):
+    user = h.require_user(conn, "owner")
+    data = document_payload(conn, did, user)
+    payload = _build_document_xlsx(data)
+    d = data["document"]
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    h.send_header("Content-Disposition", f'attachment; filename="document-{d["id"]}.xlsx"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/documents/export\.csv")
+def export_documents_registry(h, conn, pid):
+    user, p = get_project_owner(conn, h, pid)
+    rows = conn.execute("SELECT * FROM documents WHERE project_id=? ORDER BY id", (p["id"],)).fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Номер", "Тип", "Дата", "Статус", "Сумма, ₽", "Оплачено, ₽", "Долг, ₽", "Причина аннулирования"])
+    for d in rows:
+        paid = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+                            (d["id"],)).fetchone()["s"]
+        rub, kop = divmod(int(paid), 100)
+        trub, tkop = divmod(int(d["total_kop"]), 100)
+        debt = int(d["total_kop"] - paid) if d["kind"] == "invoice" and not ("status" in d.keys() and d["status"] == "voided") else 0
+        drub, dkop = divmod(debt, 100)
+        w.writerow([d["number"], "Акт" if d["kind"] == "act" else "Счёт", d["created_at"][:10],
+                    "Аннулирован" if ("status" in d.keys() and d["status"] == "voided") else "Выставлен",
+                    f"{trub},{tkop:02d}", f"{rub},{kop:02d}", f"{drub},{dkop:02d}", (d["void_reason"] if "void_reason" in d.keys() and d["void_reason"] else "")])
+    data = buf.getvalue().encode("utf-8-sig")
+    h.send_response(200)
+    h.send_header("Content-Type", "text/csv; charset=utf-8")
+    h.send_header("Content-Disposition", f'attachment; filename="documents-{p["id"]}.csv"')
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
 
 
 @route("GET", r"/documents/(?P<did>\d+)/print")
@@ -1382,7 +1791,7 @@ def _file_kind(filename, mime=""):
     m = (mime or "").lower()
     if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif") or m.startswith("image/"):
         return "photo"
-    if ext in (".obj", ".stl", ".ply", ".glb", ".gltf") or m.startswith("model/"):
+    if ext in (".obj", ".stl", ".ply", ".glb", ".gltf", ".ifc") or m.startswith("model/"):
         return "model3d"
     if ext == ".pdf" or m == "application/pdf":
         return "doc"
@@ -1886,9 +2295,61 @@ def file_mesh_info(h, conn, fid):
     if row["kind"] != "model3d":
         raise ApiError(400, "Анализ меша доступен только для 3D-моделей")
     ext = Path(row["name"]).suffix.lower().lstrip(".")
+    data = bytes(row["data"])
+    if ext in ("glb", "gltf"):
+        # Честный локальный анализ GLB/GLTF без рендера: только заголовок/JSON-метаданные.
+        info = {"engine": "glb-header", "format": ext.upper(), "rendered": False,
+                "note": "Рендер GLB/GLTF в CRM не выполняется: файл можно скачать и открыть в BIM/3D-программе. Здесь показаны только метаданные из заголовка."}
+        try:
+            if ext == "glb":
+                import struct as _st
+                if len(data) < 20 or data[:4] != b"glTF":
+                    raise ApiError(400, "Файл не похож на GLB (нет заголовка glTF)")
+                _ver, _len = _st.unpack_from("<II", data, 4)
+                clen, ctype = _st.unpack_from("<I4s", data, 12)
+                js = json.loads(data[20:20 + clen].decode("utf-8", "ignore"))
+            else:
+                js = json.loads(data.decode("utf-8", "ignore"))
+            asset = js.get("asset") or {}
+            info.update({
+                "generator": asset.get("generator", ""),
+                "version": asset.get("version", ""),
+                "meshes": len(js.get("meshes") or []),
+                "nodes": len(js.get("nodes") or []),
+                "accessors": len(js.get("accessors") or []),
+                "materials": len(js.get("materials") or []),
+                "scenes": len(js.get("scenes") or []),
+            })
+        except ApiError:
+            raise
+        except Exception:
+            info["parse_error"] = "Не удалось прочитать JSON-метаданные GLB/GLTF"
+        info.update({"file_id": row["id"], "name": row["name"], "size_bytes": row["size_bytes"]})
+        h.send_json(info)
+        return
+    if ext == "ifc":
+        # IFC: только текстовые метаданные заголовка, без BIM-рендера и без внешних библиотек.
+        text = data[:2 * 1024 * 1024].decode("utf-8", "ignore")
+        def _ifc_field(key):
+            # В заголовке IFC поля идут без '=': FILE_NAME(...); FILE_SCHEMA(('IFC4'));
+            m = re.search(rf"{key}\s*(?:=\s*)?\((.*)\)\s*;", text, re.S)
+            return (m.group(1).strip()[:500] if m else "")
+        entities = re.findall(r"^#\d+\s*=\s*([A-Z0-9_]+)", text, re.M)
+        info = {"engine": "ifc-header", "format": "IFC", "rendered": False,
+                "note": "BIM-рендер IFC в CRM не выполняется: файл можно скачать и открыть в BIM-программе. Здесь показаны только метаданные заголовка и счётчики сущностей.",
+                "file_name": _ifc_field("FILE_NAME"), "file_schema": _ifc_field("FILE_SCHEMA"),
+                "entities_total": len(entities),
+                "ifc_wall": sum(1 for e in entities if e == "IFCWALL"),
+                "ifc_slab": sum(1 for e in entities if e == "IFCSLAB"),
+                "ifc_door": sum(1 for e in entities if e == "IFCDOOR"),
+                "ifc_window": sum(1 for e in entities if e == "IFCWINDOW"),
+                "ifc_space": sum(1 for e in entities if e == "IFCSPACE"),
+                "file_id": row["id"], "name": row["name"], "size_bytes": row["size_bytes"]}
+        h.send_json(info)
+        return
     if ext not in ("obj", "stl", "ply"):
-        raise ApiError(400, "Для GLB/GLTF браузерный анализ не выполняется: скачайте файл и откройте в BIM-программе")
-    stats = _mesh_stats(ext, bytes(row["data"]))
+        raise ApiError(400, "Анализ доступен для OBJ/STL/PLY (меш), GLB/GLTF и IFC (только метаданные, без рендера)")
+    stats = _mesh_stats(ext, data)
     stats.update({"file_id": row["id"], "name": row["name"], "size_bytes": row["size_bytes"]})
     h.send_json(stats)
 
@@ -1928,7 +2389,22 @@ def list_shifts(h, conn, pid):
     rows = conn.execute(
         "SELECT s.*, u.name user_name FROM shifts s JOIN users u ON u.id=s.user_id"
         " WHERE s.project_id=? ORDER BY s.work_date DESC, s.start_time, s.id DESC", (p["id"],)).fetchall()
-    h.send_json({"shifts": [dict(r) for r in rows]})
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            sh, sm = int(d["start_time"][:2]), int(d["start_time"][3:5])
+            eh, em = int(d["end_time"][:2]), int(d["end_time"][3:5])
+            mins = (eh * 60 + em) - (sh * 60 + sm)
+            if mins < 0:
+                mins += 24 * 60  # ночная смена через полночь
+            d["duration_minutes"] = mins
+            d["is_night"] = d["end_time"] < d["start_time"]
+        except Exception:
+            d["duration_minutes"] = None
+            d["is_night"] = False
+        out.append(d)
+    h.send_json({"shifts": out})
 
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/shifts")
@@ -1940,17 +2416,20 @@ def create_shift(h, conn, pid):
     work_date = valid_date_str(body.get("work_date"), "Дата смены")
     start_t = _valid_time_str(body.get("start_time") or "08:00", "Начало смены")
     end_t = _valid_time_str(body.get("end_time") or "17:00", "Конец смены")
-    if end_t <= start_t:
-        raise ApiError(400, "Конец смены должен быть позже начала (ночные смены пока не поддерживаются)")
+    if end_t == start_t:
+        raise ApiError(400, "Начало и конец смены совпадают: укажите длительность смены")
+    # Конец раньше начала = ночная смена через полночь (разрешено); длительность считается в ответе и списке.
     note = str(body.get("note") or "").strip()[:500]
     cur = conn.execute(
         "INSERT INTO shifts (company_id, project_id, user_id, work_date, start_time, end_time, note, created_by, created_at)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
         (p["company_id"], p["id"], target["id"], work_date, start_t, end_t, note, user["id"], now_iso()))
+    _sm = int(start_t[:2]) * 60 + int(start_t[3:5]); _em = int(end_t[:2]) * 60 + int(end_t[3:5])
+    _dur = _em - _sm + (24 * 60 if _em < _sm else 0)
     log_audit(conn, user, "shift_created", "shift", cur.lastrowid,
-              f"{target['name']}: {work_date} {start_t}–{end_t}", project_id=p["id"])
+              f"{target['name']}: {work_date} {start_t}–{end_t} ({_dur} мин{' , ночная' if _em < _sm else ''})", project_id=p["id"])
     conn.commit()
-    h.send_json({"id": cur.lastrowid}, status=201)
+    h.send_json({"id": cur.lastrowid, "duration_minutes": _dur, "is_night": _em < _sm}, status=201)
 
 
 @route("DELETE", r"/api/shifts/(?P<sid>\d+)")
@@ -1998,8 +2477,8 @@ def create_time_entry(h, conn, pid):
     if minutes <= 0 or minutes > 24 * 60:
         raise ApiError(400, "Минуты должны быть от 1 до 1440 за одну запись")
     kind = str(body.get("kind") or "work").strip()
-    if kind not in ("work", "break", "travel", "other"):
-        raise ApiError(400, "Вид записи: работа, перерыв, дорога или прочее")
+    if kind not in ("work", "break", "travel", "other", "vacation", "sick", "dayoff"):
+        raise ApiError(400, "Вид записи: работа, перерыв, дорога, прочее, отпуск, больничный или выходной")
     note = str(body.get("note") or "").strip()[:500]
     cur = conn.execute(
         "INSERT INTO time_entries (company_id, project_id, user_id, work_date, minutes, kind, note, created_by, created_at)"
@@ -2023,6 +2502,142 @@ def delete_time_entry(h, conn, tid):
               f"Запись {row['work_date']} ({row['minutes']} мин) удалена", project_id=row["project_id"])
     conn.commit()
     h.send_json({"ok": True})
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/timesheet/export\.csv")
+def export_timesheet(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    p = _project_member(conn, user, pid)
+    rows = conn.execute(
+        "SELECT t.*, u.name user_name FROM time_entries t JOIN users u ON u.id=t.user_id "
+        "WHERE t.project_id=? ORDER BY t.work_date, u.name, t.id", (p["id"],)).fetchall()
+    labels = {"work": "Работа", "break": "Перерыв", "travel": "Дорога", "other": "Прочее",
+              "vacation": "Отпуск", "sick": "Больничный", "dayoff": "Выходной"}
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Дата", "Сотрудник", "Вид", "Минуты", "Часы", "Примечание"])
+    for r in rows:
+        w.writerow([r["work_date"], r["user_name"], labels.get(r["kind"], r["kind"]),
+                    r["minutes"], f"{r['minutes'] / 60:.2f}".replace(".", ","), r["note"]])
+    w.writerow([])
+    w.writerow(["ИТОГО", "", "", sum(r["minutes"] for r in rows),
+                f"{sum(r['minutes'] for r in rows) / 60:.2f}".replace(".", ",")])
+    data = buf.getvalue().encode("utf-8-sig")
+    h.send_response(200)
+    h.send_header("Content-Type", "text/csv; charset=utf-8")
+    h.send_header("Content-Disposition", f'attachment; filename="timesheet-{p["id"]}.csv"')
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
+
+
+# ---------- склад материалов объекта (журнал движений, остаток не перезаписывается) ----------
+
+def _material_balance(conn, material_id):
+    row = conn.execute(
+        "SELECT COALESCE(SUM(CASE WHEN move_type IN ('in','return') THEN qty_milli ELSE -qty_milli END),0) b "
+        "FROM stock_moves WHERE material_id=?", (material_id,)).fetchone()
+    return int(row["b"])
+
+
+def _material_row(conn, m):
+    balance = _material_balance(conn, m["id"])
+    spent = conn.execute("SELECT COALESCE(SUM(qty_milli*price_kop),0) s FROM stock_moves "
+                         "WHERE material_id=? AND move_type='in'", (m["id"],)).fetchone()["s"]
+    return {**dict(m), "balance_milli": balance,
+            "purchased_kop": int(spent) // 1000 if spent else 0,
+            "low_stock": bool(m["min_qty_milli"] > 0 and balance <= m["min_qty_milli"])}
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/materials")
+def list_materials(h, conn, pid):
+    user = h.require_user(conn)
+    p = _project_member(conn, user, pid)
+    rows = conn.execute("SELECT * FROM materials WHERE project_id=? ORDER BY name, unit", (p["id"],)).fetchall()
+    h.send_json({"materials": [_material_row(conn, m) for m in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/materials")
+def create_material(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    p = _project_member(conn, user, pid)
+    body = h.json_body()
+    name = str(body.get("name") or "").strip()[:200]
+    unit = str(body.get("unit") or "шт").strip()[:30] or "шт"
+    if not name:
+        raise ApiError(400, "Укажите наименование материала")
+    try:
+        min_qty = qty_to_milli(body.get("min_qty"), "Минимальный остаток") if body.get("min_qty") not in (None, "") else 0
+    except ApiError:
+        raise ApiError(400, "Минимальный остаток указан неверно: нужно положительное число с не более чем тремя знаками после запятой")
+    dup = conn.execute("SELECT id FROM materials WHERE project_id=? AND name=? AND unit=?",
+                       (p["id"], name, unit)).fetchone()
+    if dup:
+        raise ApiError(400, "Такой материал уже есть на этом объекте")
+    cur = conn.execute("INSERT INTO materials (company_id, project_id, name, unit, min_qty_milli, created_at) "
+                       "VALUES (?,?,?,?,?,?)", (p["company_id"], p["id"], name, unit, min_qty, now_iso()))
+    log_audit(conn, user, "material_created", "material", cur.lastrowid, f"{name}, {unit}", project_id=p["id"])
+    conn.commit()
+    h.send_json({"id": cur.lastrowid}, status=201)
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/moves")
+def add_stock_move(h, conn, pid, mid):
+    user = h.require_user(conn)
+    p = _project_member(conn, user, pid)
+    m = conn.execute("SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+                     (int(mid), p["id"], user["company_id"])).fetchone()
+    if not m:
+        raise ApiError(404, "Материал не найден на этом объекте")
+    body = h.json_body()
+    move_type = str(body.get("move_type") or "").strip()
+    if move_type not in ("in", "out", "return"):
+        raise ApiError(400, "Вид движения: приход, расход или возврат")
+    # Приход оформляет владелец; расход и возврат — прораб по своему объекту (и владелец тоже может).
+    if move_type == "in" and user["role"] != "owner":
+        raise ApiError(403, "Приход материала оформляет только владелец")
+    qty = qty_to_milli(body.get("qty"), "Количество")
+    if qty > 10 ** 12:
+        raise ApiError(400, "Количество слишком большое: проверьте ввод")
+    price_kop = 0
+    if body.get("price") not in (None, ""):
+        price_kop = price_to_kop(body["price"], "Цена закупки")
+    comment = str(body.get("comment") or "").strip()[:500]
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            balance = _material_balance(conn, m["id"])
+            if move_type == "out" and qty > balance:
+                raise ApiError(400, f"Нельзя списать больше остатка: доступно {fmt_qty(balance)} {m['unit']}")
+            cur = conn.execute(
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment, user["id"], now_iso()))
+            log_audit(conn, user, f"stock_{move_type}", "material", m["id"],
+                      f"{move_type}: {fmt_qty(qty)} {m['unit']} — {m['name']}", project_id=p["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"id": cur.lastrowid, "balance_milli": _material_balance(conn, m["id"])}, status=201)
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/moves")
+def list_stock_moves(h, conn, pid, mid):
+    user = h.require_user(conn)
+    p = _project_member(conn, user, pid)
+    m = conn.execute("SELECT * FROM materials WHERE id=? AND project_id=?",
+                     (int(mid), p["id"])).fetchone()
+    if not m:
+        raise ApiError(404, "Материал не найден на этом объекте")
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM stock_moves WHERE material_id=? ORDER BY id DESC", (m["id"],))]
+    h.send_json({"moves": rows, "material": _material_row(conn, m)})
 
 
 # ---------- справочник расценок, файлы объекта, дефекты ----------
@@ -2179,12 +2794,22 @@ def download_project_file(h, conn, fid):
     user = h.require_user(conn)
     row = _get_file_checked(conn, user, fid)
     data = bytes(row["data"])
+    # MIME берём только из белого списка по расширению, а не из клиентских данных:
+    # иначе загруженный plan.html с text/html исполнился бы в origin CRM (stored XSS).
+    ext = Path(row["name"]).suffix.lower()
+    safe_mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                 ".webp": "image/webp", ".gif": "image/gif", ".pdf": "application/pdf",
+                 ".obj": "text/plain", ".stl": "model/stl", ".ply": "text/plain",
+                 ".glb": "model/gltf-binary", ".gltf": "model/gltf+json"}
+    mime = safe_mime.get(ext, "application/octet-stream")
+    inline = ext in safe_mime
     h.send_response(200)
-    h.send_header("Content-Type", row["mime"] or "application/octet-stream")
+    h.send_header("Content-Type", mime)
     h.send_header("Content-Length", str(len(data)))
-    h.send_header("Content-Disposition", "inline")
+    h.send_header("Content-Disposition", f'{"inline" if inline else "attachment"}; filename="file-{row["id"]}{ext}"')
     h.send_header("Cache-Control", "private, max-age=300")
     h.send_header("X-Content-Type-Options", "nosniff")
+    h.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
     h.end_headers()
     h.wfile.write(data)
 
@@ -2281,6 +2906,49 @@ def snag_delete(h, conn, sid):
 
 # ---------- запуск ----------
 
+def _backup_zip_bytes():
+    """ZIP с онлайн-копией БД (sqlite backup API, безопасно при работающем сервере)."""
+    import zipfile
+    buf = io.BytesIO()
+    tmp_fd, tmp_name = tempfile.mkstemp(suffix=".sqlite3")
+    os.close(tmp_fd)
+    try:
+        src = sqlite3.connect(DB_PATH)
+        dst = sqlite3.connect(tmp_name)
+        try:
+            with dst:
+                src.backup(dst)
+        finally:
+            dst.close(); src.close()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(tmp_name, arcname="crm.sqlite3")
+            zf.writestr("README-BACKUP.txt",
+                        "CRM Прораб: резервная копия базы.\n"
+                        "Восстановление: остановите сервер, замените файл базы на crm.sqlite3 из архива "
+                        "и запустите сервер с --db <этот файл>.\n")
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+    return buf.getvalue()
+
+
+@route("GET", r"/api/admin/backup\.zip")
+def admin_backup(h, conn):
+    user = h.require_user(conn, "owner")
+    payload = _backup_zip_bytes()
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    h.send_response(200)
+    h.send_header("Content-Type", "application/zip")
+    h.send_header("Content-Disposition", f'attachment; filename="crm-backup-{stamp}.zip"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
+
+
 def make_server(host, port, db_path):
     global DB_PATH
     DB_PATH = str(Path(db_path).resolve())
@@ -2299,9 +2967,21 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--db", default="./demo.sqlite3")
+    ap.add_argument("--backup", metavar="PATH",
+                    help="сделать онлайн-копию базы SQLite в PATH и выйти (без запуска сервера)")
     ap.add_argument("--check-whisper", action="store_true",
                     help="проверить движок расшифровки (faster-whisper / whisper.cpp) и выйти")
     args = ap.parse_args()
+    if args.backup:
+        src = sqlite3.connect(str(Path(args.db).resolve()))
+        dst = sqlite3.connect(str(Path(args.backup).resolve()))
+        try:
+            with dst:
+                src.backup(dst)
+        finally:
+            dst.close(); src.close()
+        print(f"Резервная копия базы записана: {args.backup}")
+        raise SystemExit(0)
     if args.check_whisper:
         st = voice_status()
         print(json.dumps(st, ensure_ascii=False, indent=2))
