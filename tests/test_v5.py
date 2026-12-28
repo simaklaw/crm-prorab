@@ -211,6 +211,16 @@ class V5Test(unittest.TestCase):
         st, deleted = self.owner.json("DELETE", f"/api/files/{uploaded['file_id']}")
         self.assertEqual(st, 409, deleted)
 
+        db = sqlite3.connect(self.db)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE purchase_documents SET doc_type='invoice' WHERE file_id=?",
+                           (uploaded["file_id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM purchase_documents WHERE file_id=?", (uploaded["file_id"],))
+        finally:
+            db.close()
+
     def test_doc_batch_fingerprint_migration_preserves_existing_batches(self):
         # Имитируем базу предыдущей версии: doc_batches существует, но нового
         # столбца request_fingerprint ещё нет. Миграция должна сохранить строки.
