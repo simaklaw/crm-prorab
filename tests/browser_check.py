@@ -259,6 +259,9 @@ def main():
             owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
             owner.fill('#move-form input[name="qty"]', "2")
             owner.click('#move-form button[type="submit"]')
+            # Кнопка под модальным окном уже существует; ждём завершения POST и закрытия формы,
+            # а не сам факт её наличия, иначе проверка может прочитать состояние до COMMIT.
+            owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector('button[data-move^="return:"]')
             stock_state = owner.evaluate("""async mid => {
                 const r = await fetch('/api/projects/1/materials/' + mid + '/moves');
