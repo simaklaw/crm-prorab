@@ -3814,8 +3814,11 @@ def decide_purchase_request(h, conn, rid):
             if before != after:
                 conn.execute("DELETE FROM purchase_request_lines WHERE request_id=?", (request["id"],))
                 for material, qty in prepared:
-                    planned_price = old_plan_prices.get(int(material["id"]))
-                    if planned_price is None:
+                    if int(material["id"]) in old_plan_prices:
+                        # Существующая строка сохраняет исходный снимок, включая None
+                        # для исторических заявок, созданных до появления плановой цены.
+                        planned_price = old_plan_prices[int(material["id"])]
+                    else:
                         planned_price = _planned_material_price(conn, user["company_id"], material)
                     conn.execute(
                         "INSERT INTO purchase_request_lines "
