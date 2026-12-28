@@ -2188,15 +2188,21 @@ def create_user(h, conn):
         raise ApiError(400, "Выберите роль: владелец или прораб")
     if len(password) < 6:
         raise ApiError(400, "Пароль должен быть не короче 6 символов")
-    if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
-        raise ApiError(400, "Такой логин уже занят")
     salt = secrets.token_hex(16)
-    cur = conn.execute("INSERT INTO users (company_id, username, name, role, salt, password_hash, is_active)"
-                       " VALUES (?,?,?,?,?,?,1)",
-                       (user["company_id"], username, name, role, salt, hash_password(password, salt)))
-    log_audit(conn, user, "user_created", "user", cur.lastrowid,
-              f"Создан {role}: {name} ({username})")
-    conn.commit()
+    password_hash = hash_password(password, salt)
+    try:
+        with write_transaction(conn):
+            if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+                raise ApiError(400, "Такой логин уже занят")
+            cur = conn.execute("INSERT INTO users (company_id, username, name, role, salt, password_hash, is_active)"
+                               " VALUES (?,?,?,?,?,?,1)",
+                               (user["company_id"], username, name, role, salt, password_hash))
+            log_audit(conn, user, "user_created", "user", cur.lastrowid,
+                      f"Создан {role}: {name} ({username})")
+    except sqlite3.IntegrityError as exc:
+        if getattr(exc, "sqlite_errorname", "") != "SQLITE_CONSTRAINT_UNIQUE":
+            raise
+        raise ApiError(400, "Такой логин уже занят")
     h.send_json({"id": cur.lastrowid, "username": username, "name": name,
                  "role": role, "is_active": 1}, status=201)
 
