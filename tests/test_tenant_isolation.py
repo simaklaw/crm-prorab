@@ -1201,6 +1201,15 @@ class TenantIsolationTests(unittest.TestCase):
     def test_project_and_company_mutations_roll_back_if_audit_insert_fails(self):
         conn = sqlite3.connect(self.db_path)
         try:
+            project_before = conn.execute(
+                "SELECT name, address FROM projects WHERE id=?", (self.project2_id,)).fetchone()
+            company_before = conn.execute(
+                "SELECT name, inn, customer_name FROM companies WHERE id=2").fetchone()
+        finally:
+            conn.close()
+
+        conn = sqlite3.connect(self.db_path)
+        try:
             conn.execute(
                 "CREATE TRIGGER fail_project_create_audit BEFORE INSERT ON audit_events "
                 "WHEN NEW.action='project_created' "
@@ -1261,8 +1270,8 @@ class TenantIsolationTests(unittest.TestCase):
             project = conn.execute("SELECT name, address FROM projects WHERE id=?",
                                    (self.project2_id,)).fetchone()
             company = conn.execute("SELECT name, inn, customer_name FROM companies WHERE id=2").fetchone()
-            self.assertEqual(tuple(project), ("Объект второй компании", "Адрес второй компании"))
-            self.assertEqual(tuple(company), ("Вторая компания", "2222222222", "Заказчик 2"))
+            self.assertEqual(tuple(project), tuple(project_before))
+            self.assertEqual(tuple(company), tuple(company_before))
         finally:
             conn.close()
 
