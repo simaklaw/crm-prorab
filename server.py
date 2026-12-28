@@ -383,6 +383,34 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
   comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
   request_id TEXT
 );
+CREATE TABLE IF NOT EXISTS purchase_requests (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  requested_by INTEGER NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'pending',
+  need_by TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '',
+  decision_by INTEGER REFERENCES users(id), decided_at TEXT,
+  decision_comment TEXT NOT NULL DEFAULT '',
+  supplier TEXT NOT NULL DEFAULT '', order_number TEXT NOT NULL DEFAULT '',
+  expected_delivery TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS purchase_request_lines (
+  id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
+  material_id INTEGER NOT NULL REFERENCES materials(id),
+  name_snapshot TEXT NOT NULL, unit_snapshot TEXT NOT NULL,
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  received_milli INTEGER NOT NULL DEFAULT 0 CHECK (received_milli >= 0),
+  actual_price_kop INTEGER NOT NULL DEFAULT 0 CHECK (actual_price_kop >= 0)
+);
+CREATE TABLE IF NOT EXISTS purchase_receipts (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+  purchase_request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
+  line_id INTEGER NOT NULL REFERENCES purchase_request_lines(id),
+  stock_move_id INTEGER NOT NULL REFERENCES stock_moves(id),
+  qty_milli INTEGER NOT NULL, price_kop INTEGER NOT NULL, created_at TEXT NOT NULL,
+  UNIQUE(company_id, request_id)
+);
 CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS ix_reports_task ON reports(task_id, status);
 CREATE INDEX IF NOT EXISTS ix_items_project ON estimate_items(project_id);
@@ -3227,6 +3255,234 @@ def export_timesheet(h, conn, pid):
 
 
 # ---------- склад материалов объекта (журнал движений, остаток не перезаписывается) ----------
+
+# ---------- заявки на закупку и приёмка поставок ----------
+
+def _purchase_payload(conn, request_row):
+    request = dict(request_row)
+    lines = [dict(r) for r in conn.execute(
+        "SELECT * FROM purchase_request_lines WHERE request_id=? ORDER BY id",
+        (request["id"],))]
+    request["lines"] = lines
+    request["requested_by_name"] = conn.execute(
+        "SELECT name FROM users WHERE id=?", (request["requested_by"],)).fetchone()["name"]
+    if request.get("decision_by"):
+        row = conn.execute("SELECT name FROM users WHERE id=?", (request["decision_by"],)).fetchone()
+        request["decision_by_name"] = row["name"] if row else ""
+    return request
+
+
+@route("GET", r"/api/projects/(?P<pid>\\d+)/purchase-requests")
+def list_purchase_requests(h, conn, pid):
+    user = h.require_user(conn)
+    project = _project_member(conn, user, pid)
+    if user["role"] == "owner":
+        rows = conn.execute(
+            "SELECT * FROM purchase_requests WHERE project_id=? AND company_id=? ORDER BY id DESC",
+            (project["id"], user["company_id"])).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM purchase_requests WHERE project_id=? AND company_id=? AND requested_by=? ORDER BY id DESC",
+            (project["id"], user["company_id"], user["id"])).fetchall()
+    h.send_json({"requests": [_purchase_payload(conn, r) for r in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\\d+)/purchase-requests")
+def create_purchase_request(h, conn, pid):
+    user = h.require_user(conn)
+    project = _project_member(conn, user, pid)
+    body = h.json_body()
+    need_by = valid_date_str(body.get("need_by"), "Дата необходимости")
+    comment = str(body.get("comment") or "").strip()[:1000]
+    items = body.get("items")
+    if not isinstance(items, list) or not items or len(items) > 50:
+        raise ApiError(400, "Добавьте от 1 до 50 позиций материалов")
+    prepared, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ApiError(400, "Некорректная позиция заявки")
+        try:
+            material_id = int(item.get("material_id"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Выберите материал из склада объекта")
+        if material_id in seen:
+            raise ApiError(400, "Один материал нельзя указывать в заявке дважды")
+        seen.add(material_id)
+        material = conn.execute(
+            "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+            (material_id, project["id"], user["company_id"])).fetchone()
+        if not material:
+            raise ApiError(404, "Материал не найден на этом объекте")
+        qty = qty_to_milli(item.get("qty"), "Количество")
+        if qty > 10 ** 12:
+            raise ApiError(400, "Количество слишком большое")
+        prepared.append((material, qty))
+    with write_transaction(conn):
+        fresh = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (project["id"], user["company_id"])).fetchone()
+        if not fresh or fresh["archived_at"]:
+            raise ApiError(409, "Нельзя создавать заявку для архивного объекта")
+        cur = conn.execute(
+            "INSERT INTO purchase_requests (company_id, project_id, requested_by, status, need_by, comment, created_at, updated_at) "
+            "VALUES (?,?,?,'pending',?,?,?,?)",
+            (user["company_id"], project["id"], user["id"], need_by, comment, now_iso(), now_iso()))
+        request_id = cur.lastrowid
+        for material, qty in prepared:
+            conn.execute(
+                "INSERT INTO purchase_request_lines (request_id, material_id, name_snapshot, unit_snapshot, qty_milli) "
+                "VALUES (?,?,?,?,?)",
+                (request_id, material["id"], material["name"], material["unit"], qty))
+        log_audit(conn, user, "purchase_request_created", "purchase_request", request_id,
+                  f"Заявка на закупку: позиций {len(prepared)}, требуется к {need_by}",
+                  project_id=project["id"])
+    row = conn.execute("SELECT * FROM purchase_requests WHERE id=?", (request_id,)).fetchone()
+    h.send_json({"request": _purchase_payload(conn, row)}, status=201)
+
+
+@route("POST", r"/api/purchase-requests/(?P<rid>\\d+)/decision")
+def decide_purchase_request(h, conn, rid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    action = str(body.get("action") or "").strip()
+    comment = str(body.get("comment") or "").strip()[:1000]
+    if action not in ("approve", "reject"):
+        raise ApiError(400, "Решение: approve или reject")
+    if action == "reject" and not comment:
+        raise ApiError(400, "Для отклонения укажите причину")
+    with write_transaction(conn):
+        request = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id=? AND company_id=?",
+            (int(rid), user["company_id"])).fetchone()
+        if not request:
+            raise ApiError(404, "Заявка не найдена")
+        if request["status"] != "pending":
+            raise ApiError(409, "Заявка уже рассмотрена")
+        status = "approved" if action == "approve" else "rejected"
+        conn.execute(
+            "UPDATE purchase_requests SET status=?, decision_by=?, decided_at=?, decision_comment=?, updated_at=? WHERE id=?",
+            (status, user["id"], now_iso(), comment, now_iso(), request["id"]))
+        log_audit(conn, user, "purchase_request_" + action, "purchase_request", request["id"],
+                  ("Заявка согласована" if action == "approve" else "Заявка отклонена: " + comment),
+                  project_id=request["project_id"])
+    h.send_json({"ok": True, "status": status})
+
+
+@route("PATCH", r"/api/purchase-requests/(?P<rid>\\d+)/order")
+def update_purchase_order(h, conn, rid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    supplier = str(body.get("supplier") or "").strip()[:200]
+    order_number = str(body.get("order_number") or "").strip()[:100]
+    expected_raw = body.get("expected_delivery")
+    expected = valid_date_str(expected_raw, "Планируемая дата поставки") if expected_raw else None
+    if not supplier:
+        raise ApiError(400, "Укажите поставщика")
+    if not order_number:
+        raise ApiError(400, "Укажите номер заказа или накладной поставщика")
+    with write_transaction(conn):
+        request = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id=? AND company_id=?",
+            (int(rid), user["company_id"])).fetchone()
+        if not request:
+            raise ApiError(404, "Заявка не найдена")
+        if request["status"] not in ("approved", "ordered"):
+            raise ApiError(409, "Заказ можно оформить только по согласованной заявке")
+        if request["status"] == "approved":
+            conn.execute(
+                "UPDATE purchase_requests SET status='ordered', supplier=?, order_number=?, expected_delivery=?, updated_at=? WHERE id=?",
+                (supplier, order_number, expected, now_iso(), request["id"]))
+        else:
+            conn.execute(
+                "UPDATE purchase_requests SET supplier=?, order_number=?, expected_delivery=?, updated_at=? WHERE id=?",
+                (supplier, order_number, expected, now_iso(), request["id"]))
+        log_audit(conn, user, "purchase_order_updated", "purchase_request", request["id"],
+                  f"Поставщик: {supplier}; заказ №{order_number}; поставка: {expected or 'не указана'}",
+                  project_id=request["project_id"])
+    h.send_json({"ok": True, "status": "ordered"})
+
+
+@route("POST", r"/api/purchase-requests/(?P<rid>\\d+)/receive")
+def receive_purchase_line(h, conn, rid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    try:
+        line_id = int(body.get("line_id"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Не выбрана позиция поставки")
+    qty = qty_to_milli(body.get("qty"), "Фактически принято")
+    price = price_to_kop(body.get("price"), "Фактическая цена")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint = hashlib.sha256(json.dumps(
+        {"purchase_request_id": int(rid), "line_id": line_id, "qty": qty, "price": price},
+        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    with write_transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM purchase_receipts WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другой приёмки")
+            h.send_json({"ok": True, "idempotent": True,
+                         "stock_move_id": existing["stock_move_id"]})
+            return
+        request = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id=? AND company_id=?",
+            (int(rid), user["company_id"])).fetchone()
+        if not request:
+            raise ApiError(404, "Заявка не найдена")
+        if request["status"] not in ("ordered", "partially_received"):
+            raise ApiError(409, "Принимать поставку можно только по оформленному заказу")
+        project = conn.execute(
+            "SELECT archived_at FROM projects WHERE id=? AND company_id=?",
+            (request["project_id"], user["company_id"])).fetchone()
+        if not project or project["archived_at"]:
+            raise ApiError(409, "Архивный объект доступен только для просмотра")
+        line = conn.execute(
+            "SELECT * FROM purchase_request_lines WHERE id=? AND request_id=?",
+            (line_id, request["id"])).fetchone()
+        if not line:
+            raise ApiError(404, "Позиция не найдена в этой заявке")
+        remaining = int(line["qty_milli"] - line["received_milli"])
+        if qty > remaining:
+            raise ApiError(400, f"Нельзя принять больше остатка заказа: доступно {fmt_qty(remaining)} {line['unit_snapshot']}")
+        material = conn.execute(
+            "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+            (line["material_id"], request["project_id"], user["company_id"])).fetchone()
+        if not material:
+            raise ApiError(409, "Материал склада больше не существует")
+        comment = f"Закупка по заявке №{request['id']}; поставщик: {request['supplier']}; заказ №{request['order_number']}"
+        cur = conn.execute(
+            "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at, request_id) "
+            "VALUES (?,?,?,'in',?,?,?,?,?,?)",
+            (user["company_id"], request["project_id"], material["id"], qty, price,
+             comment, user["id"], now_iso(), "purchase-" + request_id))
+        move_id = cur.lastrowid
+        received = int(line["received_milli"]) + qty
+        conn.execute(
+            "UPDATE purchase_request_lines SET received_milli=?, actual_price_kop=? WHERE id=?",
+            (received, price, line["id"]))
+        all_lines = conn.execute(
+            "SELECT qty_milli, received_milli FROM purchase_request_lines WHERE request_id=?",
+            (request["id"],)).fetchall()
+        fully_received = all(int(x["received_milli"]) >= int(x["qty_milli"]) for x in all_lines)
+        conn.execute(
+            "UPDATE purchase_requests SET status=?, updated_at=? WHERE id=?",
+            ("received" if fully_received else "partially_received", now_iso(), request["id"]))
+        receipt = conn.execute(
+            "INSERT INTO purchase_receipts (company_id, request_id, fingerprint, purchase_request_id, line_id, stock_move_id, qty_milli, price_kop, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], request_id, fingerprint, request["id"], line["id"],
+             move_id, qty, price, now_iso()))
+        log_audit(conn, user, "purchase_received", "purchase_request", request["id"],
+                  f"Принято {fmt_qty(qty)} {line['unit_snapshot']} «{line['name_snapshot']}» по {fmt_money(price)} за единицу",
+                  project_id=request["project_id"])
+    h.send_json({"ok": True, "id": receipt.lastrowid, "stock_move_id": move_id,
+                 "received_milli": received, "status": "received" if fully_received else "partially_received"},
+                status=201)
+
 
 def _material_balance(conn, material_id):
     row = conn.execute(
