@@ -133,6 +133,12 @@ def main():
             expect("60 000" in txt.replace("\u00a0", " "), "итог до записи: 60 000 ₽")
             owner.click("#imp-commit")
             owner.wait_for_selector(".toast")
+            toast_notice = owner.locator(".toast").last
+            expect(toast_notice.get_attribute("role") == "status",
+                   "успешные уведомления доступны как status для скринридеров")
+            expect(toast_notice.get_attribute("aria-live") == "polite" and
+                   toast_notice.get_attribute("aria-atomic") == "true",
+                   "объявление уведомления ненавязчивое и читается целиком")
             owner.wait_for_selector(".table-wrap table tbody tr")
             expect(owner.locator("table tbody tr").count() == 1, "импортирована одна позиция")
             expect("60 000" in owner.locator("table tbody").inner_text().replace("\u00a0", " "),
