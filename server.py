@@ -1598,7 +1598,7 @@ def create_report(h, conn):
 
 
 
-@route("POST", r"/api/reports/(?P<rid>\\d+)/photos")
+@route("POST", r"/api/reports/(?P<rid>\d+)/photos")
 def upload_report_photos(h, conn, rid):
     user = h.require_user(conn)
     body = h.json_body()
