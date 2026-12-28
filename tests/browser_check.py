@@ -364,6 +364,23 @@ def main():
                 return d.requests.some(r => r.status === "received");
             }""")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Поставка принята')")
+
+            # Владелец прикрепляет подтверждающую накладную к закупке.
+            owner.click("button[data-purchase-files]")
+            owner.wait_for_selector("#purchase-doc-form")
+            owner.locator('#purchase-doc-form input[type="file"]').set_input_files({
+                "name": "waybill-e2e.pdf", "mimeType": "application/pdf",
+                "buffer": b"%PDF-1.4\\n1 0 obj<</Type/Catalog>>endobj\\n%%EOF",
+            })
+            owner.click('#purchase-doc-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""async () => {
+                const d = await (await fetch('/api/projects/1/purchase-requests')).json();
+                return d.requests.some(r => r.documents.some(f => f.name === "waybill-e2e.pdf"));
+            }""")
+            expect("waybill-e2e.pdf" in owner.locator("#tab-body").inner_text(),
+                   "накладная прикреплена к карточке закупки и отображается в интерфейсе")
+
             received_stock = owner.evaluate("""async () => {
                 const d = await (await fetch('/api/projects/1/materials')).json();
                 return Object.fromEntries(d.materials.map(m => [m.name, {
