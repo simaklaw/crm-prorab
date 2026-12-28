@@ -5,6 +5,7 @@
 Запуск: python -B -m unittest tests.test_v5 -v
 """
 import base64
+import io
 import json
 import struct
 import sqlite3
@@ -15,6 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import server
@@ -589,9 +591,36 @@ class V5Test(unittest.TestCase):
                 self.assertEqual(status, 200)
 
     def test_07_backup_zip_owner_only(self):
+        # Файлы объекта хранятся BLOB в SQLite и должны попадать в резервную копию.
+        attachment = b"backup attachment payload"
+        st, uploaded = self.owner.json("POST", "/api/projects/1/files", {
+            "filename": "backup-check.txt", "mime": "text/plain",
+            "content_b64": base64.b64encode(attachment).decode("ascii"),
+        })
+        self.assertEqual(st, 201, uploaded)
+
         st, raw, headers = self.owner.raw("GET", "/api/admin/backup.zip")
         self.assertEqual(st, 200)
         self.assertEqual(raw[:2], b"PK")
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            self.assertIn("crm.sqlite3", archive.namelist())
+            self.assertIn("README-BACKUP.txt", archive.namelist())
+            restored_path = Path(self.tmp) / "backup-restored.sqlite3"
+            restored_path.write_bytes(archive.read("crm.sqlite3"))
+
+        restored = sqlite3.connect(restored_path)
+        try:
+            self.assertEqual(restored.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(restored.execute("PRAGMA foreign_key_check").fetchall(), [])
+            row = restored.execute(
+                "SELECT data, size_bytes FROM project_files WHERE id=?", (uploaded["id"],)
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], attachment)
+            self.assertEqual(row[1], len(attachment))
+        finally:
+            restored.close()
+
         st, _, _ = self.foreman.raw("GET", "/api/admin/backup.zip")
         self.assertEqual(st, 403)
 
