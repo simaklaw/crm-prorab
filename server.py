@@ -801,7 +801,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Объект находится в архиве. Восстановите его, чтобы возобновить рабочие операции."}, status=409)
             else:
                 traceback.print_exc()
-                self.send_json({"error": "Нарушено ограничение целостности данных."}, status=409)
+                self.send_json({"error": "Внутренняя ошибка сервера. Подробности — в консоли сервера."}, status=500)
         except BrokenPipeError:
             pass
         except Exception as e:
