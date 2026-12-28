@@ -367,6 +367,12 @@ def main():
             expect(received_stock["Крепёж для E2E"]["balance"] == 5000
                    and received_stock["Крепёж для E2E"]["purchased"] == 25000,
                    "вторая позиция заявки отдельно оприходована с её фактической ценой")
+            owner.locator(".purchase-history summary").first.click()
+            history_text = owner.locator("#tab-body").inner_text()
+            expect("Заявка создана" in history_text and "Заявка согласована" in history_text
+                   and "Заказ оформлен или обновлён" in history_text
+                   and "Поставка оприходована" in history_text,
+                   "в карточке закупки видна полная история от заявки до приёмки")
 
             # На мобильном экране основные элементы навигации и выхода
             # должны иметь удобную для касания высоту, а не только визуальный размер.
