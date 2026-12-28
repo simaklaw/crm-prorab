@@ -1634,14 +1634,22 @@ async function renderForeman() {
   const photoInput = document.getElementById("rep-photos");
   const photoPreview = document.getElementById("rep-photo-preview");
   let selectedReportPhotos = [];
+  let selectedPhotoUrls = [];
   let pendingPhotoUpload = null;
+  let pendingReportPayload = null;
 
   function renderSelectedPhotos() {
-    photoPreview.innerHTML = selectedReportPhotos.map((file, index) => `
+    selectedPhotoUrls.forEach(url => URL.revokeObjectURL(url));
+    selectedPhotoUrls = [];
+    photoPreview.innerHTML = selectedReportPhotos.map((file, index) => {
+      const url = URL.createObjectURL(file);
+      selectedPhotoUrls.push(url);
+      return `
       <div class="report-photo-preview-item">
-        <img src="${URL.createObjectURL(file)}" alt="Выбранная фотография ${index + 1}">
+        <img src="${url}" alt="Выбранная фотография ${index + 1}">
         <span>${esc(file.name)}</span>
-      </div>`).join("");
+      </div>`;
+    }).join("");
   }
   photoInput.onchange = () => {
     const files = Array.from(photoInput.files || []);
@@ -1722,7 +1730,11 @@ async function renderForeman() {
     } catch (err) {
       if (retryButton) busy(retryButton, false);
       const errBox = document.getElementById("rep-err");
-      if (errBox) errBox.innerHTML = banner("Отчёт уже зарегистрирован, но фотографии пока не загружены: " + err.message);
+      if (errBox) {
+        errBox.innerHTML = banner("Отчёт уже зарегистрирован, но фотографии пока не загружены: " + err.message) +
+          '<button type="button" class="btn btn-primary btn-sm" id="rep-photo-retry">Повторить отправку фотографий</button>';
+        document.getElementById("rep-photo-retry").onclick = retryPhotoUpload;
+      }
     }
   }
 
@@ -1734,9 +1746,13 @@ async function renderForeman() {
     }
     const btn = document.getElementById("rep-submit");
     busy(btn, true, "Отправляем…");
-    const requestId = `r-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
-    const payload = { request_id: requestId, task_id: Number(form.task.value),
-      qty: form.qty.value, comment: form.comment.value };
+    if (!pendingReportPayload) {
+      pendingReportPayload = {
+        request_id: `r-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`,
+        task_id: Number(form.task.value), qty: form.qty.value, comment: form.comment.value,
+      };
+    }
+    const payload = pendingReportPayload;
     let preparedPhotos = [];
     try {
       if (selectedReportPhotos.length) preparedPhotos = await buildPhotoPayload(selectedReportPhotos);
@@ -1755,6 +1771,7 @@ async function renderForeman() {
             },
           });
           pendingPhotoUpload = null;
+          pendingReportPayload = null;
           toast("Отчёт и фотографии отправлены владельцу");
           renderForeman();
         } catch (photoError) {
@@ -1765,6 +1782,7 @@ async function renderForeman() {
           document.getElementById("rep-photo-retry").onclick = retryPhotoUpload;
         }
       } else {
+        pendingReportPayload = null;
         toast("Отчёт отправлен на приёмку владельцу");
         renderForeman();
       }
@@ -1773,6 +1791,7 @@ async function renderForeman() {
         try {
           await offlineAdd({ payload, queued_at: new Date().toISOString() });
           await updateOfflinePill();
+          pendingReportPayload = null;
           toast("Нет сети: отчёт сохранён в очередь и отправится сам при восстановлении связи", "warn");
           renderForeman();
           return;
