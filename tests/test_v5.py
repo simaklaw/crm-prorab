@@ -369,8 +369,18 @@ class V5Test(unittest.TestCase):
         self.assertEqual(analytics_first["average_landed_price_kop"], 10334)
         self.assertEqual(analytics_second["average_landed_price_kop"], 10333)
         self.assertEqual(analytics_first["last_price_vs_average_kop"], -1)
-        st, _ = self.foreman.json("GET", "/api/procurement/analytics")
+
+        st, project_analytics = self.owner.json(
+            "GET", "/api/projects/1/procurement/analytics")
+        self.assertEqual(st, 200, project_analytics)
+        self.assertEqual(project_analytics["summary"]["goods_value_kop"], 30000)
+        self.assertEqual(project_analytics["summary"]["transport_cost_kop"], 1000)
+        self.assertEqual(project_analytics["summary"]["actual_value_kop"], 31000)
+        self.assertEqual(project_analytics["summary"]["receipt_count"], 3)
+        st, _ = self.foreman.json("GET", "/api/projects/1/procurement/analytics")
         self.assertEqual(st, 403)
+        st, missing_project = self.owner.json("GET", "/api/projects/999999/procurement/analytics")
+        self.assertEqual(st, 404, missing_project)
 
         db = sqlite3.connect(self.db)
         try:
