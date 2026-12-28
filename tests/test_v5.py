@@ -217,10 +217,23 @@ class V5Test(unittest.TestCase):
             "move_type": "out", "qty": "7", "comment": "фундамент"})
         self.assertEqual(st, 201, data)
         self.assertEqual(data["balance_milli"], 13000)
-        # Расход больше остатка запрещён
+        # Расход больше остатка запрещён.
         st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
             "move_type": "out", "qty": "99"})
         self.assertEqual(st, 400)
+
+        # Возврат нельзя оформить больше ранее выданного количества.
+        st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "move_type": "return", "qty": "99"})
+        self.assertEqual(st, 400)
+        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "move_type": "return", "qty": "7", "comment": "Возврат остатка"})
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["balance_milli"], 20000)
+        st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "move_type": "return", "qty": "0,001"})
+        self.assertEqual(st, 400)
+
         st, data = self.owner.json("GET", "/api/projects/1/materials")
         self.assertEqual(st, 200)
         mat = [m for m in data["materials"] if m["id"] == mid][0]
