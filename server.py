@@ -9,7 +9,6 @@ import argparse
 import base64
 import csv
 import hashlib
-import hmac
 import html
 import io
 import json
