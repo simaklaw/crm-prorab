@@ -131,6 +131,7 @@ class TenantIsolationTests(unittest.TestCase):
         if status != 200:
             raise AssertionError(f"Не удалось создать задачу: {status}, {task}")
         cls.task2_id = task["id"]
+        cls.item2_id = item["id"]
 
         status, report = cls.foreman2.json("POST", "/api/reports", {
             "task_id": cls.task2_id, "qty": "2",
@@ -311,6 +312,30 @@ class TenantIsolationTests(unittest.TestCase):
             "POST", "/api/users/1/deactivate")
         self.assertEqual(status, 400, data)
         self.assertIn("самого себя", data.get("error", ""))
+
+    def test_document_uses_price_frozen_at_acceptance(self):
+        report_id = self._new_accepted_report("Цена должна остаться зафиксированной")
+        status, changed = self.owner2.json(
+            "PATCH", f"/api/estimate-items/{self.item2_id}", {"price": "999"})
+        self.assertEqual(status, 200, changed)
+
+        try:
+            status, created = self.owner2.json(
+                "POST", f"/api/projects/{self.project2_id}/documents", {
+                    "request_id": "frozen-price-batch-01",
+                    "lines": [{"report_id": report_id}],
+                })
+            self.assertEqual(status, 200, created)
+            self.assertEqual(created["documents"][0]["total_kop"], 20000)
+            detail_status, detail = self.owner2.json(
+                "GET", f"/api/documents/{created['documents'][0]['id']}")
+            self.assertEqual(detail_status, 200, detail)
+            self.assertEqual(detail["lines"][0]["price_kop"], 10000)
+            self.assertEqual(detail["lines"][0]["amount_kop"], 20000)
+        finally:
+            status, restored = self.owner2.json(
+                "PATCH", f"/api/estimate-items/{self.item2_id}", {"price": "100"})
+            self.assertEqual(status, 200, restored)
 
     def test_document_idempotency_key_cannot_cross_project_or_tenant(self):
         request_id = "shared-batch-0001"
