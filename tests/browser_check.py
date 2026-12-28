@@ -166,7 +166,7 @@ def main():
                    toast_notice.get_attribute("aria-atomic") == "true",
                    "объявление уведомления ненавязчивое и читается целиком")
             owner.wait_for_selector(".table-wrap table tbody tr")
-            expect(owner.locator("table tbody tr").count() == 1, "импортирована одна позиция")
+            expect(owner.locator("#tab-body .table-wrap table tbody tr").count() == 1, "импортирована одна позиция")
             expect("60 000" in owner.locator("table tbody").inner_text().replace("\u00a0", " "),
                    "строка сметы на 60 000 ₽")
             shot(owner, "03-estimate-one-row")
