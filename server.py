@@ -415,15 +415,36 @@ CREATE TABLE IF NOT EXISTS purchase_request_lines (
   received_milli INTEGER NOT NULL DEFAULT 0 CHECK (received_milli >= 0),
   actual_price_kop INTEGER NOT NULL DEFAULT 0 CHECK (actual_price_kop >= 0)
 );
+CREATE TABLE IF NOT EXISTS purchase_deliveries (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  purchase_request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
+  delivery_ref TEXT NOT NULL, transport_cost_kop INTEGER NOT NULL DEFAULT 0 CHECK (transport_cost_kop >= 0),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','allocated')),
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, allocated_at TEXT,
+  UNIQUE(company_id, purchase_request_id, delivery_ref)
+);
+CREATE INDEX IF NOT EXISTS ix_purchase_deliveries_request
+  ON purchase_deliveries(purchase_request_id, id);
 CREATE TABLE IF NOT EXISTS purchase_receipts (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
   purchase_request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
   line_id INTEGER NOT NULL REFERENCES purchase_request_lines(id),
   stock_move_id INTEGER NOT NULL REFERENCES stock_moves(id),
+  delivery_id INTEGER REFERENCES purchase_deliveries(id),
   qty_milli INTEGER NOT NULL, price_kop INTEGER NOT NULL, created_at TEXT NOT NULL,
   UNIQUE(company_id, request_id)
 );
+CREATE TABLE IF NOT EXISTS purchase_delivery_allocations (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  purchase_request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
+  delivery_id INTEGER NOT NULL REFERENCES purchase_deliveries(id),
+  receipt_id INTEGER NOT NULL UNIQUE REFERENCES purchase_receipts(id),
+  transport_cost_kop INTEGER NOT NULL CHECK (transport_cost_kop >= 0),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_purchase_delivery_allocations_request
+  ON purchase_delivery_allocations(purchase_request_id, delivery_id);
 CREATE TABLE IF NOT EXISTS purchase_request_history (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   purchase_request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
@@ -497,6 +518,7 @@ _MIGRATIONS = [
     ("purchase_requests", "request_id", "TEXT"),
     ("purchase_requests", "request_fingerprint", "TEXT"),
     ("purchase_requests", "supplier_id", "INTEGER REFERENCES suppliers(id)"),
+    ("purchase_receipts", "delivery_id", "INTEGER REFERENCES purchase_deliveries(id)"),
 ]
 
 
@@ -589,7 +611,7 @@ def ensure_project_archive_triggers(conn):
             "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
         )
     # Дочерние строки снабжения наследуют архивный запрет от заявки.
-    for table in ("purchase_request_lines", "purchase_receipts", "purchase_documents"):
+    for table in ("purchase_request_lines", "purchase_receipts", "purchase_documents", "purchase_deliveries", "purchase_delivery_allocations"):
         for event in ("INSERT", "UPDATE", "DELETE"):
             ref = "NEW" if event != "DELETE" else "OLD"
             fk_column = "request_id" if table == "purchase_request_lines" else "purchase_request_id"
@@ -636,6 +658,26 @@ def ensure_project_archive_triggers(conn):
         "CREATE TRIGGER IF NOT EXISTS trg_purchase_documents_no_delete "
         "BEFORE DELETE ON purchase_documents "
         "BEGIN SELECT RAISE(ABORT, 'PURCHASE_DOCUMENT_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_delivery_allocations_no_update "
+        "BEFORE UPDATE ON purchase_delivery_allocations "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_ALLOCATION_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_delivery_allocations_no_delete "
+        "BEFORE DELETE ON purchase_delivery_allocations "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_ALLOCATION_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_deliveries_no_delete "
+        "BEFORE DELETE ON purchase_deliveries "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_DELIVERY_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_deliveries_no_reopen "
+        "BEFORE UPDATE ON purchase_deliveries WHEN OLD.status='allocated' "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_DELIVERY_IMMUTABLE'); END"
     )
     conn.execute(
         "CREATE TRIGGER IF NOT EXISTS trg_archived_documents_insert "
@@ -3412,6 +3454,10 @@ def _purchase_payload(conn, request_row):
         "f.id file_id, f.name, f.mime, f.size_bytes "
         "FROM purchase_documents pd JOIN project_files f ON f.id=pd.file_id "
         "WHERE pd.purchase_request_id=? ORDER BY pd.id", (request["id"],)).fetchall()]
+    request["deliveries"] = [dict(row) for row in conn.execute(
+        "SELECT d.id, d.delivery_ref, d.transport_cost_kop, d.status, d.created_at, d.allocated_at, "
+        "(SELECT COUNT(*) FROM purchase_receipts r WHERE r.delivery_id=d.id) receipt_count "
+        "FROM purchase_deliveries d WHERE d.purchase_request_id=? ORDER BY d.id", (request["id"],)).fetchall()]
     return request
 
 
@@ -3843,8 +3889,12 @@ def receive_purchase_line(h, conn, rid):
     request_id = str(body.get("request_id") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
         raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    delivery_ref = str(body.get("delivery_ref") or "").strip()[:100] or ("single-" + request_id)
+    if any(ord(ch) < 32 for ch in delivery_ref):
+        raise ApiError(400, "Номер доставки содержит недопустимые символы")
     fingerprint = hashlib.sha256(json.dumps(
-        {"purchase_request_id": int(rid), "line_id": line_id, "qty": qty, "price": price},
+        {"purchase_request_id": int(rid), "line_id": line_id, "qty": qty, "price": price,
+         "delivery_ref": delivery_ref},
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     with write_transaction(conn):
         existing = conn.execute(
@@ -3882,6 +3932,19 @@ def receive_purchase_line(h, conn, rid):
             (line["material_id"], request["project_id"], user["company_id"])).fetchone()
         if not material:
             raise ApiError(409, "Материал склада больше не существует")
+        delivery = conn.execute(
+            "SELECT * FROM purchase_deliveries WHERE company_id=? AND purchase_request_id=? AND delivery_ref=?",
+            (user["company_id"], request["id"], delivery_ref)).fetchone()
+        if delivery and delivery["status"] != "open":
+            raise ApiError(409, "Доставка уже закрыта распределением транспортных расходов")
+        if delivery is None:
+            delivery_cur = conn.execute(
+                "INSERT INTO purchase_deliveries (company_id, purchase_request_id, delivery_ref, created_by, created_at) "
+                "VALUES (?,?,?,?,?)",
+                (user["company_id"], request["id"], delivery_ref, user["id"], now_iso()))
+            delivery_id = delivery_cur.lastrowid
+        else:
+            delivery_id = delivery["id"]
         comment = f"Закупка по заявке №{request['id']}; поставщик: {request['supplier']}; заказ №{request['order_number']}"
         cur = conn.execute(
             "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at, request_id) "
@@ -3901,10 +3964,10 @@ def receive_purchase_line(h, conn, rid):
             "UPDATE purchase_requests SET status=?, updated_at=? WHERE id=?",
             ("received" if fully_received else "partially_received", now_iso(), request["id"]))
         receipt = conn.execute(
-            "INSERT INTO purchase_receipts (company_id, request_id, fingerprint, purchase_request_id, line_id, stock_move_id, qty_milli, price_kop, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO purchase_receipts (company_id, request_id, fingerprint, purchase_request_id, line_id, stock_move_id, delivery_id, qty_milli, price_kop, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], request_id, fingerprint, request["id"], line["id"],
-             move_id, qty, price, now_iso()))
+             move_id, delivery_id, qty, price, now_iso()))
         log_audit(conn, user, "purchase_received", "purchase_request", request["id"],
                   f"Принято {fmt_qty(qty)} {line['unit_snapshot']} «{line['name_snapshot']}» по {fmt_money(price)} за единицу",
                   project_id=request["project_id"])
@@ -3917,9 +3980,75 @@ def receive_purchase_line(h, conn, rid):
             "before": before_snapshot,
             "after": _purchase_snapshot(conn, received_row),
         })
-    h.send_json({"ok": True, "id": receipt.lastrowid, "stock_move_id": move_id,
+    h.send_json({"ok": True, "id": receipt.lastrowid, "stock_move_id": move_id, "delivery_id": delivery_id,
                  "received_milli": received, "status": "received" if fully_received else "partially_received"},
                 status=201)
+
+
+
+@route("POST", r"/api/purchase-deliveries/(?P<did>\d+)/allocate")
+def allocate_purchase_delivery(h, conn, did):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    amount_raw = body.get("transport_cost", "0")
+    amount = parse_decimal(amount_raw, "Транспортные расходы")
+    if amount < 0 or amount.as_tuple().exponent < -2 or amount > Decimal(MAX_PRICE_KOP) / 100:
+        raise ApiError(400, "Транспортные расходы: укажите сумму от 0 до допустимого предела с точностью до копейки")
+    transport_cost_kop = int(amount * 100)
+    with write_transaction(conn):
+        delivery = conn.execute(
+            "SELECT d.*, pr.project_id, p.archived_at FROM purchase_deliveries d "
+            "JOIN purchase_requests pr ON pr.id=d.purchase_request_id "
+            "JOIN projects p ON p.id=pr.project_id "
+            "WHERE d.id=? AND d.company_id=?",
+            (int(did), user["company_id"])).fetchone()
+        if not delivery:
+            raise ApiError(404, "Поставка не найдена")
+        if delivery["archived_at"]:
+            raise ApiError(409, "Архивный объект доступен только для просмотра")
+        if delivery["status"] == "allocated":
+            if int(delivery["transport_cost_kop"]) == transport_cost_kop:
+                h.send_json({"ok": True, "idempotent": True,
+                             "transport_cost_kop": transport_cost_kop})
+                return
+            raise ApiError(409, "Транспортные расходы по этой доставке уже распределены; повторное изменение запрещено")
+        receipts = conn.execute(
+            "SELECT id, qty_milli, price_kop FROM purchase_receipts WHERE delivery_id=? ORDER BY id",
+            (delivery["id"],)).fetchall()
+        if not receipts:
+            raise ApiError(409, "Нельзя распределить доставку без принятых материалов")
+        weights = [line_amount_kop(int(row["qty_milli"]), int(row["price_kop"])) for row in receipts]
+        if sum(weights) == 0:
+            weights = [int(row["qty_milli"]) for row in receipts]
+        total_weight = sum(weights)
+        allocations = [(transport_cost_kop * weight) // total_weight for weight in weights]
+        remainders = [(transport_cost_kop * weight) % total_weight for weight in weights]
+        cents_left = transport_cost_kop - sum(allocations)
+        order = sorted(range(len(receipts)), key=lambda idx: (-remainders[idx], int(receipts[idx]["id"])))
+        for idx in order[:cents_left]:
+            allocations[idx] += 1
+        for receipt, allocated in zip(receipts, allocations):
+            conn.execute(
+                "INSERT INTO purchase_delivery_allocations "
+                "(company_id, purchase_request_id, delivery_id, receipt_id, transport_cost_kop, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (user["company_id"], delivery["purchase_request_id"], delivery["id"],
+                 receipt["id"], allocated, now_iso()))
+        conn.execute(
+            "UPDATE purchase_deliveries SET transport_cost_kop=?, status='allocated', allocated_at=? WHERE id=? AND status='open'",
+            (transport_cost_kop, now_iso(), delivery["id"]))
+        details = [{"receipt_id": int(receipt["id"]), "transport_cost_kop": allocated}
+                   for receipt, allocated in zip(receipts, allocations)]
+        log_audit(conn, user, "purchase_transport_allocated", "purchase_delivery", delivery["id"],
+                  f"Распределены транспортные расходы {fmt_money(transport_cost_kop)} по {len(receipts)} приёмкам",
+                  project_id=delivery["project_id"])
+        _log_purchase_history(conn, user, delivery["purchase_request_id"], "transport_allocated", {
+            "summary": f"Транспортные расходы {fmt_money(transport_cost_kop)} распределены по {len(receipts)} приёмкам",
+            "delivery_ref": delivery["delivery_ref"], "transport_cost_kop": transport_cost_kop,
+            "allocations": details,
+        })
+    h.send_json({"ok": True, "idempotent": False, "delivery_id": int(did),
+                 "transport_cost_kop": transport_cost_kop, "allocations": details})
 
 
 def _material_balance(conn, material_id):
@@ -3938,8 +4067,15 @@ def _material_row(conn, m):
         (m["id"],)).fetchall()
     spent = sum(line_amount_kop(int(row["qty_milli"]), int(row["price_kop"]))
                 for row in purchases)
+    transport = conn.execute(
+        "SELECT a.transport_cost_kop FROM purchase_delivery_allocations a "
+        "JOIN purchase_receipts r ON r.id=a.receipt_id "
+        "JOIN stock_moves sm ON sm.id=r.stock_move_id "
+        "WHERE sm.material_id=?", (m["id"],)).fetchall()
+    transport_spent = sum(int(row["transport_cost_kop"]) for row in transport)
     return {**dict(m), "balance_milli": balance,
-            "purchased_kop": int(spent),
+            "purchased_kop": int(spent + transport_spent),
+            "transport_kop": int(transport_spent),
             "low_stock": bool(m["min_qty_milli"] > 0 and balance <= m["min_qty_milli"])}
 
 
