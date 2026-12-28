@@ -1382,7 +1382,7 @@ async function renderStockTab(body, data) {
     ${mats.length ? mats.map(m => `
       <div class="card doc-row"><div>
         <b>${esc(m.name)}</b> ${m.low_stock ? badge("заканчивается", "b-part") : ""}
-        <div class="muted small">Остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""} · закуплено на ${money(m.purchased_kop || 0)}</div>
+        <div class="muted small">Остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""} · закуплено на ${money(m.purchased_kop || 0)}${m.transport_kop ? ` · доставка ${money(m.transport_kop)}` : ""}</div>
       </div><div class="actions">
         ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button>` : ""}
         <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
@@ -1407,6 +1407,7 @@ async function renderStockTab(body, data) {
         ${r.supplier ? `<p class="small muted">Поставщик: ${esc(r.supplier)} · заказ №${esc(r.order_number)} · поставка: ${esc(r.expected_delivery || "не указана")}</p>` : ""}
         ${purchaseHistoryMarkup(r.history)}
         ${purchaseDocumentsMarkup(r.documents)}
+        ${purchaseDeliveriesMarkup(r.deliveries)}
         <div class="actions">
           ${isOwner ? `<button class="btn btn-ghost btn-sm" data-purchase-files="${r.id}">Накладные и документы (${(r.documents || []).length})</button>` : ""}
           ${isOwner && r.status === "pending" ? `<button class="btn btn-ok btn-sm" data-purchase-approve="${r.id}">Согласовать</button><button class="btn btn-ghost btn-sm" data-purchase-reject="${r.id}">Отклонить</button>` : ""}
@@ -1442,12 +1443,51 @@ async function renderStockTab(body, data) {
     const request = requests.find(r => r.id === Number(b.dataset.purchaseFiles));
     if (request) openPurchaseDocumentsModal(pid, request);
   });
+  body.querySelectorAll("[data-delivery-allocate]").forEach(b => b.onclick = () => {
+    const delivery = requests.flatMap(r => r.deliveries || []).find(d => d.id === Number(b.dataset.deliveryAllocate));
+    if (delivery) openPurchaseDeliveryModal(pid, delivery);
+  });
   body.querySelectorAll("[data-purchase-receive]").forEach(b => b.onclick = () => {
     const [requestId, lineId] = b.dataset.purchaseReceive.split(":");
     openPurchaseReceiveModal(pid, requestId, lineId);
   });
 }
 
+
+
+function purchaseDeliveriesMarkup(deliveries = []) {
+  if (!deliveries.length) return "";
+  return `<div class="purchase-deliveries small"><b>Поставки и доставка</b>
+    ${deliveries.map(d => `<div class="doc-line"><span>${esc(d.delivery_ref)} · приёмок: ${d.receipt_count}
+      ${d.status === "allocated" ? ` · транспорт: ${money(d.transport_cost_kop)} распределён` : " · ожидает распределения"}</span>
+      ${d.status === "open" ? `<button class="btn btn-ghost btn-sm" data-delivery-allocate="${d.id}">Распределить доставку</button>` : ""}</div>`).join("")}
+  </div>`;
+}
+
+async function openPurchaseDeliveryModal(pid, delivery) {
+  const m = openModal(`
+    <h2>Транспортные расходы</h2>
+    <p class="muted small">Доставка «${esc(delivery.delivery_ref)}», принятых позиций: ${delivery.receipt_count}.</p>
+    <p>Укажите общую стоимость перевозки. Сумма будет распределена между всеми приёмками этой доставки пропорционально стоимости материалов. Остаток округления распределяется до копейки. После подтверждения изменить сумму или добавить приёмки в эту доставку нельзя.</p>
+    <div id="delivery-cost-error"></div>
+    <form id="delivery-cost-form">
+      <label>Общая стоимость доставки, ₽<input name="transport_cost" inputmode="decimal" value="0,00" required></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="delivery-cost-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Распределить по материалам</button></div>
+    </form>`);
+  m.querySelector("#delivery-cost-cancel").onclick = closeModal;
+  const form = m.querySelector("#delivery-cost-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]'); busy(btn, true);
+    try {
+      await api(`/api/purchase-deliveries/${delivery.id}/allocate`, {
+        method: "POST", body: { transport_cost: form.transport_cost.value },
+      });
+      closeModal(); toast("Транспортные расходы распределены по материалам"); renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message); }
+  };
+}
 
 function purchaseDocumentsMarkup(documents = []) {
   if (!documents.length) return "";
@@ -1712,6 +1752,8 @@ function openPurchaseReceiveModal(pid, requestId, lineId) {
     <form id="purchase-receive-form">
       <label>Фактически принято<input name="qty" inputmode="decimal" required></label>
       <label>Фактическая цена за единицу, ₽<input name="price" inputmode="decimal" required></label>
+      <label>Номер физической доставки (необязательно)<input name="delivery_ref" maxlength="100" placeholder="Например, ТТН-154">
+        <span class="muted small">Укажите одинаковый номер для всех материалов одной машины/поставки. Если оставить пустым, эта приёмка будет отдельной доставкой.</span></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-receive-cancel">Отмена</button>
       <button type="submit" class="btn btn-primary">Оприходовать на склад</button></div>
     </form>`);
@@ -1722,7 +1764,7 @@ function openPurchaseReceiveModal(pid, requestId, lineId) {
     try {
       await api(`/api/purchase-requests/${requestId}/receive`, { method: "POST", body: {
         line_id: Number(lineId), qty: form.qty.value, price: form.price.value,
-        request_id: requestIdempotency,
+        request_id: requestIdempotency, delivery_ref: form.delivery_ref.value,
       }});
       closeModal(); toast("Поставка принята и оприходована"); renderProject(pid);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
