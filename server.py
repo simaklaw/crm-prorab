@@ -3663,6 +3663,108 @@ def procurement_analytics(h, conn):
                  "receipts_considered": min(len(rows), 1000)})
 
 
+@route("GET", r"/api/projects/(?P<pid>\\d+)/procurement/analytics")
+def project_procurement_analytics(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = conn.execute(
+        "SELECT id, name FROM projects WHERE id=? AND company_id=?",
+        (int(pid), user["company_id"])).fetchone()
+    if not project:
+        raise ApiError(404, "Объект не найден")
+
+    rows = conn.execute(
+        "SELECT rc.id receipt_id, rc.qty_milli, rc.price_kop, rc.created_at, "
+        "ln.planned_price_kop, COALESCE(a.transport_cost_kop,0) transport_cost_kop, "
+        "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
+        "FROM purchase_receipts rc "
+        "JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
+        "JOIN purchase_request_lines ln ON ln.id=rc.line_id "
+        "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
+        "WHERE rc.company_id=? AND pr.project_id=? ORDER BY rc.id DESC LIMIT 1001",
+        (user["company_id"], project["id"])).fetchall()
+    truncated = len(rows) > 1000
+    groups = {}
+    total_goods = total_transport = total_planned = total_comparable_actual = 0
+    planned_qty_total = comparable_qty_total = total_qty = 0
+    for row in rows[:1000]:
+        qty = int(row["qty_milli"])
+        goods = line_amount_kop(qty, int(row["price_kop"]))
+        transport = int(row["transport_cost_kop"])
+        actual = goods + transport
+        total_qty += qty
+        total_goods += goods
+        total_transport += transport
+        key = (row["material_name"].casefold(), row["material_unit"].casefold())
+        item = groups.get(key)
+        if item is None:
+            item = {
+                "material_name": row["material_name"], "material_unit": row["material_unit"],
+                "qty_milli": 0, "goods_value_kop": 0, "transport_cost_kop": 0,
+                "actual_value_kop": 0, "planned_qty_milli": 0,
+                "planned_value_kop": 0, "comparable_actual_kop": 0,
+                "receipt_count": 0, "last_received_at": row["created_at"],
+            }
+            groups[key] = item
+        item["qty_milli"] += qty
+        item["goods_value_kop"] += goods
+        item["transport_cost_kop"] += transport
+        item["actual_value_kop"] += actual
+        item["receipt_count"] += 1
+        if row["planned_price_kop"] is not None:
+            planned = line_amount_kop(qty, int(row["planned_price_kop"]))
+            item["planned_qty_milli"] += qty
+            item["planned_value_kop"] += planned
+            item["comparable_actual_kop"] += actual
+            total_planned += planned
+            total_comparable_actual += actual
+            planned_qty_total += qty
+            comparable_qty_total += qty
+
+    result = []
+    for item in groups.values():
+        qty = item["qty_milli"]
+        planned_qty = item["planned_qty_milli"]
+        item["average_actual_price_kop"] = (
+            (item["actual_value_kop"] * 1000 + qty // 2) // qty if qty else 0)
+        item["planned_average_price_kop"] = (
+            (item["planned_value_kop"] * 1000 + planned_qty // 2) // planned_qty
+            if planned_qty else None)
+        item["variance_kop"] = (
+            item["comparable_actual_kop"] - item["planned_value_kop"]
+            if planned_qty else None)
+        item["variance_basis_points"] = (
+            (item["variance_kop"] * 10000 + (item["planned_value_kop"] // 2
+             if item["variance_kop"] >= 0 else -(item["planned_value_kop"] // 2)))
+            // item["planned_value_kop"]
+            if planned_qty and item["planned_value_kop"] else None)
+        item["plan_coverage_qty_milli"] = planned_qty
+        result.append(item)
+    result.sort(key=lambda x: (
+        x["variance_kop"] is None,
+        -(abs(x["variance_kop"]) if x["variance_kop"] is not None else 0),
+        x["material_name"].casefold()))
+    summary = {
+        "receipt_count": min(len(rows), 1000),
+        "qty_milli": total_qty,
+        "goods_value_kop": total_goods,
+        "transport_cost_kop": total_transport,
+        "actual_value_kop": total_goods + total_transport,
+        "planned_qty_milli": planned_qty_total,
+        "planned_value_kop": total_planned,
+        "comparable_actual_kop": total_comparable_actual,
+        "variance_kop": (total_comparable_actual - total_planned
+                         if planned_qty_total else None),
+        "variance_basis_points": (
+            ((total_comparable_actual - total_planned) * 10000
+             + ((total_planned // 2) if total_comparable_actual >= total_planned
+                else -(total_planned // 2))) // total_planned
+            if total_planned else None),
+        "plan_coverage_qty_milli": planned_qty_total,
+    }
+    h.send_json({"project": dict(project), "summary": summary,
+                 "rows": result, "truncated": truncated})
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/purchase-requests")
 def list_purchase_requests(h, conn, pid):
     user = h.require_user(conn)
