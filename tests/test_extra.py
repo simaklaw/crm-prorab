@@ -114,9 +114,6 @@ class ExtraScenarioTest(unittest.TestCase):
         st, proj = cls.owner.json("GET", f"/api/projects/{cls.project_id}")
         assert st == 200, proj
         item_id = proj["estimate"][0]["id"]
-        # Вторая задача ниже использует ещё 10 м²; смета должна покрывать 60 м².
-        st, resized = cls.owner.json("PATCH", f"/api/estimate-items/{item_id}", {"qty": "60"})
-        assert st == 200, resized
 
         st, data = cls.owner.json("POST", f"/api/projects/{cls.project_id}/tasks", {
             "estimate_item_id": item_id, "assignee_id": cls.petr_id,
@@ -327,9 +324,14 @@ class ExtraScenarioTest(unittest.TestCase):
         # но редактировать чужую отметку он всё равно не может.
         st, project = self.owner.json("GET", f"/api/projects/{self.project_id}")
         self.assertEqual(st, 200, project)
-        item_id = project["estimate"][0]["id"]
+        # Для отдельного сценария назначения создаём самостоятельную позицию,
+        # не расходуя остаток исходной сметы «Укладка плитки».
+        st, extra_item = self.owner.json("POST",
+            f"/api/projects/{self.project_id}/estimate/manual", {
+                "name": "Работа второго прораба", "unit": "шт", "qty": "10", "price": "100"})
+        self.assertEqual(st, 201, extra_item)
         st, task = self.owner.json("POST", f"/api/projects/{self.project_id}/tasks", {
-            "estimate_item_id": item_id, "assignee_id": 2,
+            "estimate_item_id": extra_item["id"], "assignee_id": 2,
             "due_date": "2027-01-30", "plan_qty": "10"})
         self.assertEqual(st, 200, task)
 
