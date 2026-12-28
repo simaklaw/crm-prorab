@@ -3564,7 +3564,7 @@ def project_files(h, conn, pid):
         " u.name created_by_name,"
         " (SELECT COUNT(*) FROM snags s WHERE s.file_id=f.id AND s.status='open') open_snags"
         " FROM project_files f LEFT JOIN users u ON u.id=f.created_by"
-        " WHERE f.project_id=? ORDER BY f.id DESC", (p["id"],)).fetchall()
+        " WHERE f.project_id=? AND f.report_id IS NULL ORDER BY f.id DESC", (p["id"],)).fetchall()
     h.send_json({"files": [dict(r) for r in rows]})
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/files")
@@ -3636,6 +3636,8 @@ def delete_project_file(h, conn, fid):
     row = _get_file_checked(conn, user, fid)
     with write_transaction(conn):
         current = _get_file_checked(conn, user, fid)
+        if current["report_id"] is not None:
+            raise ApiError(409, "Фотографии отчёта являются частью истории приёмки и не удаляются отдельно")
         n = conn.execute("SELECT COUNT(*) c FROM snags WHERE file_id=?",
                          (current["id"],)).fetchone()["c"]
         if n:
