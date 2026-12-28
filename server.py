@@ -3459,6 +3459,12 @@ def create_purchase_request(h, conn, pid):
         log_audit(conn, user, "purchase_request_created", "purchase_request", request_id,
                   f"Заявка на закупку: позиций {len(prepared)}, требуется к {need_by}",
                   project_id=project["id"])
+        created_row = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id=?", (request_id,)).fetchone()
+        _log_purchase_history(conn, user, request_id, "created", {
+            "summary": f"Создана заявка: позиций {len(prepared)}, требуется к {need_by}",
+            "snapshot": _purchase_snapshot(conn, created_row),
+        })
     row = conn.execute("SELECT * FROM purchase_requests WHERE id=?", (request_id,)).fetchone()
     h.send_json({"request": _purchase_payload(conn, row), "idempotent": False}, status=201)
 
@@ -3481,6 +3487,7 @@ def decide_purchase_request(h, conn, rid):
             raise ApiError(404, "Заявка не найдена")
         if request["status"] != "pending":
             raise ApiError(409, "Заявка уже рассмотрена")
+        before_snapshot = _purchase_snapshot(conn, request)
         adjustment_note = ""
         if action == "approve" and "items" in body:
             items = body.get("items")
@@ -3546,6 +3553,13 @@ def decide_purchase_request(h, conn, rid):
                   project_id=request["project_id"])
         approved_row = conn.execute(
             "SELECT * FROM purchase_requests WHERE id=?", (request["id"],)).fetchone()
+        _log_purchase_history(conn, user, request["id"], action, {
+            "summary": ("Заявка согласована" if action == "approve" else "Заявка отклонена")
+                       + ("; внесены корректировки" if adjustment_note else ""),
+            "decision_comment": comment,
+            "before": before_snapshot,
+            "after": _purchase_snapshot(conn, approved_row),
+        })
         response_request = _purchase_payload(conn, approved_row)
     h.send_json({"ok": True, "status": status, "request": response_request})
 
