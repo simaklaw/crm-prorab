@@ -567,6 +567,9 @@ def main():
 
             # --- документы: двойной клик по кнопке создания ---
             owner.click('[data-tab="docs"]')
+            owner.wait_for_selector('a[href$=".docx"]')
+            expect(owner.locator('a[href$=".docx"]').count() >= 1,
+                   "для выданных актов и счетов доступен редактируемый DOCX")
             owner.click("#doc-btn")
             owner.wait_for_selector(".bill-line")
             rate = owner.locator('.bill-line input[inputmode="decimal"]').input_value()
