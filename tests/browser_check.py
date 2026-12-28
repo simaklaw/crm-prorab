@@ -276,6 +276,21 @@ def main():
             foreman.goto(BASE)
             foreman.click("#demo-foreman")
             foreman.wait_for_selector("h1:has-text('Мои задачи')")
+
+            # На мобильном экране основные элементы навигации и выхода
+            # должны иметь удобную для касания высоту, а не только визуальный размер.
+            mobile_nav_height = foreman.locator(".navlink").first.evaluate(
+                "(el) => el.getBoundingClientRect().height")
+            mobile_action_height = foreman.locator(".sidebar-actions .btn").first.evaluate(
+                "(el) => el.getBoundingClientRect().height")
+            mobile_nav_font = foreman.locator(".navlink").first.evaluate(
+                "(el) => parseFloat(getComputedStyle(el).fontSize)")
+            expect(mobile_nav_height >= 44,
+                   f"мобильный пункт навигации не меньше 44 px (факт: {mobile_nav_height:.1f})")
+            expect(mobile_action_height >= 44,
+                   f"мобильная кнопка действия не меньше 44 px (факт: {mobile_action_height:.1f})")
+            expect(mobile_nav_font >= 12,
+                   f"текст мобильной навигации не меньше 12 px (факт: {mobile_nav_font:.1f})")
             expect("50 м²" in foreman.locator(".task-card").inner_text().replace("\u00a0", " "),
                    "прораб видит свою задачу, план 50 м²")
             sw = foreman.evaluate("document.documentElement.scrollWidth")
