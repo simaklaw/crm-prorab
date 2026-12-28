@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import traceback
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.cookies import SimpleCookie
@@ -38,6 +39,22 @@ STATIC_DIR = BASE_DIR / "static"
 
 DB_PATH = None  # устанавливается в make_server()
 _write_lock = threading.Lock()
+
+
+@contextmanager
+def write_transaction(conn):
+    """Сериализованная транзакция записи вместе с обязательным событием аудита."""
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
 
 
 class ApiError(Exception):
@@ -2621,10 +2638,14 @@ def delete_shift(h, conn, sid):
                        (int(sid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Смена не найдена")
-    conn.execute("DELETE FROM shifts WHERE id=?", (row["id"],))
-    log_audit(conn, user, "shift_deleted", "shift", row["id"], f"Смена {row['work_date']} удалена",
-              project_id=row["project_id"])
-    conn.commit()
+    with write_transaction(conn):
+        current = conn.execute("SELECT * FROM shifts WHERE id=? AND company_id=?",
+                               (int(sid), user["company_id"])).fetchone()
+        if not current:
+            raise ApiError(404, "Смена не найдена")
+        conn.execute("DELETE FROM shifts WHERE id=?", (current["id"],))
+        log_audit(conn, user, "shift_deleted", "shift", current["id"],
+                  f"Смена {current['work_date']} удалена", project_id=current["project_id"])
     h.send_json({"ok": True})
 
 
@@ -2703,10 +2724,15 @@ def delete_time_entry(h, conn, tid):
                        (int(tid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Запись времени не найдена")
-    conn.execute("DELETE FROM time_entries WHERE id=?", (row["id"],))
-    log_audit(conn, user, "time_entry_deleted", "time_entry", row["id"],
-              f"Запись {row['work_date']} ({row['minutes']} мин) удалена", project_id=row["project_id"])
-    conn.commit()
+    with write_transaction(conn):
+        current = conn.execute("SELECT * FROM time_entries WHERE id=? AND company_id=?",
+                               (int(tid), user["company_id"])).fetchone()
+        if not current:
+            raise ApiError(404, "Запись времени не найдена")
+        conn.execute("DELETE FROM time_entries WHERE id=?", (current["id"],))
+        log_audit(conn, user, "time_entry_deleted", "time_entry", current["id"],
+                  f"Запись {current['work_date']} ({current['minutes']} мин) удалена",
+                  project_id=current["project_id"])
     h.send_json({"ok": True})
 
 
@@ -3090,13 +3116,14 @@ def upload_project_file(h, conn, pid):
     kind = _file_kind(filename, mime)
     if body.get("kind") in ("plan", "model3d", "photo", "doc"):
         kind = body["kind"]
-    cur = conn.execute("INSERT INTO project_files (project_id, company_id, kind, name, mime,"
-                       " size_bytes, data, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                       (p["id"], p["company_id"], kind, filename, mime, len(data), data,
-                        user["id"], now_iso()))
-    log_audit(conn, user, "file_uploaded", "project_file", cur.lastrowid,
-              f"{kind}: «{filename}» ({len(data)} байт)", project_id=p["id"])
-    conn.commit()
+    with write_transaction(conn):
+        p = _project_member(conn, user, pid)
+        cur = conn.execute("INSERT INTO project_files (project_id, company_id, kind, name, mime,"
+                           " size_bytes, data, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                           (p["id"], p["company_id"], kind, filename, mime, len(data), data,
+                            user["id"], now_iso()))
+        log_audit(conn, user, "file_uploaded", "project_file", cur.lastrowid,
+                  f"{kind}: «{filename}» ({len(data)} байт)", project_id=p["id"])
     h.send_json({"id": cur.lastrowid, "kind": kind, "name": filename, "size_bytes": len(data)},
                 status=201)
 
@@ -3137,13 +3164,15 @@ def download_project_file(h, conn, fid):
 def delete_project_file(h, conn, fid):
     user = h.require_user(conn, "owner")
     row = _get_file_checked(conn, user, fid)
-    n = conn.execute("SELECT COUNT(*) c FROM snags WHERE file_id=?", (row["id"],)).fetchone()["c"]
-    if n:
-        raise ApiError(409, "У файла есть отметки дефектов: сначала удалите отметки на вкладке «Дефекты»")
-    conn.execute("DELETE FROM project_files WHERE id=?", (row["id"],))
-    log_audit(conn, user, "file_deleted", "project_file", row["id"],
-              f"Удалён файл «{row['name']}»", project_id=row["project_id"])
-    conn.commit()
+    with write_transaction(conn):
+        current = _get_file_checked(conn, user, fid)
+        n = conn.execute("SELECT COUNT(*) c FROM snags WHERE file_id=?",
+                         (current["id"],)).fetchone()["c"]
+        if n:
+            raise ApiError(409, "У файла есть отметки дефектов: сначала удалите отметки на вкладке «Дефекты»")
+        conn.execute("DELETE FROM project_files WHERE id=?", (current["id"],))
+        log_audit(conn, user, "file_deleted", "project_file", current["id"],
+                  f"Удалён файл «{current['name']}»", project_id=current["project_id"])
     h.send_json({"ok": True})
 
 
@@ -3159,7 +3188,6 @@ def snag_list(h, conn, pid):
 def snag_create(h, conn):
     user = h.require_user(conn)
     body = h.json_body()
-    f = _get_file_checked(conn, user, body.get("file_id"))
     title = str(body.get("title") or "").strip()
     if not title:
         raise ApiError(400, "Укажите, что не так (заголовок дефекта)")
@@ -3170,68 +3198,69 @@ def snag_create(h, conn):
     if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
         raise ApiError(400, "Координаты отметки вне плана")
     comment = str(body.get("comment") or "").strip()[:2000]
-    ts = now_iso()
-    cur = conn.execute("INSERT INTO snags (project_id, company_id, file_id, x, y, title, comment,"
-                       " status, author_id, author_name, created_at, updated_at)"
-                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (f["project_id"], f["company_id"], f["id"], x, y, title, comment,
-                        "open", user["id"], user.get("name", ""), ts, ts))
-    log_audit(conn, user, "snag_created", "snag", cur.lastrowid,
-              f"Дефект «{title}» на файле «{f['name']}»", project_id=f["project_id"])
-    conn.commit()
+    with write_transaction(conn):
+        f = _get_file_checked(conn, user, body.get("file_id"))
+        ts = now_iso()
+        cur = conn.execute("INSERT INTO snags (project_id, company_id, file_id, x, y, title, comment,"
+                           " status, author_id, author_name, created_at, updated_at)"
+                           " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (f["project_id"], f["company_id"], f["id"], x, y, title, comment,
+                            "open", user["id"], user.get("name", ""), ts, ts))
+        log_audit(conn, user, "snag_created", "snag", cur.lastrowid,
+                  f"Дефект «{title}» на файле «{f['name']}»", project_id=f["project_id"])
     h.send_json({"id": cur.lastrowid}, status=201)
 
 
 @route("PATCH", r"/api/snags/(?P<sid>\d+)")
 def snag_edit(h, conn, sid):
     user = h.require_user(conn)
-    row = conn.execute("SELECT * FROM snags WHERE id=? AND company_id=?",
-                       (int(sid), user["company_id"])).fetchone()
-    if not row:
-        raise ApiError(404, "Отметка не найдена")
-    _project_member(conn, user, row["project_id"])
-    if user["role"] == "foreman":
-        if row["author_id"] != user["id"]:
-            raise ApiError(403, "Прораб может изменять только собственные отметки дефектов")
-        if row["status"] == "closed":
-            raise ApiError(403, "Закрытую отметку может изменять только владелец")
     body = h.json_body()
-    title = str(body.get("title", row["title"])).strip()
-    if not title:
-        raise ApiError(400, "Заголовок дефекта не может быть пустым")
-    comment = str(body.get("comment", row["comment"])).strip()[:2000]
-    status = body.get("status", row["status"])
-    if status not in ("open", "fixed", "closed"):
-        raise ApiError(400, "Статус: open (открыт), fixed (исправлен) или closed (закрыт)")
-    if user["role"] == "foreman":
-        if status == "closed":
-            raise ApiError(403, "Окончательно закрыть дефект может только владелец")
-        if row["status"] == "fixed" and status != "fixed":
-            raise ApiError(403, "Прораб не может повторно открыть исправленный дефект")
-    conn.execute("UPDATE snags SET title=?, comment=?, status=?, updated_at=? WHERE id=?",
-                 (title, comment, status, now_iso(), row["id"]))
-    log_audit(conn, user, "snag_edited", "snag", row["id"],
-              f"«{title}»: статус {status}", project_id=row["project_id"])
-    conn.commit()
+    with write_transaction(conn):
+        row = conn.execute("SELECT * FROM snags WHERE id=? AND company_id=?",
+                           (int(sid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Отметка не найдена")
+        _project_member(conn, user, row["project_id"])
+        if user["role"] == "foreman":
+            if row["author_id"] != user["id"]:
+                raise ApiError(403, "Прораб может изменять только собственные отметки дефектов")
+            if row["status"] == "closed":
+                raise ApiError(403, "Закрытую отметку может изменять только владелец")
+        title = str(body.get("title", row["title"])).strip()
+        if not title:
+            raise ApiError(400, "Заголовок дефекта не может быть пустым")
+        comment = str(body.get("comment", row["comment"])).strip()[:2000]
+        status = body.get("status", row["status"])
+        if status not in ("open", "fixed", "closed"):
+            raise ApiError(400, "Статус: open (открыт), fixed (исправлен) или closed (закрыт)")
+        if user["role"] == "foreman":
+            if status == "closed":
+                raise ApiError(403, "Окончательно закрыть дефект может только владелец")
+            if row["status"] == "fixed" and status != "fixed":
+                raise ApiError(403, "Прораб не может повторно открыть исправленный дефект")
+        conn.execute("UPDATE snags SET title=?, comment=?, status=?, updated_at=? WHERE id=?",
+                     (title, comment, status, now_iso(), row["id"]))
+        log_audit(conn, user, "snag_edited", "snag", row["id"],
+                  f"«{title}»: статус {status}", project_id=row["project_id"])
     h.send_json({"ok": True})
 
 @route("DELETE", r"/api/snags/(?P<sid>\d+)")
 def snag_delete(h, conn, sid):
     user = h.require_user(conn)
-    row = conn.execute("SELECT * FROM snags WHERE id=? AND company_id=?",
-                       (int(sid), user["company_id"])).fetchone()
-    if not row:
-        raise ApiError(404, "Отметка не найдена")
-    _project_member(conn, user, row["project_id"])
-    if user["role"] == "foreman":
-        if row["author_id"] != user["id"]:
-            raise ApiError(403, "Прораб может удалять только собственные отметки дефектов")
-        if row["status"] == "closed":
-            raise ApiError(403, "Закрытую отметку может удалить только владелец")
-    conn.execute("DELETE FROM snags WHERE id=?", (row["id"],))
-    log_audit(conn, user, "snag_deleted", "snag", row["id"],
-              f"Удалена отметка «{row['title']}»", project_id=row["project_id"])
-    conn.commit()
+    with write_transaction(conn):
+        row = conn.execute("SELECT * FROM snags WHERE id=? AND company_id=?",
+                           (int(sid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Отметка не найдена")
+        _project_member(conn, user, row["project_id"])
+        if user["role"] == "foreman":
+            if row["author_id"] != user["id"]:
+                raise ApiError(403, "Прораб может удалять только собственные отметки дефектов")
+            if row["status"] == "closed":
+                raise ApiError(403, "Закрытую отметку может удалить только владелец")
+        conn.execute("DELETE FROM snags WHERE id=?", (row["id"],))
+        log_audit(conn, user, "snag_deleted", "snag", row["id"],
+                  f"Удалена отметка «{row['title']}»", project_id=row["project_id"])
     h.send_json({"ok": True})
 
 # ---------- запуск ----------
