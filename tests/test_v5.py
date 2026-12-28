@@ -316,6 +316,16 @@ class V5Test(unittest.TestCase):
             self.assertEqual(db.execute(
                 "SELECT SUM(transport_cost_kop) FROM purchase_delivery_allocations WHERE delivery_id=?",
                 (delivery["id"],)).fetchone()[0], 1000)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE purchase_delivery_allocations SET transport_cost_kop=0 WHERE delivery_id=?",
+                           (delivery["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM purchase_delivery_allocations WHERE delivery_id=?", (delivery["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE purchase_deliveries SET transport_cost_kop=0 WHERE id=?",
+                           (delivery["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM purchase_deliveries WHERE id=?", (delivery["id"],))
         finally:
             db.close()
 
