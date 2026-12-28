@@ -2354,6 +2354,40 @@ class TenantIsolationTests(unittest.TestCase):
         status, denied = self.foreman2.json("GET", "/api/procurement/price-trends")
         self.assertEqual(status, 403, denied)
 
+    def test_project_team_assignment_is_owner_only_and_idempotent(self):
+        status, created = self.owner2.json("POST", "/api/users", {
+            "username": "tenant2_project_member", "name": "Прораб для назначения",
+            "role": "foreman", "password": "memberpass",
+        })
+        self.assertEqual(status, 201, created)
+        foreman_id = created["id"]
+
+        path = f"/api/projects/{self.project2_id}/members"
+        status, before = self.owner2.json("GET", path)
+        self.assertEqual(status, 200, before)
+        self.assertIn(foreman_id, {x["id"] for x in before["available_foremen"]})
+
+        status, assigned = self.owner2.json("POST", path, {"user_id": foreman_id})
+        self.assertEqual(status, 201, assigned)
+        self.assertFalse(assigned["already_assigned"])
+
+        status, after = self.owner2.json("GET", path)
+        self.assertEqual(status, 200, after)
+        self.assertIn(foreman_id, {x["user_id"] for x in after["members"]})
+        self.assertNotIn(foreman_id, {x["id"] for x in after["available_foremen"]})
+
+        status, repeated = self.owner2.json("POST", path, {"user_id": foreman_id})
+        self.assertEqual(status, 200, repeated)
+        self.assertTrue(repeated["already_assigned"])
+
+        status, denied = self.foreman2.json("GET", path)
+        self.assertEqual(status, 403, denied)
+        status, foreign = self.owner1.json("GET", path)
+        self.assertEqual(status, 404, foreign)
+
+        status, invalid = self.owner2.json("POST", path, {"user_id": self.foreman1.json("GET", "/api/me")[1]["user"]["id"]})
+        self.assertEqual(status, 400, invalid)
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
