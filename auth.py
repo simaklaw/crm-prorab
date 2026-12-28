@@ -5,6 +5,7 @@ HTTP-сессии, транзакции и проверка ролей оста�
 """
 import hashlib
 import hmac
+from datetime import datetime, timezone
 
 
 def hash_password(password, salt):
@@ -28,3 +29,23 @@ def public_user(row):
         "role": row["role"],
         "company_id": row["company_id"],
     }
+
+
+def session_is_expired(expires_at, now=None):
+    """Проверяет срок сессии для ISO-строк и legacy datetime SQLite.
+
+    Значения без часового пояса трактуются как UTC, поскольку все даты
+    CRM хранятся в UTC. Некорректный срок блокирует сессию (fail closed).
+    """
+    if not expires_at:
+        return True
+    try:
+        expiry = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        return expiry <= current
+    except (TypeError, ValueError, OverflowError):
+        return True
