@@ -794,7 +794,10 @@ class TenantIsolationTests(unittest.TestCase):
             deactivate_result = deactivate_future.result()
 
         self.assertEqual(deactivate_result[0], 200, deactivate_result)
-        self.assertIn(report_result[0], (200, 403), report_result)
+        # 401 означает, что отзыв сессии завершился до аутентификации запроса;
+        # 403 — запрос аутентифицирован раньше, но повторная проверка внутри
+        # транзакции уже увидела отключённую учётную запись.
+        self.assertIn(report_result[0], (200, 401, 403), report_result)
 
         conn = sqlite3.connect(self.db_path)
         try:
