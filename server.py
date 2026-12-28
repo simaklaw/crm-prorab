@@ -1168,14 +1168,6 @@ def item_to_price_book(h, conn, iid):
 def create_task(h, conn, pid):
     user, p = get_project_owner(conn, h, pid)
     body = h.json_body()
-    item = conn.execute("SELECT * FROM estimate_items WHERE id=? AND project_id=?",
-                        (body.get("estimate_item_id"), p["id"])).fetchone()
-    if not item:
-        raise ApiError(400, "Выберите позицию сметы")
-    foreman = conn.execute("SELECT * FROM users WHERE id=? AND company_id=? AND role='foreman'",
-                           (body.get("assignee_id"), p["company_id"])).fetchone()
-    if not foreman or "is_active" in foreman.keys() and foreman["is_active"] == 0:
-        raise ApiError(400, "Выберите активного прораба")
     due = valid_date_str(body.get("due_date"), "Срок")
     start_raw = str(body.get("start_date") or "").strip()
     start = valid_date_str(start_raw, "Начало") if start_raw else due
@@ -1184,22 +1176,45 @@ def create_task(h, conn, pid):
     dep_id = body.get("depends_on_id")
     if dep_id in (None, ""):
         dep_id = None
-    else:
-        dep = conn.execute("SELECT id FROM tasks WHERE id=? AND project_id=?",
-                           (dep_id, p["id"])).fetchone()
-        if not dep:
-            raise ApiError(400, "Предшествующая задача не найдена на этом объекте")
-        dep_id = dep["id"]
     plan = qty_to_milli(body.get("plan_qty"), "План")
-    cur = conn.execute("INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date,"
-                       " plan_milli, created_at, start_date, depends_on_id) VALUES (?,?,?,?,?,?,?,?)",
-                       (p["id"], item["id"], foreman["id"], due, plan, now_iso(), start, dep_id))
-    _ensure_project_foreman_member(conn, user, p, foreman)
-    log_audit(conn, user, "task_created", "task", cur.lastrowid,
-              f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, "
-              f"период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ""),
-              project_id=p["id"])
-    conn.commit()
+
+    # Активность назначаемого прораба, смета и зависимость читаются после
+    # получения write-lock. Иначе параллельная деактивация могла бы пройти
+    # между проверкой is_active и созданием задачи.
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            item = conn.execute("SELECT * FROM estimate_items WHERE id=? AND project_id=?",
+                                (body.get("estimate_item_id"), p["id"])).fetchone()
+            if not item:
+                raise ApiError(400, "Выберите позицию сметы")
+            foreman = conn.execute(
+                "SELECT * FROM users WHERE id=? AND company_id=? AND role='foreman' AND is_active=1",
+                (body.get("assignee_id"), p["company_id"])).fetchone()
+            if not foreman:
+                raise ApiError(400, "Выберите активного прораба")
+            if dep_id is not None:
+                dep = conn.execute("SELECT id FROM tasks WHERE id=? AND project_id=?",
+                                   (dep_id, p["id"])).fetchone()
+                if not dep:
+                    raise ApiError(400, "Предшествующая задача не найдена на этом объекте")
+                dep_id = dep["id"]
+            cur = conn.execute(
+                "INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date,"
+                " plan_milli, created_at, start_date, depends_on_id) VALUES (?,?,?,?,?,?,?,?)",
+                (p["id"], item["id"], foreman["id"], due, plan, now_iso(), start, dep_id))
+            _ensure_project_foreman_member(conn, user, p, foreman)
+            log_audit(conn, user, "task_created", "task", cur.lastrowid,
+                      f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, "
+                      f"период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ""),
+                      project_id=p["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
     h.send_json({"id": cur.lastrowid, "unit": item["unit"], "price_kop": item["price_kop"]})
 
 
@@ -2538,24 +2553,35 @@ def create_shift(h, conn, pid):
     user = h.require_user(conn, "owner")
     p = _project_member(conn, user, pid)
     body = h.json_body()
-    target = _shift_user(conn, p["company_id"], body.get("user_id"))
     work_date = valid_date_str(body.get("work_date"), "Дата смены")
     start_t = _valid_time_str(body.get("start_time") or "08:00", "Начало смены")
     end_t = _valid_time_str(body.get("end_time") or "17:00", "Конец смены")
     if end_t == start_t:
         raise ApiError(400, "Начало и конец смены совпадают: укажите длительность смены")
-    # Конец раньше начала = ночная смена через полночь (разрешено); длительность считается в ответе и списке.
     note = str(body.get("note") or "").strip()[:500]
-    _ensure_project_foreman_member(conn, user, p, target)
-    cur = conn.execute(
-        "INSERT INTO shifts (company_id, project_id, user_id, work_date, start_time, end_time, note, created_by, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?)",
-        (p["company_id"], p["id"], target["id"], work_date, start_t, end_t, note, user["id"], now_iso()))
-    _sm = int(start_t[:2]) * 60 + int(start_t[3:5]); _em = int(end_t[:2]) * 60 + int(end_t[3:5])
+    _sm = int(start_t[:2]) * 60 + int(start_t[3:5])
+    _em = int(end_t[:2]) * 60 + int(end_t[3:5])
     _dur = _em - _sm + (24 * 60 if _em < _sm else 0)
-    log_audit(conn, user, "shift_created", "shift", cur.lastrowid,
-              f"{target['name']}: {work_date} {start_t}–{end_t} ({_dur} мин{' , ночная' if _em < _sm else ''})", project_id=p["id"])
-    conn.commit()
+
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            target = _shift_user(conn, p["company_id"], body.get("user_id"))
+            _ensure_project_foreman_member(conn, user, p, target)
+            cur = conn.execute(
+                "INSERT INTO shifts (company_id, project_id, user_id, work_date, start_time, end_time, note, created_by, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (p["company_id"], p["id"], target["id"], work_date, start_t, end_t, note, user["id"], now_iso()))
+            log_audit(conn, user, "shift_created", "shift", cur.lastrowid,
+                      f"{target['name']}: {work_date} {start_t}–{end_t} ({_dur} мин{' , ночная' if _em < _sm else ''})",
+                      project_id=p["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
     h.send_json({"id": cur.lastrowid, "duration_minutes": _dur, "is_night": _em < _sm}, status=201)
 
 
@@ -2598,11 +2624,6 @@ def create_time_entry(h, conn, pid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
     body = h.json_body()
-    # Владелец может вести время за сотрудника; прораб — только за себя.
-    if user["role"] == "owner":
-        target = _shift_user(conn, p["company_id"], body.get("user_id") or user["id"])
-    else:
-        target = user
     work_date = valid_date_str(body.get("work_date"), "Дата")
     raw_min = body.get("minutes")
     try:
@@ -2615,14 +2636,34 @@ def create_time_entry(h, conn, pid):
     if kind not in ("work", "break", "travel", "other", "vacation", "sick", "dayoff"):
         raise ApiError(400, "Вид записи: работа, перерыв, дорога, прочее, отпуск, больничный или выходной")
     note = str(body.get("note") or "").strip()[:500]
-    _ensure_project_foreman_member(conn, user, p, target)
-    cur = conn.execute(
-        "INSERT INTO time_entries (company_id, project_id, user_id, work_date, minutes, kind, note, created_by, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?)",
-        (p["company_id"], p["id"], target["id"], work_date, minutes, kind, note, user["id"], now_iso()))
-    log_audit(conn, user, "time_entry_created", "time_entry", cur.lastrowid,
-              f"{target['name']}: {work_date}, {minutes} мин ({kind})", project_id=p["id"])
-    conn.commit()
+
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Для владельца статус сотрудника проверяется внутри транзакции.
+            # Прораб уже аутентифицирован как активный пользователь.
+            if user["role"] == "owner":
+                target = _shift_user(conn, p["company_id"], body.get("user_id") or user["id"])
+            else:
+                target = conn.execute(
+                    "SELECT * FROM users WHERE id=? AND company_id=? AND role='foreman' AND is_active=1",
+                    (user["id"], p["company_id"])).fetchone()
+                if not target:
+                    raise ApiError(403, "Учётная запись прораба отключена")
+            _ensure_project_foreman_member(conn, user, p, target)
+            cur = conn.execute(
+                "INSERT INTO time_entries (company_id, project_id, user_id, work_date, minutes, kind, note, created_by, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (p["company_id"], p["id"], target["id"], work_date, minutes, kind, note, user["id"], now_iso()))
+            log_audit(conn, user, "time_entry_created", "time_entry", cur.lastrowid,
+                      f"{target['name']}: {work_date}, {minutes} мин ({kind})", project_id=p["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
     h.send_json({"id": cur.lastrowid, "minutes": minutes}, status=201)
 
 
