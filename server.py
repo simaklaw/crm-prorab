@@ -3363,7 +3363,6 @@ def create_purchase_request(h, conn, pid):
             if (existing["requested_by"] != user["id"] or existing["project_id"] != project["id"]
                     or existing["request_fingerprint"] != fingerprint):
                 raise ApiError(409, "Этот request_id уже использован для другой заявки")
-            conn.execute("ROLLBACK")
             h.send_json({"request": _purchase_payload(conn, existing), "idempotent": True})
             return
         fresh = conn.execute(
