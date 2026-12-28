@@ -1198,6 +1198,152 @@ class TenantIsolationTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_project_and_company_mutations_roll_back_if_audit_insert_fails(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_project_create_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='project_created' "
+                "BEGIN SELECT RAISE(ABORT, 'injected project create audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json("POST", "/api/projects", {
+                "name": "Must rollback project", "address": "No address",
+            })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_project_create_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM projects WHERE company_id=2 AND name='Must rollback project'"
+            ).fetchone()[0], 0)
+        finally:
+            conn.close()
+
+        for action, method, path, body in (
+            ("project_edited", "PATCH", f"/api/projects/{self.project2_id}",
+             {"name": "Must not rename project", "address": "Changed"}),
+            ("company_edited", "PATCH", "/api/company",
+             {"name": "Must not rename company", "inn": "2222222222",
+              "customer_name": "Changed"}),
+        ):
+            trigger = "fail_" + action + "_audit"
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute(
+                    f"CREATE TRIGGER {trigger} BEFORE INSERT ON audit_events "
+                    f"WHEN NEW.action='{action}' "
+                    "BEGIN SELECT RAISE(ABORT, 'injected edit audit failure'); END")
+                conn.commit()
+            finally:
+                conn.close()
+            try:
+                status, payload = self.owner2.json(method, path, body)
+                self.assertEqual(status, 500, payload)
+            finally:
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                    conn.commit()
+                finally:
+                    conn.close()
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            project = conn.execute("SELECT name, address FROM projects WHERE id=?",
+                                   (self.project2_id,)).fetchone()
+            company = conn.execute("SELECT name, inn, customer_name FROM companies WHERE id=2").fetchone()
+            self.assertEqual(tuple(project), ("Объект второй компании", "Адрес второй компании"))
+            self.assertEqual(tuple(company), ("Вторая компания", "2222222222", "Заказчик 2"))
+        finally:
+            conn.close()
+
+    def test_task_edit_rolls_back_if_audit_insert_fails(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            before = conn.execute(
+                "SELECT start_date, due_date, depends_on_id FROM tasks WHERE id=?",
+                (self.task2_id,)).fetchone()
+            conn.execute(
+                "CREATE TRIGGER fail_task_edit_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='task_edited' "
+                "BEGIN SELECT RAISE(ABORT, 'injected task edit audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json("PATCH", f"/api/tasks/{self.task2_id}", {
+                "start_date": "2027-02-01", "due_date": "2027-02-28",
+            })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_task_edit_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            after = conn.execute(
+                "SELECT start_date, due_date, depends_on_id FROM tasks WHERE id=?",
+                (self.task2_id,)).fetchone()
+            self.assertEqual(tuple(after), tuple(before))
+        finally:
+            conn.close()
+
+    def test_estimate_material_and_catalog_mutations_roll_back_if_audit_fails(self):
+        cases = (
+            ("estimate_item_manual", "POST",
+             f"/api/projects/{self.project2_id}/estimate/manual",
+             {"name": "Must rollback estimate row", "unit": "м2", "qty": "3", "price": "100"},
+             "estimate_items", "name", "Must rollback estimate row"),
+            ("material_created", "POST", f"/api/projects/{self.project2_id}/materials",
+             {"name": "Must rollback material", "unit": "меш", "min_qty": "2"},
+             "materials", "name", "Must rollback material"),
+            ("price_book_added", "POST", "/api/price-book",
+             {"name": "Must rollback catalog item", "unit": "м2", "qty": "1", "price": "100"},
+             "price_book", "name", "Must rollback catalog item"),
+        )
+        for action, method, path, body, table, column, value in cases:
+            trigger = "fail_" + action + "_audit"
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute(
+                    f"CREATE TRIGGER {trigger} BEFORE INSERT ON audit_events "
+                    f"WHEN NEW.action='{action}' "
+                    "BEGIN SELECT RAISE(ABORT, 'injected mutation audit failure'); END")
+                conn.commit()
+            finally:
+                conn.close()
+            try:
+                status, payload = self.owner2.json(method, path, body)
+                self.assertEqual(status, 500, payload)
+            finally:
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                    conn.commit()
+                finally:
+                    conn.close()
+            conn = sqlite3.connect(self.db_path)
+            try:
+                self.assertEqual(conn.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE {column}=? AND "
+                    + ("project_id=?" if table != "price_book" else "company_id=?"),
+                    (value, self.project2_id if table != "price_book" else 2)
+                ).fetchone()[0], 0)
+            finally:
+                conn.close()
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
