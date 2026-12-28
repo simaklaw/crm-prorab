@@ -102,6 +102,11 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(created["request"]["status"], "pending")
         self.assertEqual(created["request"]["lines"][0]["qty_milli"], 10000)
 
+        status, archive = self.request("POST", f"/api/projects/{pid}/archive",
+                                       {"reason": "Проверка незавершённой закупки"}, self.owner)
+        self.assertEqual(status, 409, archive)
+        self.assertIn("open_purchase_requests", [x["code"] for x in archive.get("blockers", [])])
+
         status, denied = self.request("POST", f"/api/purchase-requests/{request_id}/decision",
                                       {"action": "approve"}, self.foreman)
         self.assertEqual(status, 403)
@@ -126,6 +131,28 @@ class ProcurementApiTest(unittest.TestCase):
             "line_id": line_id, "qty": "4", "price": "125.50",
             "request_id": "proc-receipt-001",
         }
+        conn = server.connect()
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_purchase_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='purchase_received' "
+                "BEGIN SELECT RAISE(ABORT, 'injected purchase audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        status, failed_receipt = self.request(
+            "POST", f"/api/purchase-requests/{request_id}/receive", first, self.owner)
+        self.assertEqual(status, 500, failed_receipt)
+        conn = server.connect()
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM stock_moves WHERE material_id=?", (material_id,)
+            ).fetchone()[0], 0)
+            conn.execute("DROP TRIGGER fail_purchase_audit")
+            conn.commit()
+        finally:
+            conn.close()
+
         status, receipt = self.request("POST", f"/api/purchase-requests/{request_id}/receive",
                                        first, self.owner)
         self.assertEqual(status, 201, receipt)
@@ -149,6 +176,10 @@ class ProcurementApiTest(unittest.TestCase):
         stock = next(x for x in materials["materials"] if x["id"] == material_id)
         self.assertEqual(stock["balance_milli"], 10000)
         self.assertEqual(stock["purchased_kop"], 128200)  # 4*125.50 + 6*130
+
+        status, archived = self.request("POST", f"/api/projects/{pid}/archive",
+                                        {"reason": "Закупка полностью получена"}, self.owner)
+        self.assertEqual(status, 200, archived)
 
         status, over = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
             "line_id": line_id, "qty": "0.001", "price": "130",
