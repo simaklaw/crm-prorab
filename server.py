@@ -2154,7 +2154,9 @@ def edit_project(h, conn, pid):
                          (name, address, current["id"]))
             log_audit(conn, user, "project_edited", "project", current["id"],
                       f"Объект «{current['name']}» → «{name}»", project_id=current["id"])
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError as exc:
+        if getattr(exc, "sqlite_errorname", "") != "SQLITE_CONSTRAINT_UNIQUE":
+            raise
         raise ApiError(400, "Объект с таким названием уже существует в компании")
     h.send_json({"ok": True, "name": name, "address": address})
 
@@ -3055,7 +3057,9 @@ def price_book_create(h, conn):
                                (user["company_id"], name, unit, qty, price, section, note, now_iso()))
             log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
                       f"В справочник: «{name}» {unit} × {fmt_money(price)}")
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError as exc:
+        if getattr(exc, "sqlite_errorname", "") != "SQLITE_CONSTRAINT_UNIQUE":
+            raise
         raise ApiError(400, "Такая позиция (наименование + единица) уже есть в справочнике")
     h.send_json({"id": cur.lastrowid}, status=201)
 
