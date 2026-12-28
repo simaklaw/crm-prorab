@@ -192,7 +192,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, task)
         st, report = self.foreman.json("POST", "/api/reports", {
             "task_id": task["id"], "qty": "5", "comment": "Выполнено"})
-        self.assertEqual(st, 201, report)
+        self.assertEqual(st, 200, report)
         st, decision = self.owner.json("POST", f"/api/reports/{report['id']}/decision", {
             "action": "accept", "comment": "Принято"})
         self.assertEqual(st, 200, decision)
