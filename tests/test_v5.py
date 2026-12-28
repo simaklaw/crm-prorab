@@ -957,6 +957,14 @@ class V5Test(unittest.TestCase):
         self.assertIn("Сумма прописью", document_xml)
         self.assertIn("ИТОГО", document_xml)
 
+        invoice_id = next(d["id"] for d in proj["documents"]
+                          if d["kind"] == "invoice" and d["status"] == "issued")
+        st, invoice_raw, _ = self.owner.raw("GET", f"/api/documents/{invoice_id}/export.docx")
+        self.assertEqual(st, 200)
+        with zipfile.ZipFile(io.BytesIO(invoice_raw)) as archive:
+            invoice_xml = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("СЧЁТ НА ОПЛАТУ", invoice_xml)
+
     def test_05_password_change_and_session_invalidation(self):
         # Отдельный пользователь, чтобы не ломать owner-сессию класса
         st, data = self.owner.json("POST", "/api/users", {
