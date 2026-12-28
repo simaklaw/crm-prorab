@@ -1616,7 +1616,7 @@ async function openSupplierPriceHistory(supplierId) {
       ${rows.length ? rows.map(x => `<div class="doc-line"><div><b>${esc(x.material_name)}</b>
         <div class="muted small">${esc(x.project_name)} · заказ №${esc(x.order_number)} · ${esc(x.created_at)}</div>
         <div class="muted small">Принято: ${qty(x.qty_milli)} ${esc(x.material_unit)}</div></div>
-        <b>${money(x.price_kop)} / ед.</b></div>`).join("") : '<div class="card empty">Приёмок от этого поставщика пока нет.</div>'}
+        <div><b>${money(x.price_kop)} / ед.</b>${x.transport_cost_kop ? `<div class="muted small">С доставкой: ${money(x.landed_price_kop)} / ед. (доставка ${money(x.transport_cost_kop)} за приёмку)</div>` : ""}</div></div>`).join("") : '<div class="card empty">Приёмок от этого поставщика пока нет.</div>'}
       <div class="modal-actions"><button type="button" class="btn btn-primary" id="supplier-history-close">Закрыть</button></div>`);
     m.querySelector("#supplier-history-close").onclick = closeModal;
   } catch (err) { toast(err.message, "error"); }
