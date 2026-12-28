@@ -144,6 +144,30 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, data)
         return rid, [d["id"] for d in data["documents"]], data["documents"]
 
+
+    def test_supplier_registry_is_company_scoped_and_price_history_is_empty_until_receipt(self):
+        st, created = self.owner.json("POST", "/api/suppliers", {
+            "name": "  ООО Тест-Снаб  ", "inn": "1234567890",
+            "contact_name": "Иван", "phone": "+7 900 000-00-00"})
+        self.assertEqual(st, 201, created)
+        supplier_id = created["supplier"]["id"]
+        st, duplicate = self.owner.json("POST", "/api/suppliers", {"name": "ооо   тест-снаб"})
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["supplier"]["id"], supplier_id)
+        st, suppliers = self.owner.json("GET", "/api/suppliers")
+        self.assertEqual(st, 200, suppliers)
+        listed = next(x for x in suppliers["suppliers"] if x["id"] == supplier_id)
+        self.assertEqual(listed["inn"], "1234567890")
+        self.assertEqual(listed["order_count"], 0)
+        st, history = self.owner.json("GET", f"/api/suppliers/{supplier_id}/price-history")
+        self.assertEqual(st, 200, history)
+        self.assertEqual(history["prices"], [])
+        st, invalid = self.owner.json("POST", "/api/suppliers", {"name": "Ошибочный ИНН", "inn": "12345"})
+        self.assertEqual(st, 400, invalid)
+        st, _ = self.foreman.json("GET", "/api/suppliers")
+        self.assertEqual(st, 403)
+
     def test_doc_batch_fingerprint_migration_preserves_existing_batches(self):
         # Имитируем базу предыдущей версии: doc_batches существует, но нового
         # столбца request_fingerprint ещё нет. Миграция должна сохранить строки.
