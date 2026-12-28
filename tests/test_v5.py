@@ -221,6 +221,86 @@ class V5Test(unittest.TestCase):
         finally:
             db.close()
 
+
+    def test_delivery_transport_cost_is_allocated_once_and_added_to_material_cost(self):
+        suffix = str(time.time_ns())
+        st, first = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": f"Материал А доставка {suffix}", "unit": "шт"})
+        self.assertEqual(st, 201, first)
+        st, second = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": f"Материал Б доставка {suffix}", "unit": "шт"})
+        self.assertEqual(st, 201, second)
+        st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": f"purchase-freight-{suffix}",
+            "need_by": "2027-02-01", "comment": "Общая доставка двух материалов",
+            "items": [
+                {"material_id": first["id"], "qty": "2"},
+                {"material_id": second["id"], "qty": "1"},
+            ]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        lines = created["request"]["lines"]
+        st, approved = self.owner.json("POST", f"/api/purchase-requests/{request_id}/decision", {
+            "action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH", f"/api/purchase-requests/{request_id}/order", {
+            "supplier": "ООО Транспортный тест", "order_number": f"FRT-{suffix}",
+            "expected_delivery": "2027-02-02"})
+        self.assertEqual(st, 200, ordered)
+
+        # Два частичных прихода одной позиции и вторая позиция входят в одну физическую доставку.
+        for line, qty, request_key in (
+            (lines[0], "1", "freight-receipt-a1"),
+            (lines[0], "1", "freight-receipt-a2"),
+            (lines[1], "1", "freight-receipt-b1"),
+        ):
+            st, received = self.owner.json("POST", f"/api/purchase-requests/{request_id}/receive", {
+                "line_id": line["id"], "qty": qty, "price": "100",
+                "request_id": request_key, "delivery_ref": "TRUCK-SHARED-01"})
+            self.assertEqual(st, 201, received)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, listed)
+        request = next(x for x in listed["requests"] if x["id"] == request_id)
+        self.assertEqual(len(request["deliveries"]), 1)
+        delivery = request["deliveries"][0]
+        self.assertEqual(delivery["receipt_count"], 3)
+        self.assertEqual(delivery["status"], "open")
+
+        st, allocated = self.owner.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
+            "transport_cost": "10.00"})
+        self.assertEqual(st, 200, allocated)
+        self.assertEqual(sum(x["transport_cost_kop"] for x in allocated["allocations"]), 1000)
+        self.assertEqual([x["transport_cost_kop"] for x in allocated["allocations"]], [334, 333, 333])
+
+        st, repeated = self.owner.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
+            "transport_cost": "10.00"})
+        self.assertEqual(st, 200, repeated)
+        self.assertTrue(repeated["idempotent"])
+        st, changed = self.owner.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
+            "transport_cost": "11.00"})
+        self.assertEqual(st, 409, changed)
+
+        st, materials = self.owner.json("GET", "/api/projects/1/materials")
+        self.assertEqual(st, 200, materials)
+        first_row = next(x for x in materials["materials"] if x["id"] == first["id"])
+        second_row = next(x for x in materials["materials"] if x["id"] == second["id"])
+        self.assertEqual(first_row["transport_kop"], 667)
+        self.assertEqual(second_row["transport_kop"], 333)
+        self.assertEqual(first_row["purchased_kop"], 20667)
+        self.assertEqual(second_row["purchased_kop"], 10333)
+
+        db = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM stock_moves WHERE material_id IN (?,?)",
+                (first["id"], second["id"])).fetchone()[0], 3)
+            self.assertEqual(db.execute(
+                "SELECT SUM(transport_cost_kop) FROM purchase_delivery_allocations WHERE delivery_id=?",
+                (delivery["id"],)).fetchone()[0], 1000)
+        finally:
+            db.close()
+
     def test_doc_batch_fingerprint_migration_preserves_existing_batches(self):
         # Имитируем базу предыдущей версии: doc_batches существует, но нового
         # столбца request_fingerprint ещё нет. Миграция должна сохранить строки.
