@@ -408,6 +408,10 @@ def main():
             expect("С доставкой:" in owner.locator(".overlay").inner_text(),
                    "история поставщика показывает цену материала с учётом доставки")
             owner.click("#supplier-history-close")
+            owner.locator("details.procurement-analytics summary").click()
+            analytics_text = owner.locator("details.procurement-analytics").inner_text()
+            expect("Кабель для E2E" in analytics_text and "Крепёж для E2E" in analytics_text,
+                   "аналитика закупок сравнивает фактические цены двух материалов")
 
             received_stock = owner.evaluate("""async () => {
                 const d = await (await fetch('/api/projects/1/materials')).json();
