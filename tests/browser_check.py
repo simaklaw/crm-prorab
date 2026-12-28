@@ -193,10 +193,10 @@ def main():
 
             owner.click(f'button[data-move="out:{material_id}"]')
             owner.wait_for_selector("#move-form")
-            role = owner.evaluate("state.me && state.me.role")
+            role_label = owner.locator(".who-meta small").inner_text()
             form_text = owner.locator("#move-form").inner_text()
             expect('select[name="issued_to_user_id"]' in owner.locator("#move-form").inner_html(),
-                   f"в форме выдачи есть получатель (роль={role}, форма={form_text})")
+                   f"в форме выдачи есть получатель (роль={role_label}, форма={form_text})")
             owner.wait_for_selector('#move-form select[name="issued_to_user_id"]')
             owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
             owner.fill('#move-form input[name="qty"]', "5")
