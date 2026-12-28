@@ -1,7 +1,5 @@
 """HTTP integration tests for authentication and session lifecycle."""
-import http.cookiejar
 import json
-import os
 import socket
 import sqlite3
 import subprocess
@@ -113,6 +111,35 @@ class AuthSessionTests(unittest.TestCase):
         self.assertIn("Max-Age=0", logout_headers.get("Set-Cookie", ""))
         status, _, _ = self.request("GET", "/api/overview", cookie=cookie)
         self.assertEqual(status, 401)
+
+    def test_password_change_invalidates_all_existing_sessions(self):
+        status, _, headers = self.login()
+        self.assertEqual(status, 200)
+        old_cookie = headers.get("Set-Cookie", "").split(";", 1)[0]
+        status, _, _ = self.request("PATCH", "/api/me/password", {
+            "current_password": "owner123", "new_password": "owner456"
+        }, cookie=old_cookie)
+        self.assertEqual(status, 200)
+        status, _, _ = self.request("GET", "/api/overview", cookie=old_cookie)
+        self.assertEqual(status, 401)
+        self.assertEqual(self.login(password="owner123")[0], 401)
+        self.assertEqual(self.login(password="owner456")[0], 200)
+
+    def test_disabled_user_me_endpoint_does_not_expose_profile(self):
+        status, _, headers = self.login("prorab", "prorab123")
+        self.assertEqual(status, 200)
+        cookie = headers.get("Set-Cookie", "").split(";", 1)[0]
+        with self.db() as conn:
+            conn.execute("UPDATE users SET is_active=0 WHERE username='prorab'")
+            conn.commit()
+        status, data, _ = self.request("GET", "/api/me", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIsNone(data.get("user"))
+        with self.db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM sessions WHERE user_id=("
+                "SELECT id FROM users WHERE username='prorab')"
+            ).fetchone()[0], 0)
 
     def test_disabled_user_cannot_login_or_use_existing_session(self):
         status, _, headers = self.login("prorab", "prorab123")
