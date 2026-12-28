@@ -1476,7 +1476,8 @@ def create_documents(h, conn, pid):
                     raise ApiError(400, "Отчёт указан дважды")
                 seen.add(rid)
                 r = conn.execute(
-                    "SELECT r.*, e.name item_name, e.unit, e.price_kop estimate_price_kop "
+                    "SELECT r.*, e.name item_name, e.unit, "
+                    "COALESCE(r.accepted_price_kop, e.price_kop) estimate_price_kop "
                     "FROM reports r JOIN tasks t ON t.id=r.task_id "
                     "JOIN estimate_items e ON e.id=t.estimate_item_id "
                     "WHERE r.id=? AND t.project_id=?", (rid, p["id"])).fetchone()
