@@ -3272,7 +3272,7 @@ def _purchase_payload(conn, request_row):
     return request
 
 
-@route("GET", r"/api/projects/(?P<pid>\\d+)/purchase-requests")
+@route("GET", r"/api/projects/(?P<pid>\d+)/purchase-requests")
 def list_purchase_requests(h, conn, pid):
     user = h.require_user(conn)
     project = _project_member(conn, user, pid)
@@ -3287,7 +3287,7 @@ def list_purchase_requests(h, conn, pid):
     h.send_json({"requests": [_purchase_payload(conn, r) for r in rows]})
 
 
-@route("POST", r"/api/projects/(?P<pid>\\d+)/purchase-requests")
+@route("POST", r"/api/projects/(?P<pid>\d+)/purchase-requests")
 def create_purchase_request(h, conn, pid):
     user = h.require_user(conn)
     project = _project_member(conn, user, pid)
@@ -3340,7 +3340,7 @@ def create_purchase_request(h, conn, pid):
     h.send_json({"request": _purchase_payload(conn, row)}, status=201)
 
 
-@route("POST", r"/api/purchase-requests/(?P<rid>\\d+)/decision")
+@route("POST", r"/api/purchase-requests/(?P<rid>\d+)/decision")
 def decide_purchase_request(h, conn, rid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
@@ -3368,7 +3368,7 @@ def decide_purchase_request(h, conn, rid):
     h.send_json({"ok": True, "status": status})
 
 
-@route("PATCH", r"/api/purchase-requests/(?P<rid>\\d+)/order")
+@route("PATCH", r"/api/purchase-requests/(?P<rid>\d+)/order")
 def update_purchase_order(h, conn, rid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
@@ -3402,7 +3402,7 @@ def update_purchase_order(h, conn, rid):
     h.send_json({"ok": True, "status": "ordered"})
 
 
-@route("POST", r"/api/purchase-requests/(?P<rid>\\d+)/receive")
+@route("POST", r"/api/purchase-requests/(?P<rid>\d+)/receive")
 def receive_purchase_line(h, conn, rid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
