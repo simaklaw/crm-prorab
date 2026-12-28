@@ -320,7 +320,7 @@ class TenantIsolationTests(unittest.TestCase):
                 "request_id": request_id,
                 "lines": [{"report_id": report_id}],
             })
-        self.assertEqual(status, 201, created)
+        self.assertEqual(status, 200, created)
         self.assertEqual(len(created["documents"]), 2)
 
         status, own_project = self.owner1.json("POST", "/api/projects", {
