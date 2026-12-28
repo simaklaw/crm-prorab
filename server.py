@@ -2176,7 +2176,7 @@ def health(h, conn):
     h.send_json({"ok": True, "app": "CRM Прораб", "voice_available": voice_status()["available"]})
 
 
-@route("POST", r"/api/projects/(?P<pid>\\d+)/archive")
+@route("POST", r"/api/projects/(?P<pid>\d+)/archive")
 def archive_project(h, conn, pid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
@@ -2215,7 +2215,7 @@ def archive_project(h, conn, pid):
             if outstanding_stock: blockers.append({"code":"outstanding_stock","count":int(outstanding_stock),"label":"Есть невозвращённые выдачи материалов"})
             if blockers:
                 raise ApiError(409, "Нельзя архивировать объект: сначала завершите перечисленные операции.",
-                               {"blockers": blockers})
+                               blockers=blockers)
             archived_at = now_iso()
             conn.execute(
                 "UPDATE projects SET archived_at=?, archived_by=?, archive_reason=? WHERE id=?",
@@ -2230,7 +2230,7 @@ def archive_project(h, conn, pid):
     h.send_json({"ok": True, "archived_at": archived_at})
 
 
-@route("POST", r"/api/projects/(?P<pid>\\d+)/restore")
+@route("POST", r"/api/projects/(?P<pid>\d+)/restore")
 def restore_project(h, conn, pid):
     user = h.require_user(conn, "owner")
     with write_transaction(conn):
