@@ -168,8 +168,16 @@ class TenantIsolationTests(unittest.TestCase):
         return cur.lastrowid
 
     def _new_accepted_report(self, comment):
+        # Каждый тест получает отдельную задачу, чтобы не расходовать общий
+        # лимит плана тестовой задачи из setUpClass.
+        status, task = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/tasks", {
+                "estimate_item_id": self.item2_id, "assignee_id": self.foreman2_id,
+                "due_date": "2027-03-15", "plan_qty": "2",
+            })
+        self.assertEqual(status, 200, task)
         status, report = self.foreman2.json("POST", "/api/reports", {
-            "task_id": self.task2_id, "qty": "2", "comment": comment,
+            "task_id": task["id"], "qty": "2", "comment": comment,
         })
         self.assertIn(status, (200, 201), report)
         status, decision = self.owner2.json(
