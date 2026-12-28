@@ -323,6 +323,88 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(status, 400, data)
         self.assertIn("самого себя", data.get("error", ""))
 
+    def test_estimate_item_plan_allocation_and_acceptance_are_capped_across_tasks(self):
+        status, item = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/estimate/manual", {
+                "name": "Общий лимит распределения", "unit": "м2", "qty": "5", "price": "100"})
+        self.assertEqual(status, 201, item)
+        status, task1 = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+                "due_date": "2027-03-10", "plan_qty": "5"})
+        self.assertEqual(status, 200, task1)
+        status, rejected = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+                "due_date": "2027-03-11", "plan_qty": "0.001"})
+        self.assertEqual(status, 400, rejected)
+        self.assertIn("доступно 0", rejected.get("error", ""))
+        status, reduced = self.owner2.json("PATCH",
+            f"/api/estimate-items/{item['id']}", {"qty": "4"})
+        self.assertEqual(status, 409, reduced)
+
+        status, report1 = self.foreman2.json("POST", "/api/reports", {
+            "task_id": task1["id"], "qty": "3", "comment": "Первая часть сметной позиции"})
+        self.assertIn(status, (200, 201), report1)
+        status, accepted1 = self.owner2.json("POST",
+            f"/api/reports/{report1['id']}/decision", {"action": "accept"})
+        self.assertEqual(status, 200, accepted1)
+
+        # Старые БД могли содержать задачи с повторно распределённым объёмом.
+        conn = sqlite3.connect(self.db_path)
+        try:
+            cur = conn.execute(
+                "INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date, "
+                "plan_milli, created_at, start_date) VALUES (?,?,?,?,?,?,?)",
+                (self.project2_id, item["id"], self.foreman2_id, "2027-03-12",
+                 5000, "2027-03-01T00:00:00Z", "2027-03-01"))
+            legacy_task_id = cur.lastrowid
+            conn.commit()
+        finally:
+            conn.close()
+        status, report2 = self.foreman2.json("POST", "/api/reports", {
+            "task_id": legacy_task_id, "qty": "3", "comment": "Историческая избыточная задача"})
+        self.assertIn(status, (200, 201), report2)
+        status, rejected_accept = self.owner2.json("POST",
+            f"/api/reports/{report2['id']}/decision", {"action": "accept"})
+        self.assertEqual(status, 400, rejected_accept)
+        self.assertIn("позиции сметы", rejected_accept.get("error", ""))
+        conn = sqlite3.connect(self.db_path)
+        try:
+            total_accepted = conn.execute(
+                "SELECT COALESCE(SUM(r.accepted_milli),0) FROM reports r "
+                "JOIN tasks t ON t.id=r.task_id WHERE t.estimate_item_id=? "
+                "AND r.status='accepted'", (item["id"],)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(total_accepted, 3000)
+
+    def test_concurrent_task_creation_cannot_overallocate_estimate_item(self):
+        from concurrent.futures import ThreadPoolExecutor
+        status, item = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/estimate/manual", {
+                "name": "Конкурентное распределение", "unit": "шт", "qty": "5", "price": "100"})
+        self.assertEqual(status, 201, item)
+        cookie = self.owner2.cookie
+        def create(plan):
+            client = ApiClient(self.base)
+            client.cookie = cookie
+            return client.json("POST", f"/api/projects/{self.project2_id}/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+                "due_date": "2027-03-13", "plan_qty": plan})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(create, ("3", "3")))
+        self.assertEqual(sorted(status for status, _ in results), [200, 400], results)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            planned = conn.execute(
+                "SELECT COALESCE(SUM(plan_milli),0) FROM tasks WHERE estimate_item_id=?",
+                (item["id"],)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(planned, 3000)
+        self.assertLessEqual(planned, 5000)
+
     def test_concurrent_acceptance_cannot_exceed_task_plan(self):
         from concurrent.futures import ThreadPoolExecutor
 
