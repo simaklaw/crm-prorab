@@ -1705,7 +1705,7 @@ async function renderPlansTab(body, data) {
         ${f.open_snags ? ` · <span class="err-text">открытых дефектов: ${f.open_snags}</span>` : ""}</div></div>
       <div class="actions">
         <a class="btn btn-ghost btn-sm" href="/api/files/${f.id}" target="_blank" rel="noopener">Открыть</a>
-        <button class="btn btn-bad btn-sm" data-del-file="${f.id}">Удалить</button>
+        ${state.me?.role === "owner" ? `<button class="btn btn-bad btn-sm" data-del-file="${f.id}">Удалить</button>` : ""}
       </div>
     </div>`;
   body.innerHTML = `
@@ -1771,8 +1771,10 @@ async function renderSnagsArea(area, data, plans) {
             <div><b>${i + 1}. ${esc(s.title)}</b> ${badge(SNAG_STATUS_LABELS[s.status] || s.status, s.status === "open" ? "b-bad" : s.status === "fixed" ? "b-part" : "b-ok")}
               <div class="muted small">${esc(s.author_name)} · ${fmtDate(s.created_at)}${s.comment ? ` · ${esc(s.comment)}` : ""}</div></div>
             <div class="actions">
-              <button class="btn btn-ghost btn-sm" data-snag-edit="${s.id}">Изменить</button>
-              <button class="btn btn-bad btn-sm" data-snag-del="${s.id}">Удалить</button>
+              ${(state.me?.role === "owner" || (state.me?.role === "foreman" && s.author_id === state.me.id && s.status !== "closed"))
+                ? `<button class="btn btn-ghost btn-sm" data-snag-edit="${s.id}">Изменить</button>` : ""}
+              ${(state.me?.role === "owner" || (state.me?.role === "foreman" && s.author_id === state.me.id && s.status === "open"))
+                ? `<button class="btn btn-bad btn-sm" data-snag-del="${s.id}">Удалить</button>` : ""}
             </div>
           </div>`).join("") || `<p class="muted small">Отметок на этом плане пока нет.</p>`}
       </div>
@@ -1792,7 +1794,9 @@ async function renderSnagsArea(area, data, plans) {
   });
   area.querySelectorAll("[data-snag]").forEach(pin => pin.onclick = () => {
     const s = snags.find(x => x.id === Number(pin.dataset.snag));
-    if (s) openSnagEditModal(s, data, area);
+    const canEdit = s && (state.me?.role === "owner" ||
+      (state.me?.role === "foreman" && s.author_id === state.me.id && s.status !== "closed"));
+    if (canEdit) openSnagEditModal(s, data, area);
   });
   area.querySelectorAll("[data-snag-edit]").forEach(b => b.onclick = () => {
     const s = snags.find(x => x.id === Number(b.dataset.snagEdit));
@@ -1894,8 +1898,10 @@ function openSnagEditModal(s, data, area) {
       <label>Заголовок<input name="title" value="${esc(s.title)}" required></label>
       <label>Комментарий<textarea name="comment" rows="3">${esc(s.comment)}</textarea></label>
       <label>Статус
-        <select name="status">
-          ${Object.entries(SNAG_STATUS_LABELS).map(([k, label]) =>
+        <select name="status" ${state.me?.role === "foreman" && s.status !== "open" ? "disabled" : ""}>
+          ${(state.me?.role === "foreman"
+            ? (s.status === "open" ? ["open", "fixed"] : [s.status]).map(k => [k, SNAG_STATUS_LABELS[k] || k])
+            : Object.entries(SNAG_STATUS_LABELS)).map(([k, label]) =>
             `<option value="${k}" ${s.status === k ? "selected" : ""}>${label}</option>`).join("")}
         </select></label>
       <div class="modal-actions">
