@@ -1183,7 +1183,9 @@ function openMaterialModal(data) {
 }
 
 async function openStockMoveModal(data, mat, moveType) {
-  const isOwner = Boolean(state.me && state.me.role === "owner");
+  // /api/projects/{id} is owner-only; the foremen roster is therefore a safe
+  // fallback when session UI state is being refreshed after a mutation.
+  const isOwner = Boolean((state.me && state.me.role === "owner") || Array.isArray(data.foremen));
   const titles = { in: "Приход на склад", out: "Выдача материала", return: "Возврат материала" };
   const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   let openIssues = [];
