@@ -1158,37 +1158,41 @@ def add_manual_item(h, conn, pid):
         raise ApiError(400, "Единица обязательна")
     qty = qty_to_milli(body.get("qty"), "Количество")
     price = price_to_kop(body.get("price"), "Цена")
-    cur = conn.execute("INSERT INTO estimate_items (project_id, name, unit, qty_milli, price_kop,"
-                       " source_row, created_at) VALUES (?,?,?,?,?,NULL,?)",
-                       (p["id"], name, unit, qty, price, now_iso()))
-    log_audit(conn, user, "estimate_item_manual", "estimate_item", cur.lastrowid,
-              f"Вручную: «{name}» {fmt_qty(qty)} {unit} × {fmt_money(price)}", project_id=p["id"])
-    conn.commit()
+    with write_transaction(conn):
+        p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                         (p["id"], user["company_id"])).fetchone()
+        if not p:
+            raise ApiError(404, "Объект не найден")
+        cur = conn.execute("INSERT INTO estimate_items (project_id, name, unit, qty_milli, price_kop,"
+                           " source_row, created_at) VALUES (?,?,?,?,?,NULL,?)",
+                           (p["id"], name, unit, qty, price, now_iso()))
+        log_audit(conn, user, "estimate_item_manual", "estimate_item", cur.lastrowid,
+                  f"Вручную: «{name}» {fmt_qty(qty)} {unit} × {fmt_money(price)}", project_id=p["id"])
     h.send_json({"id": cur.lastrowid, "amount_kop": line_amount_kop(qty, price)}, status=201)
 
 
 @route("POST", r"/api/estimate-items/(?P<iid>\d+)/to-price-book")
 def item_to_price_book(h, conn, iid):
     user = h.require_user(conn, "owner")
-    item = conn.execute(
-        "SELECT e.* FROM estimate_items e JOIN projects pr ON pr.id=e.project_id "
-        "WHERE e.id=? AND pr.company_id=?", (int(iid), user["company_id"])).fetchone()
-    if not item:
-        raise ApiError(404, "Позиция не найдена")
     body = h.json_body()
     section = str(body.get("section") or "").strip()[:100]
     note = str(body.get("note") or "").strip()[:500]
     try:
-        cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
-                           " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                           (user["company_id"], item["name"], item["unit"], item["qty_milli"],
-                            item["price_kop"], section, note, now_iso()))
+        with write_transaction(conn):
+            item = conn.execute(
+                "SELECT e.* FROM estimate_items e JOIN projects pr ON pr.id=e.project_id "
+                "WHERE e.id=? AND pr.company_id=?", (int(iid), user["company_id"])).fetchone()
+            if not item:
+                raise ApiError(404, "Позиция не найдена")
+            cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
+                               " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                               (user["company_id"], item["name"], item["unit"], item["qty_milli"],
+                                item["price_kop"], section, note, now_iso()))
+            log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
+                      f"В справочник: «{item['name']}» {item['unit']} × {fmt_money(item['price_kop'])}",
+                      project_id=item["project_id"])
     except sqlite3.IntegrityError:
         raise ApiError(400, "Такая позиция (наименование + единица) уже есть в справочнике")
-    log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
-              f"В справочник: «{item['name']}» {item['unit']} × {fmt_money(item['price_kop'])}",
-              project_id=item["project_id"])
-    conn.commit()
     h.send_json({"id": cur.lastrowid}, status=201)
 
 
@@ -1248,53 +1252,54 @@ def create_task(h, conn, pid):
     h.send_json({"id": cur.lastrowid, "unit": item["unit"], "price_kop": item["price_kop"]})
 
 
-@route("PATCH", r"/api/tasks/(?P<tid>\d+)")
+@route("PATCH", r"/api/tasks/(?P<tid>\\d+)")
 def edit_task(h, conn, tid):
     user = h.require_user(conn, "owner")
-    task = conn.execute(
-        "SELECT t.* FROM tasks t JOIN projects pr ON pr.id=t.project_id "
-        "WHERE t.id=? AND pr.company_id=?", (int(tid), user["company_id"])).fetchone()
-    if not task:
-        raise ApiError(404, "Задача не найдена")
     body = h.json_body()
-    start = task["start_date"] or task["due_date"]
-    due = task["due_date"]
-    if body.get("start_date") not in (None, ""):
-        start = valid_date_str(body["start_date"], "Начало")
-    if body.get("due_date") not in (None, ""):
-        due = valid_date_str(body["due_date"], "Срок")
-    if start > due:
-        raise ApiError(400, "Начало задачи позже срока: укажите начало не позже срока")
-    dep_id = task["depends_on_id"]
-    if "depends_on_id" in body:
-        raw_dep = body.get("depends_on_id")
-        if raw_dep in (None, ""):
-            dep_id = None
-        else:
-            try:
-                raw_dep_int = int(raw_dep)
-            except (TypeError, ValueError):
-                raise ApiError(400, "Предшествующая задача указана неверно")
-            if raw_dep_int == task["id"]:
-                raise ApiError(400, "Задача не может зависеть сама от себя")
-            dep = conn.execute("SELECT id FROM tasks WHERE id=? AND project_id=?",
-                               (raw_dep_int, task["project_id"])).fetchone()
-            if not dep:
-                raise ApiError(400, "Предшествующая задача не найдена на этом объекте")
-            dep_id = dep["id"]
-            rows = conn.execute("SELECT id, depends_on_id FROM tasks WHERE project_id=?",
-                                (task["project_id"],)).fetchall()
-            edges = {r["id"]: (dep_id if r["id"] == task["id"] else r["depends_on_id"]) for r in rows}
-            if _detect_cycles(edges):
-                raise ApiError(400, "Зависимость создаёт цикл: выберите другую предшествующую задачу")
-    conn.execute("UPDATE tasks SET start_date=?, due_date=?, depends_on_id=? WHERE id=?",
-                 (start, due, dep_id, task["id"]))
-    log_audit(conn, user, "task_edited", "task", task["id"],
-              f"Период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ", без предшествующей"),
-              project_id=task["project_id"])
-    conn.commit()
+    # Все чтения, проверки зависимостей, запись и аудит сериализованы:
+    # параллельное изменение графа задач не может создать цикл.
+    with write_transaction(conn):
+        task = conn.execute(
+            "SELECT t.* FROM tasks t JOIN projects pr ON pr.id=t.project_id "
+            "WHERE t.id=? AND pr.company_id=?", (int(tid), user["company_id"])).fetchone()
+        if not task:
+            raise ApiError(404, "Задача не найдена")
+        start = task["start_date"] or task["due_date"]
+        due = task["due_date"]
+        if body.get("start_date") not in (None, ""):
+            start = valid_date_str(body["start_date"], "Начало")
+        if body.get("due_date") not in (None, ""):
+            due = valid_date_str(body["due_date"], "Срок")
+        if start > due:
+            raise ApiError(400, "Начало задачи позже срока: укажите начало не позже срока")
+        dep_id = task["depends_on_id"]
+        if "depends_on_id" in body:
+            raw_dep = body.get("depends_on_id")
+            if raw_dep in (None, ""):
+                dep_id = None
+            else:
+                try:
+                    raw_dep_int = int(raw_dep)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "Предшествующая задача указана неверно")
+                if raw_dep_int == task["id"]:
+                    raise ApiError(400, "Задача не может зависеть сама от себя")
+                dep = conn.execute("SELECT id FROM tasks WHERE id=? AND project_id=?",
+                                   (raw_dep_int, task["project_id"])).fetchone()
+                if not dep:
+                    raise ApiError(400, "Предшествующая задача не найдена на этом объекте")
+                dep_id = dep["id"]
+                rows = conn.execute("SELECT id, depends_on_id FROM tasks WHERE project_id=?",
+                                    (task["project_id"],)).fetchall()
+                edges = {r["id"]: (dep_id if r["id"] == task["id"] else r["depends_on_id"]) for r in rows}
+                if _detect_cycles(edges):
+                    raise ApiError(400, "Зависимость создаёт цикл: выберите другую предшествующую задачу")
+        conn.execute("UPDATE tasks SET start_date=?, due_date=?, depends_on_id=? WHERE id=?",
+                     (start, due, dep_id, task["id"]))
+        log_audit(conn, user, "task_edited", "task", task["id"],
+                  f"Период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ", без предшествующей"),
+                  project_id=task["project_id"])
     h.send_json({"ok": True, "start_date": start, "due_date": due, "depends_on_id": dep_id})
-
 
 @route("GET", r"/api/my/tasks")
 def my_tasks(h, conn):
@@ -2115,13 +2120,13 @@ def create_project(h, conn):
     if len(name) > 200 or len(address) > 500:
         raise ApiError(400, "Название или адрес слишком длинные")
     try:
-        cur = conn.execute("INSERT INTO projects (company_id, name, address) VALUES (?,?,?)",
-                           (user["company_id"], name, address))
+        with write_transaction(conn):
+            cur = conn.execute("INSERT INTO projects (company_id, name, address) VALUES (?,?,?)",
+                               (user["company_id"], name, address))
+            log_audit(conn, user, "project_created", "project", cur.lastrowid,
+                      f"Создан объект «{name}»", project_id=cur.lastrowid)
     except sqlite3.IntegrityError:
         raise ApiError(400, "Объект с таким названием уже существует в компании")
-    log_audit(conn, user, "project_created", "project", cur.lastrowid,
-              f"Создан объект «{name}»", project_id=cur.lastrowid)
-    conn.commit()
     h.send_json({"id": cur.lastrowid, "name": name, "address": address}, status=201)
 
 
@@ -2136,12 +2141,17 @@ def edit_project(h, conn, pid):
     if len(name) > 200 or len(address) > 500:
         raise ApiError(400, "Название или адрес слишком длинные")
     try:
-        conn.execute("UPDATE projects SET name=?, address=? WHERE id=?", (name, address, p["id"]))
+        with write_transaction(conn):
+            current = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                                   (p["id"], user["company_id"])).fetchone()
+            if not current:
+                raise ApiError(404, "Объект не найден")
+            conn.execute("UPDATE projects SET name=?, address=? WHERE id=?",
+                         (name, address, current["id"]))
+            log_audit(conn, user, "project_edited", "project", current["id"],
+                      f"Объект «{current['name']}» → «{name}»", project_id=current["id"])
     except sqlite3.IntegrityError:
         raise ApiError(400, "Объект с таким названием уже существует в компании")
-    log_audit(conn, user, "project_edited", "project", p["id"],
-              f"Объект «{p['name']}» → «{name}»", project_id=p["id"])
-    conn.commit()
     h.send_json({"ok": True, "name": name, "address": address})
 
 
@@ -2243,11 +2253,15 @@ def edit_company(h, conn):
         raise ApiError(400, "Название компании не может быть пустым")
     if inn and (not inn.isdigit() or len(inn) not in (10, 12)):
         raise ApiError(400, "ИНН должен состоять из 10 или 12 цифр (или оставьте пустым)")
-    conn.execute("UPDATE companies SET name=?, inn=?, customer_name=? WHERE id=?",
-                 (name, inn, customer, comp["id"]))
-    log_audit(conn, user, "company_edited", "company", comp["id"],
-              f"Компания «{name}», ИНН {inn or '—'}, заказчик {customer or '—'}")
-    conn.commit()
+    with write_transaction(conn):
+        current = conn.execute("SELECT * FROM companies WHERE id=?",
+                               (user["company_id"],)).fetchone()
+        if not current:
+            raise ApiError(404, "Компания не найдена")
+        conn.execute("UPDATE companies SET name=?, inn=?, customer_name=? WHERE id=?",
+                     (name, inn, customer, current["id"]))
+        log_audit(conn, user, "company_edited", "company", current["id"],
+                  f"Компания «{name}», ИНН {inn or '—'}, заказчик {customer or '—'}")
     h.send_json({"ok": True, "company": {"id": comp["id"], "name": name, "inn": inn,
                                           "customer_name": customer}})
 
@@ -2804,14 +2818,19 @@ def create_material(h, conn, pid):
         min_qty = qty_to_milli(body.get("min_qty"), "Минимальный остаток") if body.get("min_qty") not in (None, "") else 0
     except ApiError:
         raise ApiError(400, "Минимальный остаток указан неверно: нужно положительное число с не более чем тремя знаками после запятой")
-    dup = conn.execute("SELECT id FROM materials WHERE project_id=? AND name=? AND unit=?",
-                       (p["id"], name, unit)).fetchone()
-    if dup:
-        raise ApiError(400, "Такой материал уже есть на этом объекте")
-    cur = conn.execute("INSERT INTO materials (company_id, project_id, name, unit, min_qty_milli, created_at) "
-                       "VALUES (?,?,?,?,?,?)", (p["company_id"], p["id"], name, unit, min_qty, now_iso()))
-    log_audit(conn, user, "material_created", "material", cur.lastrowid, f"{name}, {unit}", project_id=p["id"])
-    conn.commit()
+    with write_transaction(conn):
+        current = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                               (p["id"], user["company_id"])).fetchone()
+        if not current:
+            raise ApiError(404, "Объект не найден")
+        dup = conn.execute("SELECT id FROM materials WHERE project_id=? AND name=? AND unit=?",
+                           (current["id"], name, unit)).fetchone()
+        if dup:
+            raise ApiError(400, "Такой материал уже есть на этом объекте")
+        cur = conn.execute("INSERT INTO materials (company_id, project_id, name, unit, min_qty_milli, created_at) "
+                           "VALUES (?,?,?,?,?,?)", (current["company_id"], current["id"], name, unit, min_qty, now_iso()))
+        log_audit(conn, user, "material_created", "material", cur.lastrowid,
+                  f"{name}, {unit}", project_id=current["id"])
     h.send_json({"id": cur.lastrowid}, status=201)
 
 
@@ -3027,28 +3046,28 @@ def price_book_create(h, conn):
     section = str(body.get("section") or "").strip()[:100]
     note = str(body.get("note") or "").strip()[:500]
     try:
-        cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
-                           " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                           (user["company_id"], name, unit, qty, price, section, note, now_iso()))
+        with write_transaction(conn):
+            cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
+                               " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                               (user["company_id"], name, unit, qty, price, section, note, now_iso()))
+            log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
+                      f"В справочник: «{name}» {unit} × {fmt_money(price)}")
     except sqlite3.IntegrityError:
         raise ApiError(400, "Такая позиция (наименование + единица) уже есть в справочнике")
-    log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
-              f"В справочник: «{name}» {unit} × {fmt_money(price)}")
-    conn.commit()
     h.send_json({"id": cur.lastrowid}, status=201)
 
 
 @route("DELETE", r"/api/price-book/(?P<bid>\d+)")
 def price_book_delete(h, conn, bid):
     user = h.require_user(conn, "owner")
-    row = conn.execute("SELECT * FROM price_book WHERE id=? AND company_id=?",
-                       (int(bid), user["company_id"])).fetchone()
-    if not row:
-        raise ApiError(404, "Позиция справочника не найдена")
-    conn.execute("DELETE FROM price_book WHERE id=?", (row["id"],))
-    log_audit(conn, user, "price_book_deleted", "price_book", row["id"],
-              f"Удалено из справочника: «{row['name']}»")
-    conn.commit()
+    with write_transaction(conn):
+        row = conn.execute("SELECT * FROM price_book WHERE id=? AND company_id=?",
+                           (int(bid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Позиция справочника не найдена")
+        conn.execute("DELETE FROM price_book WHERE id=?", (row["id"],))
+        log_audit(conn, user, "price_book_deleted", "price_book", row["id"],
+                  f"Удалено из справочника: «{row['name']}»")
     h.send_json({"ok": True})
 
 
