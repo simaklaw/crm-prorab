@@ -317,7 +317,13 @@ CREATE TABLE IF NOT EXISTS project_files (
   kind TEXT NOT NULL CHECK (kind IN ('plan','model3d','photo','doc')),
   name TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '',
   size_bytes INTEGER NOT NULL, data BLOB NOT NULL,
-  created_by INTEGER, created_at TEXT NOT NULL
+  created_by INTEGER, created_at TEXT NOT NULL,
+  report_id INTEGER REFERENCES reports(id)
+);
+CREATE TABLE IF NOT EXISTS report_photo_batches (
+  id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL REFERENCES reports(id),
+  request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at TEXT NOT NULL,
+  UNIQUE (report_id, request_id)
 );
 CREATE TABLE IF NOT EXISTS snags (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -400,6 +406,8 @@ _MIGRATIONS = [
     ("reports", "accepted_name_snapshot", "TEXT"),
     ("reports", "accepted_unit_snapshot", "TEXT"),
     ("reports", "request_id", "TEXT"),
+    ("project_files", "report_id", "INTEGER REFERENCES reports(id)"),
+    ("project_files", "upload_request_id", "TEXT"),
     ("documents", "company_name_snapshot", "TEXT"),
     ("documents", "company_inn_snapshot", "TEXT"),
     ("documents", "customer_name_snapshot", "TEXT"),
@@ -425,6 +433,7 @@ def ensure_columns(conn):
         cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
         if col not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_project_files_report ON project_files(report_id, id)")
     # Старые сессии без срока: выдаём им срок 7 дней от создания, а не бессрочный вход.
     try:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)")]
@@ -1107,6 +1116,19 @@ def project_detail(h, conn, pid):
         "JOIN estimate_items e ON e.id=t.estimate_item_id JOIN users u ON u.id=r.author_id "
         "LEFT JOIN users dec ON dec.id=r.decided_by "
         "WHERE t.project_id=? ORDER BY r.id DESC", (pid,))]
+    report_ids = [r["id"] for r in reports]
+    if report_ids:
+        marks = ",".join("?" for _ in report_ids)
+        photo_rows = conn.execute(
+            f"SELECT id, report_id, name, size_bytes, created_at FROM project_files "
+            f"WHERE report_id IN ({marks}) ORDER BY id", report_ids).fetchall()
+        photos_by_report = {}
+        for photo in photo_rows:
+            photos_by_report.setdefault(photo["report_id"], []).append(dict(photo))
+        for report in reports:
+            report["photos"] = photos_by_report.get(report["id"], [])
+    else:
+        photos_by_report = {}
     docs = []
     for r in conn.execute("SELECT * FROM documents WHERE project_id=? ORDER BY id", (pid,)):
         d = dict(r)
@@ -1575,16 +1597,126 @@ def create_report(h, conn):
     h.send_json({"id": cur.lastrowid, "status": "submitted", "idempotent": False})
 
 
+
+@route("POST", r"/api/reports/(?P<rid>\\d+)/photos")
+def upload_report_photos(h, conn, rid):
+    user = h.require_user(conn)
+    body = h.json_body()
+    photos = body.get("photos")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
+        raise ApiError(400, "Нужен корректный идентификатор загрузки фотографий")
+    if not isinstance(photos, list) or not photos or len(photos) > 8:
+        raise ApiError(400, "К одному отчёту можно приложить от 1 до 8 фотографий за раз")
+    report = conn.execute(
+        "SELECT r.*, t.project_id, p.company_id FROM reports r "
+        "JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
+        "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
+    if not report:
+        raise ApiError(404, "Отчёт не найден")
+    if user["role"] == "foreman" and report["author_id"] != user["id"]:
+        raise ApiError(403, "Можно прикладывать фотографии только к собственным отчётам")
+    if user["role"] not in ("owner", "foreman"):
+        raise ApiError(403, "Недостаточно прав")
+    decoded = []
+    total_bytes = 0
+    digest = hashlib.sha256()
+    allowed = {
+        ".jpg": ("image/jpeg", lambda b: b.startswith(b"\\xff\\xd8\\xff")),
+        ".jpeg": ("image/jpeg", lambda b: b.startswith(b"\\xff\\xd8\\xff")),
+        ".png": ("image/png", lambda b: b.startswith(b"\\x89PNG\\r\\n\\x1a\\n")),
+        ".webp": ("image/webp", lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WEBP"),
+    }
+    for item in photos:
+        if not isinstance(item, dict):
+            raise ApiError(400, "Некорректная запись фотографии")
+        filename = str(item.get("filename") or "photo.jpg").replace("\\\\", "/").split("/")[-1][:180]
+        ext = Path(filename).suffix.lower()
+        if ext not in allowed:
+            raise ApiError(400, "Поддерживаются только фотографии JPG, PNG и WebP")
+        try:
+            data = base64.b64decode(item.get("content_b64") or "", validate=True)
+        except Exception:
+            raise ApiError(400, "Не удалось прочитать одну из фотографий")
+        if not data or len(data) > 5 * 1024 * 1024:
+            raise ApiError(413, "Каждая фотография должна быть не пустой и не больше 5 МБ")
+        mime, signature_ok = allowed[ext]
+        if not signature_ok(data):
+            raise ApiError(400, f"Файл «{filename}» не соответствует формату изображения")
+        total_bytes += len(data)
+        if total_bytes > 16 * 1024 * 1024:
+            raise ApiError(413, "Общий размер фотографий не должен превышать 16 МБ")
+        digest.update(filename.encode("utf-8"))
+        digest.update(b"\\0")
+        digest.update(data)
+        decoded.append((filename, mime, data))
+    fingerprint = digest.hexdigest()
+    with write_transaction(conn):
+        fresh = conn.execute(
+            "SELECT r.*, t.project_id, p.company_id FROM reports r "
+            "JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
+            "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
+        if not fresh:
+            raise ApiError(404, "Отчёт не найден")
+        if user["role"] == "foreman" and fresh["author_id"] != user["id"]:
+            raise ApiError(403, "Можно прикладывать фотографии только к собственным отчётам")
+        existing_batch = conn.execute(
+            "SELECT fingerprint FROM report_photo_batches WHERE report_id=? AND request_id=?",
+            (int(rid), request_id)).fetchone()
+        if existing_batch:
+            if existing_batch["fingerprint"] != fingerprint:
+                raise ApiError(409, "Идентификатор загрузки уже использован для других фотографий")
+            existing = conn.execute(
+                "SELECT id, report_id, name, size_bytes, created_at FROM project_files "
+                "WHERE report_id=? AND upload_request_id=? ORDER BY id",
+                (int(rid), request_id)).fetchall()
+            h.send_json({"photos": [dict(x) for x in existing], "idempotent": True})
+            return
+        current_count = conn.execute(
+            "SELECT COUNT(*) c FROM project_files WHERE report_id=?", (int(rid),)).fetchone()["c"]
+        if current_count + len(decoded) > 8:
+            raise ApiError(409, "К отчёту можно приложить не более 8 фотографий")
+        conn.execute(
+            "INSERT INTO report_photo_batches (report_id, request_id, fingerprint, created_at) "
+            "VALUES (?,?,?,?)", (int(rid), request_id, fingerprint, now_iso()))
+        ids = []
+        for filename, mime, data in decoded:
+            cur = conn.execute(
+                "INSERT INTO project_files (project_id, company_id, kind, name, mime, size_bytes, "
+                "data, created_by, created_at, report_id, upload_request_id) "
+                "VALUES (?,?, 'photo', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (fresh["project_id"], user["company_id"], filename, mime, len(data),
+                 data, user["id"], now_iso(), int(rid), request_id))
+            ids.append(cur.lastrowid)
+        log_audit(conn, user, "report_photos_uploaded", "report", int(rid),
+                  f"Добавлено фотографий: {len(ids)}", project_id=fresh["project_id"])
+        rows = conn.execute(
+            "SELECT id, report_id, name, size_bytes, created_at FROM project_files "
+            "WHERE id IN (" + ",".join("?" for _ in ids) + ") ORDER BY id", ids).fetchall()
+    h.send_json({"photos": [dict(x) for x in rows], "idempotent": False}, status=201)
+
+
 @route("GET", r"/api/my/reports")
 def my_reports(h, conn):
     user = h.require_user(conn, "foreman")
-    rows = conn.execute(
+    rows = [dict(r) for r in conn.execute(
         "SELECT r.*, COALESCE(r.accepted_name_snapshot, e.name) item_name, "
         "COALESCE(r.accepted_unit_snapshot, e.unit) unit, p.name project_name "
         "FROM reports r JOIN tasks t ON t.id=r.task_id "
         "JOIN estimate_items e ON e.id=t.estimate_item_id JOIN projects p ON p.id=t.project_id "
-        "WHERE r.author_id=? ORDER BY r.id DESC", (user["id"],)).fetchall()
-    h.send_json({"reports": [dict(r) for r in rows]})
+        "WHERE r.author_id=? ORDER BY r.id DESC", (user["id"],))]
+    if rows:
+        ids = [r["id"] for r in rows]
+        marks = ",".join("?" for _ in ids)
+        photos = conn.execute(
+            f"SELECT id, report_id, name, size_bytes, created_at FROM project_files "
+            f"WHERE report_id IN ({marks}) ORDER BY id", ids).fetchall()
+        grouped = {}
+        for photo in photos:
+            grouped.setdefault(photo["report_id"], []).append(dict(photo))
+        for report in rows:
+            report["photos"] = grouped.get(report["id"], [])
+    h.send_json({"reports": rows})
 
 
 # ---------- приёмка ----------
