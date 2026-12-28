@@ -399,6 +399,12 @@ def main():
             expect("waybill-e2e.pdf" in owner.locator("#tab-body").inner_text(),
                    "накладная прикреплена к карточке закупки и отображается в интерфейсе")
 
+            owner.click("[data-supplier-history]")
+            owner.wait_for_selector("#supplier-history-close")
+            expect("С доставкой:" in owner.locator(".overlay").inner_text(),
+                   "история поставщика показывает цену материала с учётом доставки")
+            owner.click("#supplier-history-close")
+
             received_stock = owner.evaluate("""async () => {
                 const d = await (await fetch('/api/projects/1/materials')).json();
                 return Object.fromEntries(d.materials.map(m => [m.name, {
