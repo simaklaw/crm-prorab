@@ -1233,6 +1233,15 @@ class TenantIsolationTests(unittest.TestCase):
         })
         self.assertEqual(status, 200, batch)
         invoice = next(x for x in batch["documents"] if x["kind"] == "invoice")
+        status, material = self.owner2.json("POST", f"/api/projects/{pid}/materials", {
+            "name": "Материал для проверки архива", "unit": "шт",
+        })
+        self.assertEqual(status, 201, material)
+        status, file_row = self.owner2.json("POST", f"/api/projects/{pid}/files", {
+            "filename": "archive-plan.pdf", "mime": "application/pdf",
+            "content_b64": base64.b64encode(b"archive test plan").decode("ascii"),
+        })
+        self.assertEqual(status, 201, file_row)
 
         status, archived = self.owner2.json("POST", f"/api/projects/{pid}/archive", {
             "reason": "Работы завершены, объект закрыт",
@@ -1254,6 +1263,42 @@ class TenantIsolationTests(unittest.TestCase):
         status, payload = self.owner2.json("PATCH", f"/api/projects/{pid}", {
             "name": "Переименовать архив", "address": "Новый адрес",
         })
+        self.assertEqual(status, 409, payload)
+
+        # Legacy and less frequently used mutation routes are guarded by SQLite triggers too.
+        status, payload = self.foreman2.json("POST", "/api/reports", {
+            "task_id": task["id"], "qty": "1", "comment": "После архивации",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("POST", f"/api/projects/{pid}/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+            "due_date": "2027-03-20", "plan_qty": "1",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("POST", f"/api/projects/{pid}/shifts", {
+            "user_id": self.foreman2_id, "work_date": "2026-12-28",
+            "start_time": "08:00", "end_time": "17:00",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("POST", f"/api/projects/{pid}/time-entries", {
+            "user_id": self.foreman2_id, "work_date": "2026-12-28",
+            "minutes": 60, "kind": "work",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("POST", f"/api/projects/{pid}/materials/{material['id']}/moves", {
+            "move_type": "in", "qty": "1", "request_id": "archive_stock_in_01",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("POST", f"/api/projects/{pid}/files", {
+            "filename": "late.pdf", "mime": "application/pdf",
+            "content_b64": base64.b64encode(b"late file").decode("ascii"),
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("POST", "/api/snags", {
+            "file_id": file_row["id"], "x": 0.5, "y": 0.5, "title": "Поздний дефект",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("DELETE", f"/api/files/{file_row['id']}")
         self.assertEqual(status, 409, payload)
 
         # Existing invoice and its financial history remain available; payments are still allowed.
