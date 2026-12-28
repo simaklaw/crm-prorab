@@ -169,6 +169,16 @@ class TenantIsolationTests(unittest.TestCase):
             (company_id, username, name, role, salt, server.hash_password(password, salt)))
         return cur.lastrowid
 
+    def setUp(self):
+        # Каждый тест получает независимую сметную позицию: распределение задач
+        # одного сценария не должно расходовать объём другого сценария.
+        status, item = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/estimate/manual", {
+                "name": "Изолированная позиция теста", "unit": "шт",
+                "qty": "10", "price": "100"})
+        self.assertEqual(status, 201, item)
+        self.item2_id = item["id"]
+
     def _new_accepted_report(self, comment):
         # Каждый тест получает отдельную задачу, чтобы не расходовать общий
         # лимит плана тестовой задачи из setUpClass.
