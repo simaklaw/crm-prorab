@@ -4,6 +4,8 @@
 компаний в приложении нет. Все проверяемые операции выполняются через API.
 """
 import base64
+import io
+import zipfile
 import secrets
 import sqlite3
 import subprocess
@@ -1343,12 +1345,83 @@ class TenantIsolationTests(unittest.TestCase):
         })
         self.assertEqual(status, 409, payload)
         status, payment = self.owner2.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount_kop": 10000, "paid_date": "2026-12-28",
-            "method": "bank", "comment": "Оплата после архивации",
+            "amount_kop": 3000, "paid_date": "2026-12-28",
+            "method": "bank", "comment": "Первая частичная оплата",
             "request_id": "archive_payment_01",
         })
         self.assertEqual(status, 201, payment)
-        self.assertEqual(payment["paid_kop"], 10000)
+        self.assertEqual(payment["paid_kop"], 3000)
+        self.assertEqual(payment["debt_kop"], 7000)
+        self.assertEqual(payment["payment_status"], "partial")
+
+        # Повтор того же request_id не должен создавать вторую запись оплаты.
+        status, repeated = self.owner2.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount_kop": 3000, "paid_date": "2026-12-28",
+            "method": "bank", "comment": "Первая частичная оплата",
+            "request_id": "archive_payment_01",
+        })
+        self.assertEqual(status, 200, repeated)
+        self.assertTrue(repeated["idempotent"])
+        self.assertEqual(repeated["paid_kop"], 3000)
+
+        status, payment2 = self.owner2.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount_kop": 2000, "paid_date": "2026-12-29",
+            "method": "cash", "comment": "Вторая частичная оплата",
+            "request_id": "archive_payment_02",
+        })
+        self.assertEqual(status, 201, payment2)
+        self.assertEqual(payment2["paid_kop"], 5000)
+        self.assertEqual(payment2["debt_kop"], 5000)
+        self.assertEqual(payment2["payment_status"], "partial")
+
+        status, overpay = self.owner2.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount_kop": 5001, "paid_date": "2026-12-30",
+            "method": "bank", "comment": "Попытка переплаты",
+            "request_id": "archive_payment_03",
+        })
+        self.assertEqual(status, 400, overpay)
+
+        status, payments = self.owner2.json("GET", f"/api/documents/{invoice['id']}/payments")
+        self.assertEqual(status, 200, payments)
+        self.assertEqual(len(payments["payments"]), 2)
+        self.assertEqual(payments["paid_kop"], 5000)
+        self.assertEqual(payments["debt_kop"], 5000)
+        self.assertEqual(payments["payment_status"], "partial")
+
+        # Экспорт и печатная форма доступны в архиве и сохраняют реквизиты документа.
+        status, registry_bytes = self.owner2.request("GET", f"/api/projects/{pid}/documents/export.csv")
+        self.assertEqual(status, 200)
+        registry = registry_bytes.decode("utf-8-sig")
+        self.assertIn(invoice["number"], registry)
+        self.assertIn("50,00", registry)
+        status, print_bytes = self.owner2.request("GET", f"/documents/{invoice['id']}/print")
+        self.assertEqual(status, 200)
+        self.assertIn(invoice["number"], print_bytes.decode("utf-8"))
+
+        # Резервная копия должна сохранить архивные реквизиты, оплаты и BLOB-вложение.
+        status, backup_bytes = self.owner2.request("GET", "/api/admin/backup.zip")
+        self.assertEqual(status, 200)
+        backup_db = Path(self.tmp) / "archived-project-backup.sqlite3"
+        with zipfile.ZipFile(io.BytesIO(backup_bytes)) as archive:
+            backup_db.write_bytes(archive.read("crm.sqlite3"))
+        restored_db = sqlite3.connect(backup_db)
+        try:
+            archived_row = restored_db.execute(
+                "SELECT archived_at, archived_by, archive_reason FROM projects WHERE id=?",
+                (pid,)).fetchone()
+            self.assertTrue(archived_row[0])
+            self.assertEqual(archived_row[1], self.owner2_id)
+            self.assertEqual(archived_row[2], "Работы завершены, объект закрыт")
+            self.assertEqual(restored_db.execute(
+                "SELECT COALESCE(SUM(amount_kop),0) FROM invoice_payments WHERE document_id=?",
+                (invoice["id"],)).fetchone()[0], 5000)
+            self.assertEqual(restored_db.execute(
+                "SELECT data FROM project_files WHERE id=?", (file_row["id"],)).fetchone()[0],
+                b"archive test plan")
+            self.assertEqual(restored_db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(restored_db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        finally:
+            restored_db.close()
 
         status, overview = self.owner2.json("GET", "/api/overview")
         self.assertEqual(status, 200, overview)
@@ -1364,6 +1437,39 @@ class TenantIsolationTests(unittest.TestCase):
             "name": "Работа после восстановления", "unit": "шт", "qty": "1", "price": "10",
         })
         self.assertEqual(status, 201, item2)
+        status, task2 = self.owner2.json("POST", f"/api/projects/{pid}/tasks", {
+            "estimate_item_id": item2["id"], "assignee_id": self.foreman2_id,
+            "due_date": "2027-03-25", "plan_qty": "1",
+        })
+        self.assertEqual(status, 200, task2)
+        status, report2 = self.foreman2.json("POST", "/api/reports", {
+            "task_id": task2["id"], "qty": "1", "comment": "Новая работа после восстановления",
+        })
+        self.assertIn(status, (200, 201), report2)
+        status, decision2 = self.owner2.json("POST", f"/api/reports/{report2['id']}/decision", {
+            "action": "accept", "comment": "Принято после восстановления",
+        })
+        self.assertEqual(status, 200, decision2)
+        status, batch2 = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "restore_docs_0001", "lines": [{"report_id": report2["id"]}],
+        })
+        self.assertEqual(status, 200, batch2)
+        invoice2 = next(x for x in batch2["documents"] if x["kind"] == "invoice")
+
+        # На активном объекте аннулирование разрешено, а выставленный объём пересчитывается.
+        status, voided = self.owner2.json("POST", f"/api/documents/{invoice2['id']}/void", {
+            "reason": "Проверка аннулирования после восстановления",
+        })
+        self.assertEqual(status, 200, voided)
+        status, voided_invoice = self.owner2.json("GET", f"/api/documents/{invoice2['id']}")
+        self.assertEqual(status, 200, voided_invoice)
+        self.assertEqual(voided_invoice["document"]["status"], "voided")
+        status, batch3 = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "restore_docs_0002", "lines": [{"report_id": report2["id"]}],
+        })
+        self.assertEqual(status, 200, batch3)
+        invoice3 = next(x for x in batch3["documents"] if x["kind"] == "invoice")
+        self.assertEqual(invoice3["total_kop"], 1000)
 
     def test_project_archive_rolls_back_if_audit_insert_fails(self):
         status, project = self.owner2.json("POST", "/api/projects", {
