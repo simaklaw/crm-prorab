@@ -30,7 +30,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from db import connect as _connect_db
-from auth import hash_password, public_user, session_is_expired, verify_password
+from auth import hash_password, public_user, verify_password
+from auth_sessions import create_session, load_session_user, revoke_session, revoke_user_sessions
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -678,16 +679,7 @@ class Handler(BaseHTTPRequestHandler):
         morsel = cookie.get("crm_session")
         if not morsel:
             return None
-        row = conn.execute(
-            "SELECT u.*, s.expires_at AS session_expires_at FROM sessions s "
-            "JOIN users u ON u.id = s.user_id WHERE s.token=?",
-            (morsel.value,)).fetchone()
-        if row and session_is_expired(row["session_expires_at"]):
-            # Поддерживаем ISO-формат и legacy datetime SQLite; некорректный срок закрывает доступ.
-            conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
-            conn.commit()
-            return None
-        return dict(row) if row else None
+        return load_session_user(conn, morsel.value)
 
     def require_user(self, conn, role=None):
         user = self.current_user(conn)
@@ -841,8 +833,7 @@ def login(h, conn):
         raise ApiError(403, "Учётная запись отключена. Обратитесь к владельцу компании.")
     _login_failures.pop(username, None)
     token = secrets.token_urlsafe(32)
-    conn.execute("INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?,?,?,?)",
-                 (token, row["id"], now_iso(), _session_expiry_iso()))
+    create_session(conn, row["id"], token, now_iso(), _session_expiry_iso())
     conn.commit()
     h.send_json({"user": public_user(row)}, headers={
         "Set-Cookie": f"crm_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"})
@@ -863,7 +854,7 @@ def change_password(h, conn):
     conn.execute("UPDATE users SET salt=?, password_hash=? WHERE id=?",
                  (salt, hash_password(new, salt), user["id"]))
     # Все сессии пользователя завершаются: вход нужно повторить новым паролем.
-    conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+    revoke_user_sessions(conn, user["id"])
     log_audit(conn, user, "password_changed", "user", user["id"], "Пароль изменён, сессии завершены")
     conn.commit()
     h.send_json({"ok": True}, headers={"Set-Cookie": "crm_session=; Path=/; HttpOnly; Max-Age=0"})
@@ -874,7 +865,7 @@ def logout(h, conn):
     cookie = SimpleCookie(h.headers.get("Cookie") or "")
     m = cookie.get("crm_session")
     if m:
-        conn.execute("DELETE FROM sessions WHERE token=?", (m.value,))
+        revoke_session(conn, m.value)
         conn.commit()
     h.send_json({"ok": True}, headers={"Set-Cookie": "crm_session=; Path=/; HttpOnly; Max-Age=0"})
 
@@ -890,7 +881,7 @@ def me(h, conn):
         cookie = SimpleCookie(h.headers.get("Cookie") or "")
         morsel = cookie.get("crm_session")
         if morsel:
-            conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
+            revoke_session(conn, morsel.value)
             conn.commit()
         h.send_json({"user": None})
         return
