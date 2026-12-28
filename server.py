@@ -3406,14 +3406,73 @@ def decide_purchase_request(h, conn, rid):
             raise ApiError(404, "Заявка не найдена")
         if request["status"] != "pending":
             raise ApiError(409, "Заявка уже рассмотрена")
+        adjustment_note = ""
+        if action == "approve" and "items" in body:
+            items = body.get("items")
+            if not isinstance(items, list) or not items or len(items) > 50:
+                raise ApiError(400, "Для корректировки укажите от 1 до 50 позиций")
+            prepared, seen = [], set()
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ApiError(400, "Некорректная позиция заявки")
+                try:
+                    material_id = int(item.get("material_id"))
+                except (TypeError, ValueError):
+                    raise ApiError(400, "Выберите материал из склада объекта")
+                if material_id in seen:
+                    raise ApiError(400, "Один материал нельзя указывать в заявке дважды")
+                seen.add(material_id)
+                material = conn.execute(
+                    "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+                    (material_id, request["project_id"], user["company_id"])).fetchone()
+                if not material:
+                    raise ApiError(404, "Материал не найден на этом объекте")
+                qty = qty_to_milli(item.get("qty"), "Количество")
+                if qty > 10 ** 12:
+                    raise ApiError(400, "Количество слишком большое")
+                prepared.append((material, qty))
+            before = [{
+                "material_id": row["material_id"], "name": row["name_snapshot"],
+                "qty_milli": row["qty_milli"],
+            } for row in conn.execute(
+                "SELECT * FROM purchase_request_lines WHERE request_id=? ORDER BY id",
+                (request["id"],)).fetchall()]
+            after = [{
+                "material_id": material["id"], "name": material["name"], "qty_milli": qty,
+            } for material, qty in prepared]
+            if before != after:
+                conn.execute("DELETE FROM purchase_request_lines WHERE request_id=?", (request["id"],))
+                for material, qty in prepared:
+                    conn.execute(
+                        "INSERT INTO purchase_request_lines (request_id, material_id, name_snapshot, unit_snapshot, qty_milli) "
+                        "VALUES (?,?,?,?,?)",
+                        (request["id"], material["id"], material["name"], material["unit"], qty))
+                adjustment_note = " Корректировка позиций: " + json.dumps(
+                    {"before": before, "after": after}, ensure_ascii=False, separators=(",", ":"))[:2500]
+        if action == "approve" and "need_by" in body:
+            need_by = valid_date_str(body.get("need_by"), "Дата необходимости")
+            if need_by != request["need_by"]:
+                adjustment_note += f" Срок изменён: {request['need_by']} → {need_by}."
+                conn.execute("UPDATE purchase_requests SET need_by=? WHERE id=?",
+                             (need_by, request["id"]))
+        if action == "approve" and "request_comment" in body:
+            revised_comment = str(body.get("request_comment") or "").strip()[:1000]
+            if revised_comment != request["comment"]:
+                adjustment_note += " Комментарий заявки скорректирован."
+                conn.execute("UPDATE purchase_requests SET comment=? WHERE id=?",
+                             (revised_comment, request["id"]))
         status = "approved" if action == "approve" else "rejected"
         conn.execute(
             "UPDATE purchase_requests SET status=?, decision_by=?, decided_at=?, decision_comment=?, updated_at=? WHERE id=?",
             (status, user["id"], now_iso(), comment, now_iso(), request["id"]))
         log_audit(conn, user, "purchase_request_" + action, "purchase_request", request["id"],
-                  ("Заявка согласована" if action == "approve" else "Заявка отклонена: " + comment),
+                  ("Заявка согласована." + adjustment_note if action == "approve"
+                   else "Заявка отклонена: " + comment),
                   project_id=request["project_id"])
-    h.send_json({"ok": True, "status": status})
+        approved_row = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id=?", (request["id"],)).fetchone()
+        response_request = _purchase_payload(conn, approved_row)
+    h.send_json({"ok": True, "status": status, "request": response_request})
 
 
 @route("PATCH", r"/api/purchase-requests/(?P<rid>\d+)/order")
