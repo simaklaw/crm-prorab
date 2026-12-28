@@ -1047,8 +1047,19 @@ def project_detail(h, conn, pid):
     if not p:
         raise ApiError(404, "Объект не найден")
     est_kop, inv_kop, acc_kop, unb_kop, paid_kop, variance_kop = project_totals(conn, pid)
-    items = [dict(r, amount_kop=line_amount_kop(r["qty_milli"], r["price_kop"]))
-             for r in conn.execute("SELECT * FROM estimate_items WHERE project_id=? ORDER BY id", (pid,))]
+    items = []
+    for r in conn.execute("SELECT * FROM estimate_items WHERE project_id=? ORDER BY id", (pid,)):
+        planned = conn.execute(
+            "SELECT COALESCE(SUM(plan_milli),0) total FROM tasks WHERE estimate_item_id=?",
+            (r["id"],)).fetchone()["total"]
+        accepted = conn.execute(
+            "SELECT COALESCE(SUM(rep.accepted_milli),0) total FROM reports rep "
+            "JOIN tasks t ON t.id=rep.task_id WHERE t.estimate_item_id=? AND rep.status='accepted'",
+            (r["id"],)).fetchone()["total"]
+        items.append({**dict(r),
+            "amount_kop": line_amount_kop(r["qty_milli"], r["price_kop"]),
+            "planned_milli": planned, "accepted_milli": accepted,
+            "available_plan_milli": r["qty_milli"] - planned})
     tasks = []
     for t in conn.execute(
             "SELECT t.*, e.name item_name, e.unit, e.price_kop, u.name assignee_name "
@@ -1198,8 +1209,10 @@ def edit_item(h, conn, iid):
     fields, values = [], []
     if "price" in body:
         fields.append("price_kop=?"); values.append(price_to_kop(body["price"]))
+    new_qty_milli = None
     if "qty" in body:
-        fields.append("qty_milli=?"); values.append(qty_to_milli(body["qty"]))
+        new_qty_milli = qty_to_milli(body["qty"])
+        fields.append("qty_milli=?"); values.append(new_qty_milli)
     if "name" in body:
         if not str(body["name"]).strip():
             raise ApiError(400, "Наименование обязательно")
@@ -1219,6 +1232,19 @@ def edit_item(h, conn, iid):
                 "WHERE e.id=? AND p.company_id=?", (int(iid), user["company_id"])).fetchone()
             if not item:
                 raise ApiError(404, "Позиция не найдена")
+            if new_qty_milli is not None:
+                allocated = conn.execute(
+                    "SELECT COALESCE(SUM(plan_milli),0) total FROM tasks WHERE estimate_item_id=?",
+                    (item["id"],)).fetchone()["total"]
+                accepted = conn.execute(
+                    "SELECT COALESCE(SUM(r.accepted_milli),0) total FROM reports r "
+                    "JOIN tasks t ON t.id=r.task_id WHERE t.estimate_item_id=? AND r.status='accepted'",
+                    (item["id"],)).fetchone()["total"]
+                if new_qty_milli < max(allocated, accepted):
+                    raise ApiError(409,
+                        f"Нельзя уменьшить сметное количество до {fmt_qty(new_qty_milli)}: "
+                        f"распределено по задачам {fmt_qty(allocated)}, принято {fmt_qty(accepted)}. "
+                        "Сначала скорректируйте план работ.")
             conn.execute(f"UPDATE estimate_items SET {', '.join(fields)} WHERE id=?",
                          values + [item["id"]])
             log_audit(conn, user, "estimate_item_edited", "estimate_item", item["id"],
@@ -1313,6 +1339,15 @@ def create_task(h, conn, pid):
                                 (body.get("estimate_item_id"), p["id"])).fetchone()
             if not item:
                 raise ApiError(400, "Выберите позицию сметы")
+            allocated = conn.execute(
+                "SELECT COALESCE(SUM(plan_milli),0) total FROM tasks WHERE estimate_item_id=?",
+                (item["id"],)).fetchone()["total"]
+            available = max(0, item["qty_milli"] - allocated)
+            if plan > available:
+                raise ApiError(400,
+                    f"Нельзя распределить больше сметного объёма: в смете "
+                    f"{fmt_qty(item['qty_milli'])} {item['unit']}, уже распределено "
+                    f"{fmt_qty(allocated)}, доступно {fmt_qty(available)}.")
             foreman = conn.execute(
                 "SELECT * FROM users WHERE id=? AND company_id=? AND role='foreman' AND is_active=1",
                 (body.get("assignee_id"), p["company_id"])).fetchone()
@@ -1513,7 +1548,8 @@ def decide_report(h, conn, rid):
             # authorization lookup; the accepted snapshot must use this fresh state.
             report = conn.execute(
                 "SELECT r.*, t.project_id AS project_id, t.plan_milli AS task_plan_milli, "
-                "e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
+                "e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop, "
+                "e.qty_milli AS estimate_qty_milli "
                 "FROM reports r JOIN tasks t ON t.id=r.task_id "
                 "JOIN projects p ON p.id=t.project_id "
                 "JOIN estimate_items e ON e.id=t.estimate_item_id "
@@ -1549,13 +1585,22 @@ def decide_report(h, conn, rid):
                 accepted_after = accepted_before + accepted
                 if accepted_after > report["task_plan_milli"]:
                     remaining = max(0, report["task_plan_milli"] - accepted_before)
-                    raise ApiError(
-                        400,
+                    raise ApiError(400,
                         f"Нельзя принять объём сверх плана задачи: план "
                         f"{fmt_qty(report['task_plan_milli'])}, уже принято "
-                        f"{fmt_qty(accepted_before)}, доступно для приёмки "
-                        f"{fmt_qty(remaining)}. Для дополнительных работ создайте отдельную задачу."
-                    )
+                        f"{fmt_qty(accepted_before)}, доступно {fmt_qty(remaining)}.")
+                item_accepted_before = conn.execute(
+                    "SELECT COALESCE(SUM(r.accepted_milli),0) total FROM reports r "
+                    "JOIN tasks t ON t.id=r.task_id "
+                    "WHERE t.estimate_item_id=? AND r.status='accepted'",
+                    (report["estimate_item_id"],)).fetchone()["total"]
+                if item_accepted_before + accepted > report["estimate_qty_milli"]:
+                    remaining = max(0, report["estimate_qty_milli"] - item_accepted_before)
+                    raise ApiError(400,
+                        f"Нельзя принять больше количества позиции сметы: в смете "
+                        f"{fmt_qty(report['estimate_qty_milli'])}, уже принято по всем задачам "
+                        f"{fmt_qty(item_accepted_before)}, доступно {fmt_qty(remaining)}. "
+                        "Для дополнительных работ добавьте отдельную позицию сметы.")
                 conn.execute("UPDATE reports SET status='accepted', accepted_milli=?, accepted_price_kop=?,"
                              " accepted_name_snapshot=?, accepted_unit_snapshot=?, decision_comment=?,"
                              " decided_at=?, decided_by=? WHERE id=?",
