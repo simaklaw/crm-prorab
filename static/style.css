@@ -502,3 +502,15 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(233,109,77,.
   border-radius: 12px; background: #fbf7eb; color: #59491f; line-height: 1.55;
 }
 .project-archive-banner b { color: #453611; }
+
+/* Keep every later component transition inside the reduced-motion preference. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
