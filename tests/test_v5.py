@@ -144,6 +144,44 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, data)
         return rid, [d["id"] for d in data["documents"]], data["documents"]
 
+    def test_doc_batch_fingerprint_migration_preserves_existing_batches(self):
+        # Имитируем базу предыдущей версии: doc_batches существует, но нового
+        # столбца request_fingerprint ещё нет. Миграция должна сохранить строки.
+        db_path = Path(self.tmp) / "legacy_doc_batches.sqlite3"
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.executescript(server.SCHEMA)
+            conn.execute(
+                "INSERT INTO companies (id, name) VALUES (1, 'Старая компания')")
+            conn.execute(
+                "INSERT INTO projects (id, company_id, name) VALUES (1, 1, 'Старый объект')")
+            conn.execute(
+                "INSERT INTO doc_batches (id, project_id, request_id, created_at) "
+                "VALUES (7, 1, 'legacy-batch-0001', '2026-01-01T00:00:00Z')")
+            conn.commit()
+
+            server.ensure_columns(conn)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(doc_batches)")}
+            self.assertIn("request_fingerprint", columns)
+            migrated = conn.execute(
+                "SELECT id, project_id, request_id, created_at, request_fingerprint "
+                "FROM doc_batches WHERE id=7").fetchone()
+            self.assertEqual(
+                tuple(migrated[:4]),
+                (7, 1, "legacy-batch-0001", "2026-01-01T00:00:00Z"))
+            self.assertIsNone(migrated["request_fingerprint"])
+
+            # Повторный запуск миграции безопасен и не меняет историческую запись.
+            server.ensure_columns(conn)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM doc_batches").fetchone()[0], 1)
+            self.assertIsNone(conn.execute(
+                "SELECT request_fingerprint FROM doc_batches WHERE id=7"
+            ).fetchone()["request_fingerprint"])
+        finally:
+            conn.close()
+
     def test_document_batch_idempotency_rejects_changed_payload(self):
         rid, doc_ids, docs = self._accepted_report_and_docs("idemdoc")
         original = {"request_id": "req- idemdoc-0001".replace(" ", ""),
