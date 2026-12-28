@@ -273,10 +273,95 @@ def main():
                    and stock_state[0]["outstanding_milli"] == 3000,
                    "частичный возврат уменьшил только остаток выбранной выдачи")
 
+            # Второй материал нужен для проверки многопозиционной заявки снабжения.
+            owner.click("#mat-btn")
+            owner.wait_for_selector("#mat-form")
+            owner.fill('#mat-form input[name="name"]', "Крепёж для E2E")
+            owner.fill('#mat-form input[name="unit"]', "шт")
+            owner.click('#mat-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            material_ids = owner.evaluate("""async () => {
+                const d = await (await fetch('/api/projects/1/materials')).json();
+                return Object.fromEntries(d.materials.map(m => [m.name, m.id]));
+            }""")
+            material2_id = material_ids["Крепёж для E2E"]
+            expect(material2_id != material_id, "на объекте заведён второй материал для заявки")
+
             # --- прораб на телефоне 390px ---
             foreman.goto(BASE)
             foreman.click("#demo-foreman")
             foreman.wait_for_selector("h1:has-text('Мои задачи')")
+
+            # Прораб собирает две позиции в одну заявку из мобильного интерфейса.
+            foreman.wait_for_selector("button[data-foreman-purchase-request]")
+            foreman.click("button[data-foreman-purchase-request]")
+            foreman.wait_for_selector("#purchase-request-form")
+            foreman.locator("#purchase-request-lines .purchase-line-editor").first.locator(
+                'input[name="qty"]').fill("3")
+            foreman.click("#purchase-request-add-line")
+            expect(foreman.locator("#purchase-request-lines .purchase-line-editor").count() == 2,
+                   "форма заявки позволяет добавить несколько материалов")
+            foreman.locator("#purchase-request-lines .purchase-line-editor").nth(1).locator(
+                'select[name="material_id"]').select_option(value=str(material2_id))
+            foreman.locator("#purchase-request-lines .purchase-line-editor").nth(1).locator(
+                'input[name="qty"]').fill("5")
+            foreman.fill('#purchase-request-form input[name="need_by"]', "2027-01-16")
+            foreman.fill('#purchase-request-form input[name="comment"]', "Комплект материалов на объект")
+            foreman.click('#purchase-request-form button[type="submit"]')
+            foreman.wait_for_selector(".toast")
+            foreman.wait_for_function("() => document.querySelector('h1')?.textContent.includes('Мои задачи')")
+            expect("Заявка №" in foreman.locator("main").inner_text(),
+                   "после отправки прораб возвращается в свой кабинет и видит заявку")
+
+            # Владелец корректирует первую позицию, согласует заявку и оформляет заказ.
+            owner.goto(BASE + "/#/project/1")
+            owner.wait_for_selector("h1:has-text('Дом')")
+            owner.click('[data-tab="stock"]')
+            owner.wait_for_selector("[data-purchase-approve]")
+            owner.click("[data-purchase-approve]")
+            owner.wait_for_selector("#purchase-approve-form")
+            expect(owner.locator("#purchase-approve-lines .purchase-line-editor").count() == 2,
+                   "владелец видит обе позиции заявки")
+            owner.locator("#purchase-approve-lines .purchase-line-editor").first.locator(
+                'input[name="qty"]').fill("2")
+            owner.fill('#purchase-approve-form input[name="need_by"]', "2027-01-17")
+            owner.click('#purchase-approve-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("[data-purchase-order]")
+            owner.click("[data-purchase-order]")
+            owner.wait_for_selector("#purchase-order-form")
+            owner.fill('#purchase-order-form input[name="supplier"]', "ООО Поставщик E2E")
+            owner.fill('#purchase-order-form input[name="order_number"]', "E2E-PO-001")
+            owner.fill('#purchase-order-form input[name="expected_delivery"]', "2027-01-18")
+            owner.click('#purchase-order-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("[data-purchase-receive]")
+            owner.click("[data-purchase-receive]")
+            owner.wait_for_selector("#purchase-receive-form")
+            owner.fill('#purchase-receive-form input[name="qty"]', "2")
+            owner.fill('#purchase-receive-form input[name="price"]', "100")
+            owner.click('#purchase-receive-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            owner.wait_for_selector("[data-purchase-receive]")
+            owner.click("[data-purchase-receive]")
+            owner.wait_for_selector("#purchase-receive-form")
+            owner.fill('#purchase-receive-form input[name="qty"]', "5")
+            owner.fill('#purchase-receive-form input[name="price"]', "50")
+            owner.click('#purchase-receive-form button[type="submit"]')
+            owner.wait_for_selector(".toast")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Поставка принята')")
+            received_stock = owner.evaluate("""async () => {
+                const d = await (await fetch('/api/projects/1/materials')).json();
+                return Object.fromEntries(d.materials.map(m => [m.name, {
+                    balance: m.balance_milli, purchased: m.purchased_kop
+                }]));
+            }""")
+            expect(received_stock["Кабель для E2E"]["balance"] == 9000
+                   and received_stock["Кабель для E2E"]["purchased"] == 20000,
+                   "приёмка закупки увеличила остаток кабеля и учла фактическую стоимость")
+            expect(received_stock["Крепёж для E2E"]["balance"] == 5000
+                   and received_stock["Крепёж для E2E"]["purchased"] == 25000,
+                   "вторая позиция заявки отдельно оприходована с её фактической ценой")
 
             # На мобильном экране основные элементы навигации и выхода
             # должны иметь удобную для касания высоту, а не только визуальный размер.
