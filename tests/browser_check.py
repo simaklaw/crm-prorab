@@ -279,7 +279,11 @@ def main():
             owner.fill('#mat-form input[name="name"]', "Крепёж для E2E")
             owner.fill('#mat-form input[name="unit"]', "шт")
             owner.click('#mat-form button[type="submit"]')
-            owner.wait_for_selector(".toast")
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""async () => {
+                const d = await (await fetch('/api/projects/1/materials')).json();
+                return d.materials.some(m => m.name === "Крепёж для E2E");
+            }""")
             material_ids = owner.evaluate("""async () => {
                 const d = await (await fetch('/api/projects/1/materials')).json();
                 return Object.fromEntries(d.materials.map(m => [m.name, m.id]));
