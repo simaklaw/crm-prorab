@@ -144,6 +144,24 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, data)
         return rid, [d["id"] for d in data["documents"]], data["documents"]
 
+    def test_document_batch_idempotency_rejects_changed_payload(self):
+        rid, doc_ids, docs = self._accepted_report_and_docs("idemdoc")
+        original = {"request_id": "req- idemdoc-0001".replace(" ", ""),
+                    "lines": [{"report_id": rid, "price": "100"}]}
+        # Точный повтор возвращает исходную партию без создания новых документов.
+        st, repeated = self.owner.json("POST", "/api/projects/1/documents", original)
+        self.assertEqual(st, 200, repeated)
+        self.assertTrue(repeated["idempotent"])
+        self.assertEqual([d["id"] for d in repeated["documents"]], doc_ids)
+        # Тот же ключ с другой ставкой не должен маскироваться под успешный повтор.
+        changed = {**original, "lines": [{"report_id": rid, "price": "101"}]}
+        st, conflict = self.owner.json("POST", "/api/projects/1/documents", changed)
+        self.assertEqual(st, 409, conflict)
+        self.assertIn("request_id", conflict["error"])
+        st, project = self.owner.json("GET", "/api/projects/1")
+        self.assertEqual(st, 200, project)
+        self.assertEqual(len([d for d in project["documents"] if d["id"] in doc_ids]), 2)
+
     def test_01_payments_partial_paid_and_overpay_blocked(self):
         rid, doc_ids, docs = self._accepted_report_and_docs("pay")
         invoice = [d for d in docs if d["kind"] == "invoice"][0]
