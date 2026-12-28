@@ -1404,7 +1404,7 @@ async function renderStockTab(body, data) {
         <div><b>${esc(x.material_name)}</b><div class="muted small">${esc(x.supplier_name)} · принято ${qty(x.qty_milli)} ${esc(x.material_unit)} · приёмок: ${x.receipt_count}</div></div>
         <div><b>${money(x.average_landed_price_kop)} / ед.</b><div class="muted small">Без доставки: ${money(x.average_supplier_price_kop)} · последняя: ${money(x.last_landed_price_kop)}</div></div>
       </div>`).join("") : '<p class="muted small">Аналитика появится после первых приёмок закупок.</p>'}
-      ${analyticsTruncated ? '<p class="muted small">Показаны данные по последним 1 000 приёмкам.</p>' : ""}
+      ${analytics.length > 100 || analyticsTruncated ? '<p class="muted small">Показаны первые 100 сравнений по последним 1 000 приёмкам.</p>' : ""}
     </details>` : ""}
     <h3>Заявки и закупки</h3>
     ${requests.length ? requests.map(r => `
