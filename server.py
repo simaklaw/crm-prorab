@@ -1292,10 +1292,6 @@ def my_tasks(h, conn):
 def create_report(h, conn):
     user = h.require_user(conn, "foreman")
     body = h.json_body()
-    task = conn.execute("SELECT * FROM tasks WHERE id=? AND assignee_id=?",
-                        (body.get("task_id"), user["id"])).fetchone()
-    if not task:
-        raise ApiError(403, "Можно сдавать работы только по своим задачам")
     qty = qty_to_milli(body.get("qty"))
     if qty > 10 ** 12:
         raise ApiError(400, "Количество слишком большое: проверьте ввод")
@@ -1309,6 +1305,21 @@ def create_report(h, conn):
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            # Повторно проверяем активность автора и назначение задачи уже под
+            # write-lock. Деактивация не должна пересекаться с отправкой отчёта
+            # так, чтобы запрос, начавшийся после неё, всё ещё проходил.
+            active_user = conn.execute(
+                "SELECT id FROM users WHERE id=? AND company_id=? "
+                "AND role='foreman' AND is_active=1",
+                (user["id"], user["company_id"])).fetchone()
+            if not active_user:
+                raise ApiError(403, "Учётная запись отключена. Обратитесь к владельцу компании.")
+            task = conn.execute(
+                "SELECT * FROM tasks WHERE id=? AND assignee_id=?",
+                (body.get("task_id"), user["id"])).fetchone()
+            if not task:
+                raise ApiError(403, "Можно сдавать работы только по своим задачам")
+
             if request_id:
                 existing = conn.execute(
                     "SELECT * FROM reports WHERE request_id=?", (request_id,)).fetchone()
@@ -1340,6 +1351,7 @@ def create_report(h, conn):
                 pass
             raise
     h.send_json({"id": cur.lastrowid, "status": "submitted", "idempotent": False})
+
 
 @route("GET", r"/api/my/reports")
 def my_reports(h, conn):
