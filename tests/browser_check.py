@@ -125,6 +125,19 @@ def main():
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             ok("пустой экран предлагает следующий шаг (загрузить смету)")
 
+            # --- ручное назначение прораба на объект ---
+            owner.click('[data-tab="team"]')
+            owner.wait_for_selector("#project-member-form")
+            expect(owner.locator("#project-member-form select option").count() > 1,
+                   "свободный активный прораб доступен для назначения на объект")
+            owner.locator("#project-member-form select").select_option(index=1)
+            owner.click("#project-member-form button[type=submit]")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Прораб')")
+            expect("Назначен" in owner.locator("#tab-body").inner_text(),
+                   "назначение прораба отображается в команде объекта")
+            owner.click('[data-tab="estimate"]')
+            owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
+
             # --- импорт файла с пустой ценой ---
             owner.click("#import-btn")
             owner.set_input_files("#imp-file", str(ROOT / "examples" / "missing-price.csv"))
