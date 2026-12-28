@@ -450,6 +450,14 @@ function openNewProjectModal() {
 
 async function renderProject(pid) {
   const data = await api(`/api/projects/${pid}`);
+  // Оперативные сигналы собираются из уже существующих рабочих разделов.
+  // Ошибка одного вторичного раздела не должна блокировать открытие объекта.
+  const [stockSnapshot, snagSnapshot] = await Promise.all([
+    api(`/api/projects/${pid}/materials`).catch(() => ({ materials: [] })),
+    api(`/api/projects/${pid}/snags`).catch(() => ({ snags: [] })),
+  ]);
+  const lowStockCount = (stockSnapshot.materials || []).filter(m => m.low_stock).length;
+  const openSnagsCount = (snagSnapshot.snags || []).filter(s => s.status !== "closed").length;
   state.project = data;
   const p = data.project;
   const pendingReports = data.reports.filter(r => r.status === "submitted").length;
@@ -505,6 +513,37 @@ async function renderProject(pid) {
         <div><b>${pendingReports}</b><span>На приёмке</span></div>
       </div>
     </section>
+    <section class="project-attention card" aria-label="Оперативная сводка объекта">
+      <div class="section-heading">
+        <div><h2>Оперативная сводка</h2>
+          <p class="section-subtitle">Сигналы, которые требуют внимания по объекту</p></div>
+      </div>
+      <div class="attention-grid">
+        <button class="attention-item" type="button" data-go-tab="reports">
+          <span class="attention-value ${pendingReports ? "attention-warn" : ""}">${pendingReports}</span>
+          <span class="attention-label">Отчёты на приёмке</span>
+          <span class="attention-hint">Перейти к проверке работ →</span>
+        </button>
+        <button class="attention-item" type="button" data-go-tab="tasks">
+          <span class="attention-value ${overdueTasks ? "attention-danger" : ""}">${overdueTasks}</span>
+          <span class="attention-label">Просроченные задачи</span>
+          <span class="attention-hint">Проверить сроки →</span>
+        </button>
+        <button class="attention-item" type="button" data-go-tab="stock">
+          <span class="attention-value ${lowStockCount ? "attention-warn" : ""}">${lowStockCount}</span>
+          <span class="attention-label">Материалы ниже минимума</span>
+          <span class="attention-hint">Открыть склад →</span>
+        </button>
+        <button class="attention-item" type="button" data-go-tab="plans">
+          <span class="attention-value ${openSnagsCount ? "attention-danger" : ""}">${openSnagsCount}</span>
+          <span class="attention-label">Незакрытые дефекты</span>
+          <span class="attention-hint">Проверить замечания →</span>
+        </button>
+      </div>
+      ${pendingReports + overdueTasks + lowStockCount + openSnagsCount === 0
+        ? `<p class="attention-clear" role="status">Активных сигналов по срокам, приёмке, складу и дефектам нет.</p>`
+        : ""}
+    </section>
     <div class="section-heading project-finance-heading">
       <div><h2>Финансы объекта</h2><p class="section-subtitle">Смета, принятые работы, выставление и оплата</p></div>
     </div>
@@ -543,6 +582,11 @@ async function renderProject(pid) {
   };
   app.querySelectorAll(".tab").forEach(b => b.onclick = () => {
     state.tab = b.dataset.tab; renderProject(pid);
+  });
+  app.querySelectorAll("[data-go-tab]").forEach(b => b.onclick = () => {
+    state.tab = b.dataset.goTab;
+    renderProject(pid);
+    document.querySelector(".project-tabs-heading")?.scrollIntoView({ behavior: "smooth", block: "start" });
   });
   const body = document.getElementById("tab-body");
   if (state.tab === "estimate") renderEstimateTab(body, data);
