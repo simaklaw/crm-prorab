@@ -1201,6 +1201,8 @@ class TenantIsolationTests(unittest.TestCase):
                 conn.close()
 
     def test_paired_act_cannot_void_invoice_with_payments(self):
+        status, before_project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
+        self.assertEqual(status, 200, before_project)
         report_id = self._new_accepted_report("Оплаченный счёт защищён от сторно через акт")
         status, batch = self.owner2.json(
             "POST", f"/api/projects/{self.project2_id}/documents", {
@@ -1242,9 +1244,11 @@ class TenantIsolationTests(unittest.TestCase):
 
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200, project)
-        self.assertEqual(project["invoiced_total_kop"], invoice["total_kop"])
-        self.assertEqual(project["paid_kop"], 5000)
-        self.assertEqual(project["debt_kop"], invoice["total_kop"] - 5000)
+        self.assertEqual(project["invoiced_total_kop"],
+                         before_project["invoiced_total_kop"] + invoice["total_kop"])
+        self.assertEqual(project["paid_kop"], before_project["paid_kop"] + 5000)
+        self.assertEqual(project["debt_kop"],
+                         before_project["debt_kop"] + invoice["total_kop"] - 5000)
 
         conn = sqlite3.connect(self.db_path)
         try:
