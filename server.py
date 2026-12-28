@@ -413,7 +413,8 @@ CREATE TABLE IF NOT EXISTS purchase_request_lines (
   name_snapshot TEXT NOT NULL, unit_snapshot TEXT NOT NULL,
   qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
   received_milli INTEGER NOT NULL DEFAULT 0 CHECK (received_milli >= 0),
-  actual_price_kop INTEGER NOT NULL DEFAULT 0 CHECK (actual_price_kop >= 0)
+  actual_price_kop INTEGER NOT NULL DEFAULT 0 CHECK (actual_price_kop >= 0),
+  planned_price_kop INTEGER CHECK (planned_price_kop IS NULL OR planned_price_kop > 0)
 );
 CREATE TABLE IF NOT EXISTS purchase_deliveries (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -519,6 +520,7 @@ _MIGRATIONS = [
     ("purchase_requests", "request_fingerprint", "TEXT"),
     ("purchase_requests", "supplier_id", "INTEGER REFERENCES suppliers(id)"),
     ("purchase_receipts", "delivery_id", "INTEGER REFERENCES purchase_deliveries(id)"),
+    ("purchase_request_lines", "planned_price_kop", "INTEGER"),
 ]
 
 
@@ -3426,6 +3428,15 @@ def _log_purchase_history(conn, user, request_id, action, details):
          action, json.dumps(details, ensure_ascii=False, sort_keys=True), now_iso()))
 
 
+def _planned_material_price(conn, company_id, material):
+    """Цена из справочника на момент фиксации заявки; None означает отсутствие плана."""
+    row = conn.execute(
+        "SELECT price_kop FROM price_book WHERE company_id=? "
+        "AND name=? COLLATE NOCASE AND unit=? COLLATE NOCASE ORDER BY id DESC LIMIT 1",
+        (int(company_id), material["name"], material["unit"])).fetchone()
+    return int(row["price_kop"]) if row else None
+
+
 def _purchase_payload(conn, request_row):
     request = dict(request_row)
     lines = [dict(r) for r in conn.execute(
@@ -3707,10 +3718,12 @@ def create_purchase_request(h, conn, pid):
              fingerprint, now_iso(), now_iso()))
         request_id = cur.lastrowid
         for material, qty in prepared:
+            planned_price = _planned_material_price(conn, user["company_id"], material)
             conn.execute(
-                "INSERT INTO purchase_request_lines (request_id, material_id, name_snapshot, unit_snapshot, qty_milli) "
-                "VALUES (?,?,?,?,?)",
-                (request_id, material["id"], material["name"], material["unit"], qty))
+                "INSERT INTO purchase_request_lines "
+                "(request_id, material_id, name_snapshot, unit_snapshot, qty_milli, planned_price_kop) "
+                "VALUES (?,?,?,?,?,?)",
+                (request_id, material["id"], material["name"], material["unit"], qty, planned_price))
         log_audit(conn, user, "purchase_request_created", "purchase_request", request_id,
                   f"Заявка на закупку: позиций {len(prepared)}, требуется к {need_by}",
                   project_id=project["id"])
@@ -3768,22 +3781,28 @@ def decide_purchase_request(h, conn, rid):
                 if qty > 10 ** 12:
                     raise ApiError(400, "Количество слишком большое")
                 prepared.append((material, qty))
+            old_lines = conn.execute(
+                "SELECT * FROM purchase_request_lines WHERE request_id=? ORDER BY id",
+                (request["id"],)).fetchall()
+            old_plan_prices = {int(row["material_id"]): row["planned_price_kop"] for row in old_lines}
             before = [{
                 "material_id": row["material_id"], "name": row["name_snapshot"],
-                "qty_milli": row["qty_milli"],
-            } for row in conn.execute(
-                "SELECT * FROM purchase_request_lines WHERE request_id=? ORDER BY id",
-                (request["id"],)).fetchall()]
+                "qty_milli": row["qty_milli"], "planned_price_kop": row["planned_price_kop"],
+            } for row in old_lines]
             after = [{
                 "material_id": material["id"], "name": material["name"], "qty_milli": qty,
             } for material, qty in prepared]
             if before != after:
                 conn.execute("DELETE FROM purchase_request_lines WHERE request_id=?", (request["id"],))
                 for material, qty in prepared:
+                    planned_price = old_plan_prices.get(int(material["id"]))
+                    if planned_price is None:
+                        planned_price = _planned_material_price(conn, user["company_id"], material)
                     conn.execute(
-                        "INSERT INTO purchase_request_lines (request_id, material_id, name_snapshot, unit_snapshot, qty_milli) "
-                        "VALUES (?,?,?,?,?)",
-                        (request["id"], material["id"], material["name"], material["unit"], qty))
+                        "INSERT INTO purchase_request_lines "
+                        "(request_id, material_id, name_snapshot, unit_snapshot, qty_milli, planned_price_kop) "
+                        "VALUES (?,?,?,?,?,?)",
+                        (request["id"], material["id"], material["name"], material["unit"], qty, planned_price))
                 adjustment_note = " Корректировка позиций: " + json.dumps(
                     {"before": before, "after": after}, ensure_ascii=False, separators=(",", ":"))[:2500]
         if action == "approve" and "need_by" in body:
