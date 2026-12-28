@@ -1242,6 +1242,37 @@ class TenantIsolationTests(unittest.TestCase):
             "content_b64": base64.b64encode(b"archive test plan").decode("ascii"),
         })
         self.assertEqual(status, 201, file_row)
+        status, snag = self.owner2.json("POST", "/api/snags", {
+            "file_id": file_row["id"], "x": 0.4, "y": 0.6, "title": "Дефект до закрытия",
+        })
+        self.assertEqual(status, 201, snag)
+        status, stock_in = self.owner2.json("POST", f"/api/projects/{pid}/materials/{material['id']}/moves", {
+            "move_type": "in", "qty": "2", "request_id": "archive_stock_in_02",
+        })
+        self.assertEqual(status, 201, stock_in)
+        status, stock_out = self.owner2.json("POST", f"/api/projects/{pid}/materials/{material['id']}/moves", {
+            "move_type": "out", "qty": "1", "issued_to_user_id": self.foreman2_id,
+            "request_id": "archive_stock_out_02",
+        })
+        self.assertEqual(status, 201, stock_out)
+
+        status, blocked = self.owner2.json("POST", f"/api/projects/{pid}/archive", {
+            "reason": "Проверка незакрытых дефектов и выдач",
+        })
+        self.assertEqual(status, 409, blocked)
+        blocker_codes = [x["code"] for x in blocked.get("blockers", [])]
+        self.assertIn("open_snags", blocker_codes)
+        self.assertIn("outstanding_stock", blocker_codes)
+
+        status, stock_return = self.owner2.json("POST", f"/api/projects/{pid}/materials/{material['id']}/moves", {
+            "move_type": "return", "qty": "1", "issued_to_user_id": self.foreman2_id,
+            "request_id": "archive_stock_return_02",
+        })
+        self.assertEqual(status, 201, stock_return)
+        status, closed_snag = self.owner2.json("PATCH", f"/api/snags/{snag['id']}", {
+            "status": "closed",
+        })
+        self.assertEqual(status, 200, closed_snag)
 
         status, archived = self.owner2.json("POST", f"/api/projects/{pid}/archive", {
             "reason": "Работы завершены, объект закрыт",
