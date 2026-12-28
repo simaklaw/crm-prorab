@@ -469,6 +469,7 @@ async function renderProject(pid) {
   const tabs = [
     ["estimate", `Смета (${data.estimate.length})`],
     ["tasks", `Задачи (${data.tasks.length})`],
+    ["team", "Команда объекта"],
     ["gantt", "График работ"],
     ["plans", "Чертежи и дефекты"],
     ["shifts", "Смены и время"],
@@ -600,6 +601,7 @@ async function renderProject(pid) {
   const body = document.getElementById("tab-body");
   if (state.tab === "estimate") renderEstimateTab(body, data);
   if (state.tab === "tasks") renderTasksTab(body, data);
+  if (state.tab === "team") renderProjectTeamTab(body, data);
   if (state.tab === "gantt") renderGanttTab(body, data);
   if (state.tab === "plans") renderPlansTab(body, data);
   if (state.tab === "shifts") renderShiftsTab(body, data);
@@ -2991,6 +2993,56 @@ function drawModel(canvas, tris) {
     scale *= e.deltaY < 0 ? 1.1 : 0.9;
     render();
   }, { passive: false });
+}
+
+
+/* ---------- команда объекта ---------- */
+
+async function renderProjectTeamTab(body, data) {
+  const pid = data.project.id;
+  let payload;
+  try {
+    payload = await api('/api/projects/' + pid + '/members');
+  } catch (err) {
+    body.innerHTML = '<div class="notice notice-error">' + esc(err.message) + '</div>';
+    return;
+  }
+  const members = payload.members || [];
+  const available = payload.available_foremen || [];
+  body.innerHTML = [
+    '<div class="section-heading"><div><h3>Команда объекта</h3>',
+    '<p class="section-subtitle">Назначайте активных прорабов на объект. Доступ предоставляется только к рабочим данным назначенного объекта.</p></div></div>',
+    '<form id="project-member-form" class="toolbar-row">',
+    '<label class="field-grow">Активный прораб<select name="user_id" required ' + (available.length ? '' : 'disabled') + '>',
+    '<option value="">Выберите сотрудника</option>',
+    available.map(person => '<option value="' + person.id + '">' + esc(person.name) + ' · ' + esc(person.username) + '</option>').join(''),
+    '</select></label><button class="btn btn-primary" type="submit" ' + (available.length ? '' : 'disabled') + '>Назначить на объект</button></form>',
+    available.length ? '' : '<p class="muted small">Нет свободных активных прорабов. Нового сотрудника можно создать в разделе «Компания».</p>',
+    '<div class="table-wrap"><table><thead><tr><th>Сотрудник</th><th>Логин</th><th>Статус</th><th>Назначен</th><th>Кем</th></tr></thead><tbody>',
+    members.length ? members.map(person => '<tr><td><b>' + esc(person.name) + '</b></td><td>' + esc(person.username) +
+      '</td><td><span class="badge ' + (person.is_active ? 'b-ok' : 'b-muted') + '">' +
+      (person.is_active ? 'Активен' : 'Отключён') + '</span></td><td>' + fmtDate(person.created_at) +
+      '</td><td>' + esc(person.assigned_by_name || '—') + '</td></tr>').join('') :
+      '<tr><td colspan="5" class="muted">На объект ещё не назначены прорабы.</td></tr>',
+    '</tbody></table></div>',
+    '<p class="muted small">Назначение не удаляет историю задач, отчётов, смен и складских операций. Сотрудники других компаний и отключённые учётные записи назначены быть не могут.</p>',
+  ].join('');
+  const form = body.querySelector('#project-member-form');
+  if (form) form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    busy(button, true, 'Назначаем…');
+    try {
+      const result = await api('/api/projects/' + pid + '/members', {
+        method: 'POST', body: { user_id: form.elements.user_id.value },
+      });
+      toast(result.already_assigned ? 'Прораб уже назначен' : 'Прораб назначен на объект');
+      renderProject(pid);
+    } catch (err) {
+      busy(button, false);
+      toast(err.message, 'error');
+    }
+  };
 }
 
 
