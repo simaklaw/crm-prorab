@@ -1259,6 +1259,7 @@ function renderDocsTab(body, data) {
       <div class="actions doc-actions">
         <a class="btn btn-ghost btn-sm" href="/documents/${d.id}/print" target="_blank" rel="noopener">Печать</a>
         <a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/export.xlsx">XLSX</a>
+        <a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/export.docx">DOCX</a>
         ${d.kind === "invoice" && d.status !== "voided" ? `<button class="btn btn-primary btn-sm" data-pay="${d.id}">Внести оплату</button>` : ""}
         ${d.status !== "voided" ? `<button class="btn btn-bad btn-sm" data-void="${d.id}">Аннулировать</button>` : ""}
       </div>
