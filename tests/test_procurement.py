@@ -2,6 +2,7 @@
 import http.client
 import json
 import shutil
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -246,6 +247,21 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(actions.count("received"), 3)
         receipt_events = [entry for entry in history if entry["action"] == "received"]
         self.assertEqual(sum(entry["details"]["receipt"]["qty_milli"] for entry in receipt_events), 12000)
+        history_id = history[-1]["id"]
+        conn = server.connect()
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE purchase_request_history SET actor_name='подмена' WHERE id=?",
+                    (history_id,))
+        finally:
+            conn.close()
+        conn = server.connect()
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("DELETE FROM purchase_request_history WHERE id=?", (history_id,))
+        finally:
+            conn.close()
 
         status, archived = self.request("POST", f"/api/projects/{pid}/archive",
                                         {"reason": "Закупка полностью получена"}, self.owner)
