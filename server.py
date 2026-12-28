@@ -415,15 +415,12 @@ def ensure_columns(conn):
 
 
 def log_audit(conn, user, action, entity, entity_id=None, details="", project_id=None):
-    """Журнал действий: кто, что и когда. Ошибки журнала не ломают операцию."""
-    try:
-        conn.execute(
-            "INSERT INTO audit_events (company_id, actor_id, actor_name, action, entity,"
-            " entity_id, project_id, details, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (user["company_id"], user["id"], user.get("name", ""), action, entity,
-             entity_id, project_id, (details or "")[:500], now_iso()))
-    except sqlite3.Error:
-        pass
+    """Пишет аудит в той же транзакции, что и действие; ошибка должна откатить действие."""
+    conn.execute(
+        "INSERT INTO audit_events (company_id, actor_id, actor_name, action, entity,"
+        " entity_id, project_id, details, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (user["company_id"], user["id"], user.get("name", ""), action, entity,
+         entity_id, project_id, (details or "")[:500], now_iso()))
 
 
 def connect():
