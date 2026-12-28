@@ -878,7 +878,7 @@ function openImportModal(pid) {
                 mapping: imp.mapping, has_header: imp.has_header } });
       closeModal();
       toast(res.message, res.duplicate ? "warn" : "ok");
-      renderProject(pid);
+      await renderProject(pid);
     } catch (e) {
       busy(btn, false);
       setBanner(m, e.message + " Заполненные поля и файл сохранены — исправьте ошибки и повторите.");
@@ -3038,7 +3038,7 @@ async function renderProjectTeamTab(body, data) {
         method: 'POST', body: { user_id: form.elements.user_id.value },
       });
       toast(result.already_assigned ? 'Прораб уже назначен' : 'Прораб назначен на объект');
-      renderProject(pid);
+      await renderProject(pid);
     } catch (err) {
       busy(button, false);
       toast(err.message, 'error');
