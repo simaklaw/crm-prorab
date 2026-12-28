@@ -1866,10 +1866,15 @@ def add_payment(h, conn, did):
     body = h.json_body()
     # Сумма — строкой в рублях (как ставки в остальном API) или готовыми копейками amount_kop.
     if body.get("amount_kop") not in (None, ""):
-        try:
-            amount_kop = int(body["amount_kop"])
-        except (TypeError, ValueError):
-            raise ApiError(400, "Сумма указана неверно")
+        raw_amount_kop = body["amount_kop"]
+        # Не допускаем int(1000.9) -> 1000 и int(True) -> 1:
+        # копейки должны поступать целым JSON-числом либо строкой цифр.
+        if type(raw_amount_kop) is int:
+            amount_kop = raw_amount_kop
+        elif isinstance(raw_amount_kop, str) and re.fullmatch(r"[0-9]+", raw_amount_kop.strip()):
+            amount_kop = int(raw_amount_kop.strip())
+        else:
+            raise ApiError(400, "Сумма в копейках должна быть целым положительным числом")
     else:
         amount_kop = price_to_kop(body.get("amount"), "Сумма оплаты")
     if amount_kop <= 0:
