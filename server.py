@@ -3584,6 +3584,7 @@ def update_purchase_order(h, conn, rid):
             raise ApiError(404, "Заявка не найдена")
         if request["status"] not in ("approved", "ordered"):
             raise ApiError(409, "Заказ можно оформить только по согласованной заявке")
+        before_snapshot = _purchase_snapshot(conn, request)
         if request["status"] == "approved":
             conn.execute(
                 "UPDATE purchase_requests SET status='ordered', supplier=?, order_number=?, expected_delivery=?, updated_at=? WHERE id=?",
@@ -3595,7 +3596,15 @@ def update_purchase_order(h, conn, rid):
         log_audit(conn, user, "purchase_order_updated", "purchase_request", request["id"],
                   f"Поставщик: {supplier}; заказ №{order_number}; поставка: {expected or 'не указана'}",
                   project_id=request["project_id"])
-    h.send_json({"ok": True, "status": "ordered"})
+        ordered_row = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id=?", (request["id"],)).fetchone()
+        _log_purchase_history(conn, user, request["id"], "order_updated", {
+            "summary": f"Заказ оформлен: {supplier}, №{order_number}, поставка {expected or 'не указана'}",
+            "before": before_snapshot,
+            "after": _purchase_snapshot(conn, ordered_row),
+        })
+        response_request = _purchase_payload(conn, ordered_row)
+    h.send_json({"ok": True, "status": "ordered", "request": response_request})
 
 
 @route("POST", r"/api/purchase-requests/(?P<rid>\d+)/receive")
@@ -3631,6 +3640,7 @@ def receive_purchase_line(h, conn, rid):
             raise ApiError(404, "Заявка не найдена")
         if request["status"] not in ("ordered", "partially_received"):
             raise ApiError(409, "Принимать поставку можно только по оформленному заказу")
+        before_snapshot = _purchase_snapshot(conn, request)
         project = conn.execute(
             "SELECT archived_at FROM projects WHERE id=? AND company_id=?",
             (request["project_id"], user["company_id"])).fetchone()
@@ -3675,6 +3685,15 @@ def receive_purchase_line(h, conn, rid):
         log_audit(conn, user, "purchase_received", "purchase_request", request["id"],
                   f"Принято {fmt_qty(qty)} {line['unit_snapshot']} «{line['name_snapshot']}» по {fmt_money(price)} за единицу",
                   project_id=request["project_id"])
+        received_row = conn.execute(
+            "SELECT * FROM purchase_requests WHERE id=?", (request["id"],)).fetchone()
+        _log_purchase_history(conn, user, request["id"], "received", {
+            "summary": f"Принято {fmt_qty(qty)} {line['unit_snapshot']} «{line['name_snapshot']}» по {fmt_money(price)} за единицу",
+            "receipt": {"receipt_id": receipt.lastrowid, "line_id": line["id"],
+                        "qty_milli": qty, "price_kop": price, "stock_move_id": move_id},
+            "before": before_snapshot,
+            "after": _purchase_snapshot(conn, received_row),
+        })
     h.send_json({"ok": True, "id": receipt.lastrowid, "stock_move_id": move_id,
                  "received_milli": received, "status": "received" if fully_received else "partially_received"},
                 status=201)
