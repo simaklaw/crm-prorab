@@ -1200,6 +1200,59 @@ class TenantIsolationTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_paired_act_cannot_void_invoice_with_payments(self):
+        report_id = self._new_accepted_report("Оплаченный счёт защищён от сторно через акт")
+        status, batch = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/documents", {
+                "request_id": "paired-void-payment-01", "lines": [{"report_id": report_id}]})
+        self.assertEqual(status, 200, batch)
+        act = next(d for d in batch["documents"] if d["kind"] == "act")
+        invoice = next(d for d in batch["documents"] if d["kind"] == "invoice")
+
+        status, payment = self.owner2.json(
+            "POST", f"/api/documents/{invoice['id']}/payments", {
+                "request_id": "paired-void-pay-001", "amount_kop": 5000,
+                "paid_date": "2027-01-15", "method": "bank",
+            })
+        self.assertEqual(status, 201, payment)
+
+        # Попытка аннулировать акт не должна обходить запрет по оплаченному счёту.
+        status, payload = self.owner2.json(
+            "POST", f"/api/documents/{act['id']}/void", {"reason": "Проверка обхода"})
+        self.assertEqual(status, 409, payload)
+
+        status, act_detail = self.owner2.json("GET", f"/api/documents/{act['id']}")
+        self.assertEqual(status, 200, act_detail)
+        self.assertEqual(act_detail["document"]["status"], "issued")
+        status, invoice_detail = self.owner2.json("GET", f"/api/documents/{invoice['id']}")
+        self.assertEqual(status, 200, invoice_detail)
+        self.assertEqual(invoice_detail["document"]["status"], "issued")
+        status, payments = self.owner2.json("GET", f"/api/documents/{invoice['id']}/payments")
+        self.assertEqual(status, 200, payments)
+        self.assertEqual(payments["paid_kop"], 5000)
+        self.assertEqual(payments["debt_kop"], invoice["total_kop"] - 5000)
+        self.assertEqual(payments["payment_status"], "partial")
+
+        # Для акта долг не рассчитывается, даже если API чтения платежей вызван напрямую.
+        status, act_payments = self.owner2.json("GET", f"/api/documents/{act['id']}/payments")
+        self.assertEqual(status, 200, act_payments)
+        self.assertEqual(act_payments["paid_kop"], 0)
+        self.assertEqual(act_payments["debt_kop"], 0)
+        self.assertEqual(act_payments["payment_status"], "issued")
+
+        status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
+        self.assertEqual(status, 200, project)
+        self.assertEqual(project["invoiced_total_kop"], invoice["total_kop"])
+        self.assertEqual(project["paid_kop"], 5000)
+        self.assertEqual(project["debt_kop"], invoice["total_kop"] - 5000)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT invoiced_milli FROM reports WHERE id=?", (report_id,)).fetchone()[0], 2000)
+        finally:
+            conn.close()
+
     def test_project_archive_preserves_history_and_allows_invoice_payments(self):
         # The existing shared project has an accepted but unbilled report and must not archive.
         status, blocked = self.owner2.json("POST", f"/api/projects/{self.project2_id}/archive", {
