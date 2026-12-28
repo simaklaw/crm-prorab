@@ -298,6 +298,17 @@ def main():
             expect("42 из 45" in txt, "принято 42 из 45, исходные 45 сохранены")
             expect("не оплачивается: 3 м²" in txt, "остаток 3 м² не оплачивается")
             shot(owner, "10-partial-accept")
+            owner.goto(BASE + "/#/project/1")
+            owner.wait_for_selector("h1:has-text('Дом')")
+            expect(owner.locator(".project-progress-value").inner_text().strip() == "84%",
+                   "страница объекта показывает принятые 42 из 50 м² как 84%")
+            owner.goto(BASE + "/#/overview")
+            owner.wait_for_selector(".project-card")
+            overview_card = owner.locator(".project-card").filter(has_text="Дом").first
+            expect("84%" in overview_card.inner_text(),
+                   "общий обзор показывает тот же принятый прогресс 84%")
+            owner.goto(BASE + "/#/project/1")
+            owner.wait_for_selector("h1:has-text('Дом')")
             owner.click('[data-tab="tasks"]')
             owner.wait_for_selector(".kv.four")
             expect("8 м²" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
