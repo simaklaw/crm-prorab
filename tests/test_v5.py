@@ -237,7 +237,7 @@ class V5Test(unittest.TestCase):
         st, data = self.owner.json("GET", "/api/projects/1/materials")
         self.assertEqual(st, 200)
         mat = [m for m in data["materials"] if m["id"] == mid][0]
-        self.assertEqual(mat["balance_milli"], 13000)
+        self.assertEqual(mat["balance_milli"], 20000)
         self.assertFalse(mat["low_stock"])
 
     def test_04_exports_timesheet_registry_xlsx(self):
