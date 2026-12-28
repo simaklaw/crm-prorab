@@ -132,9 +132,9 @@ def main():
                    "свободный активный прораб доступен для назначения на объект")
             owner.locator("#project-member-form select").select_option(index=1)
             owner.click("#project-member-form button[type=submit]")
-            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Прораб')")
-            expect("Назначен" in owner.locator("#tab-body").inner_text(),
-                   "назначение прораба отображается в команде объекта")
+            owner.wait_for_function("() => document.querySelector('#tab-body tbody')?.innerText.includes('prorab')")
+            expect("prorab" in owner.locator("#tab-body tbody").inner_text(),
+                   "назначенный прораб отображается в составе команды объекта")
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
 
