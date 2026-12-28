@@ -1390,7 +1390,8 @@ async function renderStockTab(body, data) {
     `;
   const addBtn = document.getElementById("mat-btn");
   if (addBtn) addBtn.onclick = () => openMaterialModal(data);
-  document.getElementById("purchase-request-btn").onclick = () => openPurchaseRequestModal(data, mats);
+  document.getElementById("purchase-request-btn").onclick = () =>
+    openPurchaseRequestModal(data, mats, () => isOwner ? renderProject(pid) : renderForeman());
   body.querySelectorAll("[data-move]").forEach(b => b.onclick = async () => {
     const [type, mid] = b.dataset.move.split(":");
     const mat = mats.find(x => x.id === Number(mid));
@@ -1439,7 +1440,7 @@ function collectPurchaseLineEditor(container) {
   }));
 }
 
-function openPurchaseRequestModal(data, mats) {
+function openPurchaseRequestModal(data, mats, onSuccess = () => renderProject(data.project.id)) {
   const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   if (!mats.length) { toast("Сначала добавьте материал на вкладке «Склад»", "error"); return; }
   const m = openModal(`
@@ -1472,7 +1473,7 @@ function openPurchaseRequestModal(data, mats) {
         request_id: requestId, need_by: form.need_by.value, comment: form.comment.value,
         items: collectPurchaseLineEditor(lines),
       }});
-      closeModal(); toast("Заявка отправлена на согласование"); renderProject(data.project.id);
+      closeModal(); toast("Заявка отправлена на согласование"); onSuccess();
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
   };
 }
@@ -1851,7 +1852,7 @@ async function renderForeman() {
   app.querySelectorAll("[data-foreman-purchase-request]").forEach(button => {
     const pid = Number(button.dataset.foremanPurchaseRequest);
     button.onclick = () => openPurchaseRequestModal({ project: { id: pid } },
-      (procurementByProject[pid] || {}).materials || []);
+      (procurementByProject[pid] || {}).materials || [], renderForeman);
   });
 
   if (!tasks.length) return;
