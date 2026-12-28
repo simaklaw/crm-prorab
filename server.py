@@ -2753,6 +2753,7 @@ def add_stock_move(h, conn, pid, mid):
         if user["role"] == "foreman":
             if raw_recipient not in (None, "") and str(raw_recipient) != str(user["id"]):
                 raise ApiError(403, "Прораб может возвращать только материал, выданный ему")
+            recipient = user
             issued_to_user_id = user["id"]
         else:
             if raw_recipient in (None, ""):
