@@ -1339,31 +1339,173 @@ function openVoidModal(data, did) {
 async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
-  let mats = [];
-  try { mats = (await api(`/api/projects/${pid}/materials`)).materials || []; }
-  catch (err) { body.innerHTML = banner(err.message); return; }
+  let mats = [], requests = [];
+  try {
+    const [stock, procurement] = await Promise.all([
+      api(`/api/projects/${pid}/materials`),
+      api(`/api/projects/${pid}/purchase-requests`),
+    ]);
+    mats = stock.materials || [];
+    requests = procurement.requests || [];
+  } catch (err) { body.innerHTML = banner(err.message); return; }
+  const statusLabels = {
+    pending: "Ожидает согласования", approved: "Согласована", rejected: "Отклонена",
+    ordered: "Заказана", partially_received: "Принята частично", received: "Поставка принята",
+  };
   body.innerHTML = `
     <div class="toolbar-row">
       ${isOwner ? `<button class="btn btn-primary" id="mat-btn">Добавить материал</button>` : ""}
-      <span class="muted small">Остаток считается только из журнала движений и не перезаписывается вручную. Расход больше остатка запрещён.</span>
+      <button class="btn btn-ghost" id="purchase-request-btn">Заявка на закупку</button>
+      <span class="muted small">Остаток считается по журналу движений. Приёмка согласованной закупки автоматически создаёт приход на склад.</span>
     </div>
+    <h3>Материалы на объекте</h3>
     ${mats.length ? mats.map(m => `
       <div class="card doc-row"><div>
         <b>${esc(m.name)}</b> ${m.low_stock ? badge("заканчивается", "b-part") : ""}
         <div class="muted small">Остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""} · закуплено на ${money(m.purchased_kop || 0)}</div>
       </div><div class="actions">
-        ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Приход</button>` : ""}
+        ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button>` : ""}
         <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
       </div></div>`).join("")
-      : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет позицию, приход оформляет владелец, расход и возврат со склада объекта ведёт прораб.</p></div>`}`;
+      : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
+    <h3>Заявки и закупки</h3>
+    ${requests.length ? requests.map(r => `
+      <div class="card" style="margin-bottom:10px">
+        <div class="row-between">
+          <b>Заявка №${r.id}</b><span class="badge">${esc(statusLabels[r.status] || r.status)}</span>
+        </div>
+        <div class="muted small">Автор: ${esc(r.requested_by_name || "")} · требуется к ${esc(r.need_by)}</div>
+        ${r.lines.map(line => `<div class="doc-line"><span>${esc(line.name_snapshot)} — ${qty(line.qty_milli)} ${esc(line.unit_snapshot)}</span><span class="muted small">Принято: ${qty(line.received_milli)} / ${qty(line.qty_milli)}</span></div>`).join("")}
+        ${r.comment ? `<p class="small">${esc(r.comment)}</p>` : ""}
+        ${r.decision_comment ? `<p class="small muted">Решение: ${esc(r.decision_comment)}</p>` : ""}
+        ${r.supplier ? `<p class="small muted">Поставщик: ${esc(r.supplier)} · заказ №${esc(r.order_number)} · поставка: ${esc(r.expected_delivery || "не указана")}</p>` : ""}
+        <div class="actions">
+          ${isOwner && r.status === "pending" ? `<button class="btn btn-ok btn-sm" data-purchase-approve="${r.id}">Согласовать</button><button class="btn btn-ghost btn-sm" data-purchase-reject="${r.id}">Отклонить</button>` : ""}
+          ${isOwner && r.status === "approved" ? `<button class="btn btn-primary btn-sm" data-purchase-order="${r.id}">Оформить заказ</button>` : ""}
+          ${isOwner && ["ordered","partially_received"].includes(r.status) ? r.lines.filter(line => line.received_milli < line.qty_milli).map(line => `<button class="btn btn-ok btn-sm" data-purchase-receive="${r.id}:${line.id}">Принять: ${esc(line.name_snapshot)}</button>`).join("") : ""}
+        </div>
+      </div>`).join("")
+      : `<div class="card empty"><p>Заявок на закупку пока нет.</p></div>`}
+    `;
   const addBtn = document.getElementById("mat-btn");
   if (addBtn) addBtn.onclick = () => openMaterialModal(data);
+  document.getElementById("purchase-request-btn").onclick = () => openPurchaseRequestModal(data, mats);
   body.querySelectorAll("[data-move]").forEach(b => b.onclick = async () => {
     const [type, mid] = b.dataset.move.split(":");
     const mat = mats.find(x => x.id === Number(mid));
     await openStockMoveModal(data, mat, type);
   });
+  body.querySelectorAll("[data-purchase-approve]").forEach(b => b.onclick = async () => {
+    try {
+      await api(`/api/purchase-requests/${b.dataset.purchaseApprove}/decision`, { method: "POST", body: { action: "approve" } });
+      toast("Заявка согласована"); renderProject(pid);
+    } catch (err) { toast(err.message, "error"); }
+  });
+  body.querySelectorAll("[data-purchase-reject]").forEach(b => b.onclick = () => openPurchaseRejectModal(pid, b.dataset.purchaseReject));
+  body.querySelectorAll("[data-purchase-order]").forEach(b => b.onclick = () => openPurchaseOrderModal(pid, b.dataset.purchaseOrder));
+  body.querySelectorAll("[data-purchase-receive]").forEach(b => b.onclick = () => {
+    const [requestId, lineId] = b.dataset.purchaseReceive.split(":");
+    openPurchaseReceiveModal(pid, requestId, lineId);
+  });
+}
+
+function openPurchaseRequestModal(data, mats) {
+  if (!mats.length) { toast("Сначала добавьте материал на вкладке «Склад»", "error"); return; }
+  const m = openModal(`
+    <h2>Заявка на закупку</h2>
+    <p class="muted small">Заявка отправится владельцу на согласование. После согласования заказ можно будет принять прямо на склад.</p>
+    <div id="purchase-request-error"></div>
+    <form id="purchase-request-form">
+      <label>Материал<select name="material_id" required>${mats.map(x => `<option value="${x.id}">${esc(x.name)} — ${esc(x.unit)}</option>`).join("")}</select></label>
+      <label>Количество<input name="qty" inputmode="decimal" required placeholder="например, 25"></label>
+      <label>Требуется к дате<input name="need_by" type="date" required></label>
+      <label>Комментарий<input name="comment" maxlength="1000" placeholder="Для каких работ нужен материал"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-request-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Отправить владельцу</button></div>
+    </form>`);
+  m.querySelector("#purchase-request-cancel").onclick = closeModal;
+  const form = m.querySelector("#purchase-request-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/projects/${data.project.id}/purchase-requests`, { method: "POST", body: {
+        need_by: form.need_by.value, comment: form.comment.value,
+        items: [{ material_id: Number(form.material_id.value), qty: form.qty.value }],
+      }});
+      closeModal(); toast("Заявка отправлена на согласование"); renderProject(data.project.id);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
+}
+
+function openPurchaseRejectModal(pid, requestId) {
+  const m = openModal(`
+    <h2>Отклонить заявку №${requestId}</h2><div id="purchase-reject-error"></div>
+    <form id="purchase-reject-form">
+      <label>Причина отклонения<textarea name="comment" required maxlength="1000"></textarea></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-reject-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Отклонить заявку</button></div>
+    </form>`);
+  m.querySelector("#purchase-reject-cancel").onclick = closeModal;
+  const form = m.querySelector("#purchase-reject-form");
+  form.onsubmit = async e => {
+    e.preventDefault(); const btn = form.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/purchase-requests/${requestId}/decision`, { method: "POST", body: { action: "reject", comment: form.comment.value } });
+      closeModal(); toast("Заявка отклонена"); renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message); }
+  };
+}
+
+function openPurchaseOrderModal(pid, requestId) {
+  const m = openModal(`
+    <h2>Оформление заказа №${requestId}</h2><div id="purchase-order-error"></div>
+    <form id="purchase-order-form">
+      <label>Поставщик<input name="supplier" required maxlength="200"></label>
+      <label>Номер заказа / накладной<input name="order_number" required maxlength="100"></label>
+      <label>Ожидаемая дата поставки<input name="expected_delivery" type="date"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-order-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Сохранить заказ</button></div>
+    </form>`);
+  m.querySelector("#purchase-order-cancel").onclick = closeModal;
+  const form = m.querySelector("#purchase-order-form");
+  form.onsubmit = async e => {
+    e.preventDefault(); const btn = form.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/purchase-requests/${requestId}/order`, { method: "PATCH", body: {
+        supplier: form.supplier.value, order_number: form.order_number.value,
+        expected_delivery: form.expected_delivery.value || undefined,
+      }});
+      closeModal(); toast("Заказ сохранён"); renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message); }
+  };
+}
+
+function openPurchaseReceiveModal(pid, requestId, lineId) {
+  const requestIdempotency = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  const m = openModal(`
+    <h2>Приёмка поставки</h2>
+    <p class="muted small">Фактическое количество и закупочная цена будут записаны в журнал склада. Частичная поставка допускается.</p>
+    <div id="purchase-receive-error"></div>
+    <form id="purchase-receive-form">
+      <label>Фактически принято<input name="qty" inputmode="decimal" required></label>
+      <label>Фактическая цена за единицу, ₽<input name="price" inputmode="decimal" required></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-receive-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Оприходовать на склад</button></div>
+    </form>`);
+  m.querySelector("#purchase-receive-cancel").onclick = closeModal;
+  const form = m.querySelector("#purchase-receive-form");
+  form.onsubmit = async e => {
+    e.preventDefault(); const btn = form.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/purchase-requests/${requestId}/receive`, { method: "POST", body: {
+        line_id: Number(lineId), qty: form.qty.value, price: form.price.value,
+        request_id: requestIdempotency,
+      }});
+      closeModal(); toast("Поставка принята и оприходована"); renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
 }
 
 function openMaterialModal(data) {
