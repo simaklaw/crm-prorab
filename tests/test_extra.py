@@ -285,6 +285,85 @@ class ExtraScenarioTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(data["ok"])
 
+    def test_10_foreman_project_scope_and_snag_ownership(self):
+        # На объекте «Гараж» пока назначен только Пётр. Второй прораб не должен
+        # получить доступ к файлам, дефектам, складу, сменам или табелю.
+        st, uploaded = self.owner.json(
+            "POST", f"/api/projects/{self.project_id}/files",
+            b64_file(ROOT / "examples" / "plan-test.png"))
+        self.assertEqual(st, 201, uploaded)
+        file_id = uploaded["id"]
+
+        for path in (
+            f"/api/projects/{self.project_id}/files",
+            f"/api/projects/{self.project_id}/snags",
+            f"/api/projects/{self.project_id}/materials",
+            f"/api/projects/{self.project_id}/shifts",
+            f"/api/projects/{self.project_id}/time-entries",
+        ):
+            st, _ = self.foreman.json("GET", path)
+            self.assertEqual(st, 403, path)
+        st, _ = self.foreman.call("GET", f"/api/files/{file_id}")
+        self.assertEqual(st, 403)
+
+        # Назначенный Пётр видит файл и может оставить отметку дефекта.
+        self.owner.json("POST", f"/api/users/{self.petr_id}/activate")
+        petr = Client(self.base)
+        st, _ = petr.login("petr", "petr123")
+        self.assertEqual(st, 200)
+        st, files = petr.json("GET", f"/api/projects/{self.project_id}/files")
+        self.assertEqual(st, 200, files)
+        self.assertEqual(len(files["files"]), 1)
+        st, snag = petr.json("POST", "/api/snags", {
+            "file_id": file_id, "x": 0.25, "y": 0.35,
+            "title": "Трещина у проёма", "comment": "Проверить после штукатурки"})
+        self.assertEqual(st, 201, snag)
+        snag_id = snag["id"]
+
+        # Добавляем второго прораба на этот же объект: доступ к объекту появился,
+        # но редактировать чужую отметку он всё равно не может.
+        st, project = self.owner.json("GET", f"/api/projects/{self.project_id}")
+        self.assertEqual(st, 200, project)
+        item_id = project["estimate"][0]["id"]
+        st, task = self.owner.json("POST", f"/api/projects/{self.project_id}/tasks", {
+            "estimate_item_id": item_id, "assignee_id": 2,
+            "due_date": "2027-01-30", "plan_qty": "10"})
+        self.assertEqual(st, 200, task)
+
+        st, files = self.foreman.json("GET", f"/api/projects/{self.project_id}/files")
+        self.assertEqual(st, 200, files)
+        st, snags = self.foreman.json("GET", f"/api/projects/{self.project_id}/snags")
+        self.assertEqual(st, 200, snags)
+        self.assertEqual(len(snags["snags"]), 1)
+        st, _ = self.foreman.json("PATCH", f"/api/snags/{snag_id}", {
+            "comment": "Изменено другим прорабом"})
+        self.assertEqual(st, 403)
+        st, _ = self.foreman.json("DELETE", f"/api/snags/{snag_id}")
+        self.assertEqual(st, 403)
+
+        # Прораб видит только свои записи смен и времени, даже внутри общего объекта.
+        for user_id in (self.petr_id, 2):
+            st, _ = self.owner.json("POST", f"/api/projects/{self.project_id}/shifts", {
+                "user_id": user_id, "work_date": "2027-01-20",
+                "start_time": "08:00", "end_time": "17:00"})
+            self.assertEqual(st, 201)
+            st, _ = self.owner.json("POST", f"/api/projects/{self.project_id}/time-entries", {
+                "user_id": user_id, "work_date": "2027-01-20",
+                "minutes": 480, "kind": "work"})
+            self.assertEqual(st, 201)
+        st, shifts = self.foreman.json("GET", f"/api/projects/{self.project_id}/shifts")
+        self.assertEqual(st, 200, shifts)
+        self.assertTrue(all(x["user_id"] == 2 for x in shifts["shifts"]))
+        st, times = self.foreman.json("GET", f"/api/projects/{self.project_id}/time-entries")
+        self.assertEqual(st, 200, times)
+        self.assertTrue(all(x["user_id"] == 2 for x in times["entries"]))
+
+        # Автор отметки может изменить и удалить собственную запись.
+        st, _ = petr.json("PATCH", f"/api/snags/{snag_id}", {"status": "fixed"})
+        self.assertEqual(st, 200)
+        st, _ = petr.json("DELETE", f"/api/snags/{snag_id}")
+        self.assertEqual(st, 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
