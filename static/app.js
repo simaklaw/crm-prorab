@@ -1402,7 +1402,9 @@ async function renderStockTab(body, data) {
       <p class="muted small">Средняя цена поставщика и фактическая цена материала с учётом распределённой доставки. Данные сгруппированы по материалу и поставщику.</p>
       ${analytics.length ? analytics.slice(0, 100).map(x => `<div class="doc-line">
         <div><b>${esc(x.material_name)}</b><div class="muted small">${esc(x.supplier_name)} · принято ${qty(x.qty_milli)} ${esc(x.material_unit)} · приёмок: ${x.receipt_count}</div></div>
-        <div><b>${money(x.average_landed_price_kop)} / ед.</b><div class="muted small">Без доставки: ${money(x.average_supplier_price_kop)} · последняя: ${money(x.last_landed_price_kop)}</div></div>
+        <div><b>${money(x.average_landed_price_kop)} / ед.</b><div class="muted small">Без доставки: ${money(x.average_supplier_price_kop)} · последняя: ${money(x.last_landed_price_kop)}</div>
+          ${x.planned_average_price_kop != null ? `<div class="muted small">План: ${money(x.planned_average_price_kop)} / ед. · отклонение от плана: ${money(x.variance_kop)} (${(x.variance_basis_points / 100).toFixed(2)}%)</div>` : `<div class="muted small">Плановая цена не зафиксирована</div>`}
+        </div>
       </div>`).join("") : '<p class="muted small">Аналитика появится после первых приёмок закупок.</p>'}
       ${analytics.length > 100 || analyticsTruncated ? '<p class="muted small">Показаны первые 100 сравнений по последним 1 000 приёмкам.</p>' : ""}
     </details>` : ""}
