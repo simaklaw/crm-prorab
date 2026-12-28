@@ -2993,8 +2993,8 @@ def snag_delete(h, conn, sid):
     if user["role"] == "foreman":
         if row["author_id"] != user["id"]:
             raise ApiError(403, "Прораб может удалять только собственные отметки дефектов")
-        if row["status"] != "open":
-            raise ApiError(403, "Прораб может удалить только открытую отметку; исправленную или закрытую — только владелец")
+        if row["status"] == "closed":
+            raise ApiError(403, "Закрытую отметку может удалить только владелец")
     conn.execute("DELETE FROM snags WHERE id=?", (row["id"],))
     log_audit(conn, user, "snag_deleted", "snag", row["id"],
               f"Удалена отметка «{row['title']}»", project_id=row["project_id"])
