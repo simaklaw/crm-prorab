@@ -1661,8 +1661,8 @@ async function renderForeman() {
       return;
     }
     const valid = files.every(file =>
-      /^(image\\/(jpeg|png|webp))$/.test(file.type) ||
-      /\\.(jpe?g|png|webp)$/i.test(file.name));
+      /^(image\/(jpeg|png|webp))$/.test(file.type) ||
+      /\.(jpe?g|png|webp)$/i.test(file.name));
     if (!valid) {
       photoInput.value = "";
       selectedReportPhotos = [];
@@ -1707,7 +1707,7 @@ async function renderForeman() {
         reader.readAsDataURL(blob);
       });
       const filename = blob.type === "image/jpeg"
-        ? file.name.replace(/\\.[^.]+$/, "") + ".jpg" : file.name;
+        ? file.name.replace(/\.[^.]+$/, "") + ".jpg" : file.name;
       photos.push({ filename, content_b64: dataUrl });
     }
     return photos;
