@@ -1314,7 +1314,11 @@ async function renderForeman() {
     e.preventDefault();
     const btn = document.getElementById("rep-submit");
     busy(btn, true, "Отправляем…");
-    const payload = { task_id: Number(form.task.value), qty: form.qty.value, comment: form.comment.value };
+    // Один ключ на одну попытку: если сервер сохранил отчёт, но ответ потерялся,
+    // офлайн-очередь повторит тот же request_id и сервер вернёт исходную запись.
+    const requestId = `r-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
+    const payload = { request_id: requestId, task_id: Number(form.task.value),
+      qty: form.qty.value, comment: form.comment.value };
     try {
       await api("/api/reports", { method: "POST", body: payload });
       toast("Отчёт отправлен на приёмку владельцу");
