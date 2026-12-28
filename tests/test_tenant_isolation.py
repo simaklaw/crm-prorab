@@ -301,6 +301,34 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(status, 400, data)
         self.assertIn("самого себя", data.get("error", ""))
 
+    def test_document_idempotency_key_cannot_cross_project_or_tenant(self):
+        request_id = "shared-batch-0001"
+        status, created = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/documents", {
+                "request_id": request_id,
+                "lines": [{"report_id": self.report2_id}],
+            })
+        self.assertEqual(status, 201, created)
+        self.assertEqual(len(created["documents"]), 2)
+
+        status, own_project = self.owner1.json("POST", "/api/projects", {
+            "name": "Свой объект для проверки ключа",
+            "address": "Адрес компании 1",
+        })
+        self.assertEqual(status, 201, own_project)
+
+        # Existing batch lookup happens before line processing; a reused key
+        # must not disclose documents from another tenant.
+        status, result = self.owner1.json(
+            "POST", f"/api/projects/{own_project['id']}/documents", {
+                "request_id": request_id,
+                "lines": [{"report_id": self.report2_id}],
+            })
+        self.assertEqual(status, 409, result)
+        self.assertNotIn("documents", result)
+        self.assertNotIn("АКТ-", str(result))
+        self.assertNotIn("СЧЁТ-", str(result))
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
