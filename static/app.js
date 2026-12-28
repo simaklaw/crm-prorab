@@ -318,6 +318,10 @@ async function renderOverview() {
         ${p.pending_reports ? badge(`${p.pending_reports} на приёмку`, "b-wait") : ""}</div>
       ${p.estimate_total_kop ? `<div class="progress" title="Выставлено ${p.estimate_total_kop ? Math.round(p.invoiced_total_kop * 100 / p.estimate_total_kop) : 0}% сметы">
         <div class="progress-fill" style="width:${Math.min(100, Math.round(p.invoiced_total_kop * 100 / Math.max(1, p.estimate_total_kop)))}%"></div></div>` : ""}
+      ${p.tasks_count ? `<div class="muted small">Принято по плану задач: ${Math.max(0, Math.min(100, Number(p.work_progress_pct) || 0))}%</div>
+        <div class="progress" role="progressbar" aria-label="Прогресс принятых работ"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(p.work_progress_pct) || 0))}">
+          <div class="progress-fill" style="width:${Math.max(0, Math.min(100, Number(p.work_progress_pct) || 0))}%"></div></div>` : ""}
       <div class="muted small">${esc(p.address)}</div>
       <div class="kv">
         <div><span class="muted">Стоимость сметы</span><b>${money(p.estimate_total_kop)}</b></div>
@@ -406,9 +410,7 @@ async function renderProject(pid) {
   state.project = data;
   const p = data.project;
   const pendingReports = data.reports.filter(r => r.status === "submitted").length;
-  const taskProgress = data.tasks.length
-    ? Math.round(data.tasks.reduce((sum, task) => sum + Math.max(0, Math.min(100, Number(task.progress_pct) || 0)), 0) / data.tasks.length)
-    : 0;
+  const taskProgress = Math.max(0, Math.min(100, Number(data.work_progress_pct) || 0));
   const overdueTasks = data.tasks.filter(task => task.overdue).length;
   const completedTasks = data.tasks.filter(task => Number(task.progress_pct) >= 100).length;
   const tabs = [
@@ -446,9 +448,9 @@ async function renderProject(pid) {
         <div>
           <div class="eyebrow">ХОД РАБОТ</div>
           <div class="project-progress-value">${data.tasks.length ? taskProgress + "%" : "—"}</div>
-          <div class="muted small">${data.tasks.length ? "Средний прогресс по задачам" : "Задачи ещё не созданы"}</div>
+          <div class="muted small">${data.tasks.length ? "Взвешенный прогресс назначенных работ по стоимости планов" : "Задачи ещё не созданы"}</div>
         </div>
-        <div class="project-progress-track" role="progressbar" aria-label="Средний прогресс задач"
+        <div class="project-progress-track" role="progressbar" aria-label="Взвешенный прогресс назначенных работ"
              aria-valuemin="0" aria-valuemax="100" aria-valuenow="${data.tasks.length ? taskProgress : 0}">
           <span style="width:${data.tasks.length ? taskProgress : 0}%"></span>
         </div>
@@ -911,7 +913,7 @@ function renderTasksTab(body, data) {
       ${progressBar(t.progress_pct, t.overdue)}
       <div class="kv four">
         <div><span class="muted">План</span><b>${qty(t.plan_milli)} ${esc(t.unit)}</b></div>
-        <div><span class="muted">Сдано</span><b>${qty(t.submitted_milli)} ${esc(t.unit)}</b></div>
+        <div><span class="muted">На проверке</span><b>${qty(t.pending_milli)} ${esc(t.unit)}</b></div>
         <div><span class="muted">Принято</span><b>${qty(t.accepted_milli)} ${esc(t.unit)}</b></div>
         <div><span class="muted">Осталось</span><b>${qty(Math.max(0, t.remaining_milli))} ${esc(t.unit)}</b></div>
       </div>
@@ -1425,7 +1427,7 @@ async function renderForeman() {
       ${progressBar(t.progress_pct, t.overdue)}
       <div class="kv four">
         <div><span class="muted">План</span><b>${qty(t.plan_milli)} ${esc(t.unit)}</b></div>
-        <div><span class="muted">Сдано</span><b>${qty(t.submitted_milli)} ${esc(t.unit)}</b></div>
+        <div><span class="muted">На проверке</span><b>${qty(t.pending_milli)} ${esc(t.unit)}</b></div>
         <div><span class="muted">Принято</span><b>${qty(t.accepted_milli)} ${esc(t.unit)}</b></div>
         <div><span class="muted">Осталось</span><b>${qty(Math.max(0, t.remaining_milli))} ${esc(t.unit)}</b></div>
       </div>
