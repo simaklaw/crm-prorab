@@ -286,12 +286,27 @@ def main():
             expect("8 м²" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "до выполнения плана осталось 8 м²")
 
+            # Меняем текущую ставку сметы после приёмки. В форме документов
+            # должна остаться ставка, зафиксированная при приёмке (1 200 ₽).
+            changed_price = owner.evaluate("""async () => {
+                const data = await (await fetch('/api/projects/1')).json();
+                const item = data.estimate[0];
+                const response = await fetch('/api/estimate-items/' + item.id, {
+                    method: 'PATCH', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({price: '1500'})
+                });
+                return response.status;
+            }""")
+            expect(changed_price == 200, "текущая цена сметы изменена после приёмки")
+            owner.goto(BASE + "/#/project/1")
+            owner.wait_for_selector("h1:has-text('Дом')")
+
             # --- документы: двойной клик по кнопке создания ---
             owner.click('[data-tab="docs"]')
             owner.click("#doc-btn")
             owner.wait_for_selector(".bill-line")
             rate = owner.locator('.bill-line input[inputmode="decimal"]').input_value()
-            expect(rate == "1200", "ставка 1200 предложена из сметы (ручной ввод доступен)")
+            expect(rate == "1200", "после изменения сметы предложена ставка 1 200 ₽ из снимка приёмки")
             shot(owner, "11-documents-modal")
             owner.dblclick("#doc-submit")  # двойной клик не должен выставить дважды
             owner.wait_for_selector(".toast")
@@ -302,6 +317,16 @@ def main():
             expect("50 400" in txt, "сумма документов 50 400 ₽")
             expect(owner.locator("#doc-btn").is_disabled(),
                    "повторное выставление недоступно: всё принятое уже выставлено")
+            restored_price = owner.evaluate("""async () => {
+                const data = await (await fetch('/api/projects/1')).json();
+                const item = data.estimate[0];
+                const response = await fetch('/api/estimate-items/' + item.id, {
+                    method: 'PATCH', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({price: '1200'})
+                });
+                return response.status;
+            }""")
+            expect(restored_price == 200, "текущая цена сметы восстановлена после проверки")
             shot(owner, "12-documents-list")
 
             # --- печать каждого документа отдельно ---
