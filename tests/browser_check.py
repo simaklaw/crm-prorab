@@ -567,9 +567,6 @@ def main():
 
             # --- документы: двойной клик по кнопке создания ---
             owner.click('[data-tab="docs"]')
-            owner.wait_for_selector('a[href$=".docx"]')
-            expect(owner.locator('a[href$=".docx"]').count() >= 1,
-                   "для выданных актов и счетов доступен редактируемый DOCX")
             owner.click("#doc-btn")
             owner.wait_for_selector(".bill-line")
             rate = owner.locator('.bill-line input[inputmode="decimal"]').input_value()
@@ -578,6 +575,9 @@ def main():
             owner.dblclick("#doc-submit")  # двойной клик не должен выставить дважды
             owner.wait_for_selector(".toast")
             owner.wait_for_selector(".doc-row")
+            owner.wait_for_selector('a[href$=".docx"]')
+            expect(owner.locator('a[href$=".docx"]').count() == 2,
+                   "для акта и счёта доступны редактируемые DOCX")
             txt = owner.locator("#tab-body").inner_text().replace("\u00a0", " ")
             expect("АКТ-0001" in txt and "СЧЁТ-0001" in txt, "созданы акт и счёт")
             expect(owner.locator(".doc-row").count() == 2, "ровно два документа (без дублей)")
