@@ -86,6 +86,8 @@ def main():
             owner.goto(BASE)
             owner.click("#demo-owner")
             owner.wait_for_selector("h1:has-text('Обзор')")
+            expect(owner.evaluate("money(-50)") == "−0,50 ₽",
+                   "отрицательное финансовое отклонение корректно отображается до копейки")
             expect(owner.locator(".project-card").count() == 1, "владелец видит объект «Дом»")
             expect("0 ₽" in owner.locator(".stats").inner_text(), "пустая смета: стоимость 0 ₽")
             shot(owner, "01-owner-overview-empty")
