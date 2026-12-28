@@ -546,20 +546,18 @@ def ensure_project_archive_triggers(conn):
     for table in ("purchase_request_lines", "purchase_receipts"):
         for event in ("INSERT", "UPDATE", "DELETE"):
             ref = "NEW" if event != "DELETE" else "OLD"
+            fk_column = "purchase_request_id" if table == "purchase_receipts" else "request_id"
             if event == "UPDATE":
                 condition = (
                     "EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
-                    "WHERE pr.id=OLD.request_id AND p.archived_at IS NOT NULL) "
+                    f"WHERE pr.id=OLD.{fk_column} AND p.archived_at IS NOT NULL) "
                     "OR EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
-                    "WHERE pr.id=NEW.request_id AND p.archived_at IS NOT NULL)"
+                    f"WHERE pr.id=NEW.{fk_column} AND p.archived_at IS NOT NULL)"
                 )
             else:
                 condition = (
                     f"EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
-                    f"WHERE pr.id={ref}.purchase_request_id AND p.archived_at IS NOT NULL)"
-                    if table == "purchase_receipts" else
-                    f"EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
-                    f"WHERE pr.id={ref}.request_id AND p.archived_at IS NOT NULL)"
+                    f"WHERE pr.id={ref}.{fk_column} AND p.archived_at IS NOT NULL)"
                 )
             conn.execute(
                 f"CREATE TRIGGER IF NOT EXISTS trg_archived_{table}_{event.lower()} "
