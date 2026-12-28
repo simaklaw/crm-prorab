@@ -295,11 +295,11 @@ class TenantIsolationTests(unittest.TestCase):
         status, _ = self.foreman2.login("tenant2_foreman", "foreman2pass")
         self.assertEqual(status, 200)
 
-    def test_owner_cannot_deactivate_the_only_active_owner(self):
+    def test_owner_cannot_deactivate_self(self):
         status, data = self.owner1.json(
             "POST", "/api/users/1/deactivate")
         self.assertEqual(status, 400, data)
-        self.assertIn("последнего активного владельца", data.get("error", ""))
+        self.assertIn("самого себя", data.get("error", ""))
 
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
