@@ -114,28 +114,42 @@ function busy(btn, on, label) {
 function shell(content, opts = {}) {
   const u = state.me;
   const roleLabel = u.role === "owner" ? "Владелец" : "Прораб";
-  const nav = u.role === "owner"
-    ? `<a href="#/overview" class="navlink">Обзор и объекты</a>
-       <a href="#/pricebook" class="navlink">Справочник расценок</a>
-       <a href="#/company" class="navlink">Компания</a>
-       <a href="#/journal" class="navlink">Журнал действий</a>`
-    : `<a href="#/my" class="navlink">Мои задачи</a>
-       <a href="#/plans" class="navlink">Чертежи объектов</a>`;
+  const links = u.role === "owner"
+    ? [["#/overview", "Обзор и объекты", "Обзор"], ["#/pricebook", "Справочник расценок", "Расценки"],
+       ["#/company", "Компания", "Компания"], ["#/journal", "Журнал действий", "Журнал"]]
+    : [["#/my", "Мои задачи", "Задачи"], ["#/plans", "Чертежи объектов", "Чертежи"]];
+  const current = location.hash || (u.role === "owner" ? "#/overview" : "#/my");
+  const nav = links.map(([href, label]) =>
+    `<a href="${href}" class="navlink${current === href || (href === "#/overview" && current.startsWith("#/project/")) ? " active" : ""}">${label}</a>`).join("");
   return `
-  <header class="top">
-    <div class="wrap top-in">
-      <div class="brand"><span class="logo">▲</span> CRM Прораб</div>
-      <nav class="topnav">${nav}</nav>
+  <div class="app-shell">
+    <aside class="app-sidebar">
+      <a class="brand" href="${u.role === "owner" ? "#/overview" : "#/my"}" aria-label="CRM Прораб — главная">
+        <span class="logo">П</span><span class="brand-copy">Прораб<span>УПРАВЛЕНИЕ СТРОЙКОЙ</span></span>
+      </a>
+      <div class="sidebar-section-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
+      <nav class="topnav" aria-label="Основная навигация">${nav}</nav>
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-status"><span class="status-dot"></span><span><b>Локальная база</b><small>Данные на этом устройстве</small></span></div>
       <div class="who">
-        <span class="who-name">${esc(u.name)} ${badge(roleLabel, u.role === "owner" ? "Владелец" : "Прораб")}</span>
-        <span id="offline-pill" class="badge b-neutral hidden" title="Неотправленные отчёты в офлайн-очереди"></span>
+        <span class="avatar" aria-hidden="true">${esc((u.name || "?").trim().charAt(0).toUpperCase())}</span>
+        <span class="who-meta"><b>${esc(u.name)}</b><small>${roleLabel}</small></span>
+        <span id="offline-pill" class="badge b-part hidden" title="Неотправленные отчёты в офлайн-очереди"></span>
+      </div>
+      <div class="sidebar-actions">
         <button class="btn btn-ghost btn-sm" id="change-password">Пароль</button>
         <button class="btn btn-ghost btn-sm" id="logout">Выйти</button>
       </div>
+    </aside>
+    <div class="workspace">
+      <header class="workspace-topbar">
+        <div><span class="topbar-kicker">СТРОИТЕЛЬНАЯ CRM</span><span class="topbar-context">${roleLabel} · рабочая панель</span></div>
+        <span class="topbar-local"><span class="status-dot"></span> Автономный режим</span>
+      </header>
+      <main class="wrap workspace-main">${content}</main>
+      <footer class="wrap foot workspace-foot">CRM Прораб · локальная строительная CRM. Данные хранятся в SQLite на этом устройстве. При временном отсутствии сети отчёты сохраняются в очереди отправки.</footer>
     </div>
-  </header>
-  <main class="wrap">${content}</main>
-  <footer class="wrap foot">CRM Прораб · локальная строительная CRM. Данные хранятся в SQLite на этом компьютере. Сбои сети не теряют отчёт: он встанет в офлайн-очередь и отправится сам.</footer>`;
+  </div>`;
 }
 
 function bindShell() {
@@ -297,7 +311,7 @@ async function renderOverview() {
   const totalUnb = data.projects.reduce((s, p) => s + (p.unbilled_kop || 0), 0);
   const cards = data.projects.map(p => `
     <a class="card project-card" href="#/project/${p.id}">
-      <div class="pc-head"><h3>🏠 ${esc(p.name)}</h3>
+      <div class="pc-head"><h3>${esc(p.name)}</h3>
         ${p.pending_reports ? badge(`${p.pending_reports} на приёмку`, "b-wait") : ""}</div>
       ${p.estimate_total_kop ? `<div class="progress" title="Выставлено ${p.estimate_total_kop ? Math.round(p.invoiced_total_kop * 100 / p.estimate_total_kop) : 0}% сметы">
         <div class="progress-fill" style="width:${Math.min(100, Math.round(p.invoiced_total_kop * 100 / Math.max(1, p.estimate_total_kop)))}%"></div></div>` : ""}
@@ -311,15 +325,22 @@ async function renderOverview() {
       <span class="btn btn-ghost btn-sm">Открыть объект →</span>
     </a>`).join("");
   app.innerHTML = shell(`
-    <h1>Обзор</h1>
+    <section class="page-heading">
+      <div><div class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</div><h1>Обзор</h1>
+        <p class="page-subtitle">Сводная картина по объектам, выполненным работам и расчётам с заказчиками.</p></div>
+      <div class="page-heading-meta"><span class="summary-chip">${data.projects.length} ${data.projects.length === 1 ? "объект" : data.projects.length > 1 && data.projects.length < 5 ? "объекта" : "объектов"}</span></div>
+    </section>
     <div class="stats">
       <div class="stat card"><span class="muted">Стоимость сметы (все объекты)</span><b>${money(totalEst)}</b></div>
       <div class="stat card"><span class="muted">Принято работ</span><b>${money(totalAcc)}</b></div>
       <div class="stat card"><span class="muted">Выставлено счетов</span><b>${money(totalInv)}</b></div>
       <div class="stat card"><span class="muted">Принято, но ещё не выставлено</span><b>${money(totalUnb)}</b></div>
     </div>
-    <div class="toolbar-row"><h2 style="margin:0">Объекты</h2>
-      <button class="btn btn-primary btn-sm" id="new-project">+ Новый объект</button></div>
+    <div class="section-heading">
+      <div><div class="eyebrow">ПОРТФЕЛЬ ПРОЕКТОВ</div><h2>Объекты</h2>
+        <p class="section-subtitle">Статус работ и финансовые показатели по каждой площадке.</p></div>
+      <button class="btn btn-primary" id="new-project">+ Новый объект</button>
+    </div>
     <div class="grid">${cards || `<div class="card empty"><h3>Объектов пока нет</h3>
       <p>Следующий шаг: создайте первый объект кнопкой «Новый объект» выше.</p></div>`}</div>`);
   bindShell();
@@ -362,6 +383,12 @@ async function renderProject(pid) {
   const data = await api(`/api/projects/${pid}`);
   state.project = data;
   const p = data.project;
+  const pendingReports = data.reports.filter(r => r.status === "submitted").length;
+  const taskProgress = data.tasks.length
+    ? Math.round(data.tasks.reduce((sum, task) => sum + Math.max(0, Math.min(100, Number(task.progress_pct) || 0)), 0) / data.tasks.length)
+    : 0;
+  const overdueTasks = data.tasks.filter(task => task.overdue).length;
+  const completedTasks = data.tasks.filter(task => Number(task.progress_pct) >= 100).length;
   const tabs = [
     ["estimate", `Смета (${data.estimate.length})`],
     ["tasks", `Задачи (${data.tasks.length})`],
@@ -369,21 +396,51 @@ async function renderProject(pid) {
     ["plans", "Чертежи и дефекты"],
     ["shifts", "Смены и время"],
     ["stock", "Склад"],
-    ["reports", `Отчёты (${data.reports.filter(r => r.status === "submitted").length} на приёмку)`],
+    ["reports", `Отчёты (${pendingReports} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
   ];
   app.innerHTML = shell(`
-    <div class="crumbs"><a href="#/overview">← Объекты</a></div>
-    <h1>🏠 ${esc(p.name)}</h1>
-    <div class="muted">${esc(p.address)}</div>
-    <div class="toolbar-row"><button class="btn btn-ghost btn-sm" id="edit-project">Изменить объект</button></div>
+    <div class="crumbs"><a href="#/overview">← Все объекты</a></div>
+    <header class="project-heading">
+      <div class="project-heading-copy">
+        <div class="eyebrow">СТРОИТЕЛЬНЫЙ ОБЪЕКТ</div>
+        <h1>${esc(p.name)}</h1>
+        ${p.address ? `<div class="project-address">${esc(p.address)}</div>` : ""}
+      </div>
+      <button class="btn btn-ghost btn-sm" id="edit-project">Изменить объект</button>
+    </header>
+    <section class="project-progress card" aria-label="Сводка выполнения работ">
+      <div class="project-progress-main">
+        <div>
+          <div class="eyebrow">ХОД РАБОТ</div>
+          <div class="project-progress-value">${data.tasks.length ? taskProgress + "%" : "—"}</div>
+          <div class="muted small">${data.tasks.length ? "Средний прогресс по задачам" : "Задачи ещё не созданы"}</div>
+        </div>
+        <div class="project-progress-track" role="progressbar" aria-label="Средний прогресс задач"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="${data.tasks.length ? taskProgress : 0}">
+          <span style="width:${data.tasks.length ? taskProgress : 0}%"></span>
+        </div>
+      </div>
+      <div class="project-progress-facts">
+        <div><b>${data.tasks.length}</b><span>Всего задач</span></div>
+        <div><b>${completedTasks}</b><span>Завершено</span></div>
+        <div><b>${overdueTasks}</b><span>С просрочкой</span></div>
+        <div><b>${pendingReports}</b><span>На приёмке</span></div>
+      </div>
+    </section>
+    <div class="section-heading project-finance-heading">
+      <div><h2>Финансы объекта</h2><p class="section-subtitle">Смета, принятые работы, выставление и оплата</p></div>
+    </div>
     <div class="stats">
       <div class="stat card"><span class="muted">Стоимость сметы</span><b>${money(data.estimate_total_kop)}</b></div>
       <div class="stat card"><span class="muted">Принято работ</span><b>${money(data.accepted_total_kop || 0)}</b></div>
-      <div class="stat card"><span class="muted">Сумма выставленных счетов</span><b>${money(data.invoiced_total_kop)}</b></div>
-      <div class="stat card"><span class="muted">Принято, но ещё не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
+      <div class="stat card"><span class="muted">Выставлено по счетам</span><b>${money(data.invoiced_total_kop)}</b></div>
+      <div class="stat card"><span class="muted">Принято, но не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Долг по счетам</span><b>${money(data.debt_kop || 0)}</b></div>
+    </div>
+    <div class="section-heading project-tabs-heading">
+      <div><h2>Рабочие разделы</h2><p class="section-subtitle">Управление процессами на объекте</p></div>
     </div>
     <div class="tabs">${tabs.map(([k, label]) =>
       `<button class="tab ${state.tab === k ? "active" : ""}" data-tab="${k}">${esc(label)}</button>`).join("")}
@@ -1019,6 +1076,7 @@ function renderDocsTab(body, data) {
 
 function openPaymentModal(data, did) {
   const d = data.documents.find(x => x.id === Number(did));
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   const m = openModal(`
     <h2>Оплата по счёту ${esc(d.number)}</h2>
     <p class="muted small">Сумма счёта: <b>${money(d.total_kop)}</b> · уже оплачено: <b>${money(d.paid_kop || 0)}</b> · долг: <b>${money(d.debt_kop || 0)}</b>. Переплата запрещена.</p>
@@ -1039,7 +1097,8 @@ function openPaymentModal(data, did) {
     const btn = f.querySelector("button[type=submit]"); busy(btn, true);
     try {
       const res = await api(`/api/documents/${did}/payments`, { method: "POST", body: {
-        amount: f.amount.value, paid_date: f.paid_date.value, method: f.method.value, comment: f.comment.value } });
+        request_id: requestId, amount: f.amount.value, paid_date: f.paid_date.value,
+        method: f.method.value, comment: f.comment.value } });
       closeModal(); toast(`Оплата внесена. Долг теперь ${money(res.debt_kop)}`); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
   };
@@ -1093,10 +1152,10 @@ async function renderStockTab(body, data) {
       : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет позицию, приход оформляет владелец, расход и возврат со склада объекта ведёт прораб.</p></div>`}`;
   const addBtn = document.getElementById("mat-btn");
   if (addBtn) addBtn.onclick = () => openMaterialModal(data);
-  body.querySelectorAll("[data-move]").forEach(b => b.onclick = () => {
+  body.querySelectorAll("[data-move]").forEach(b => b.onclick = async () => {
     const [type, mid] = b.dataset.move.split(":");
     const mat = mats.find(x => x.id === Number(mid));
-    openStockMoveModal(data, mat, type);
+    await openStockMoveModal(data, mat, type);
   });
 }
 
@@ -1123,28 +1182,76 @@ function openMaterialModal(data) {
   };
 }
 
-function openStockMoveModal(data, mat, moveType) {
-  const titles = { in: "Приход на склад", out: "Расход со склада", return: "Возврат на склад" };
+async function openStockMoveModal(data, mat, moveType) {
+  // /api/projects/{id} is owner-only; the foremen roster is therefore a safe
+  // fallback when session UI state is being refreshed after a mutation.
+  const isOwner = Boolean((state.me && state.me.role === "owner") || Array.isArray(data.foremen));
+  const titles = { in: "Приход на склад", out: "Выдача материала", return: "Возврат материала" };
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  let openIssues = [];
+  if (moveType === "return") {
+    try {
+      const result = await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`);
+      openIssues = result.open_issues || [];
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
+  }
+
+  const ownerOutRecipients = isOwner ? `
+    <label>Кому выдаём
+      <select name="issued_to_user_id" required>
+        <option value="${state.me.id}">Владелец — себе</option>
+        ${(data.foremen || []).map(u => `<option value="${u.id}">${esc(u.name)} — прораб</option>`).join("")}
+      </select>
+    </label>` : "";
+  const ownerReturnRecipients = isOwner && openIssues.length ? `
+    <label>Чью выдачу возвращаем
+      <select name="issued_to_user_id" required>
+        ${openIssues.map(issue => `<option value="${issue.legacy ? "legacy" : issue.issued_to_user_id}">
+          ${esc(issue.recipient_name)} — доступно ${qty(issue.outstanding_milli)} ${esc(mat.unit)}
+        </option>`).join("")}
+      </select>
+    </label>` : "";
+  const foremanOwnIssue = openIssues.find(x => x.issued_to_user_id === state.me?.id);
+  const noReturnBalance = moveType === "return" && openIssues.length === 0;
+  const recipientHint = moveType === "out" && !isOwner
+    ? `<p class="muted small">Расход будет записан на вас как получателя. Владелец сможет сверить остаток по вашей выдаче.</p>`
+    : moveType === "out" && isOwner
+      ? `<p class="muted small">Выберите сотрудника, которому фактически передаётся материал. Возврат будет уменьшать именно его выдачу.</p>`
+      : moveType === "return" && isOwner
+        ? `<p class="muted small">Возврат уменьшает только выбранную выдачу. Старые движения без получателя отмечены отдельно и доступны для сверки владельцу.</p>`
+        : moveType === "return"
+          ? `<p class="muted small">Доступно к возврату по вашим выдачам: <b>${foremanOwnIssue ? qty(foremanOwnIssue.outstanding_milli) : "0"} ${esc(mat.unit)}</b>.</p>`
+          : "";
+
   const m = openModal(`
     <h2>${titles[moveType]}: ${esc(mat.name)}</h2>
-    <p class="muted small">Текущий остаток: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
+    <p class="muted small">Текущий остаток склада: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
+    ${recipientHint}
+    ${noReturnBalance ? `<div class="banner banner-warn">${isOwner ? "Нет открытых выдач для возврата." : "По вашим выдачам нет материала, доступного к возврату. Обратитесь к владельцу для проверки журнала."}</div>` : ""}
     <div id="move-err"></div>
     <form id="move-form">
-      <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required></label>
+      ${moveType === "out" && isOwner ? ownerOutRecipients : ""}
+      ${moveType === "return" && isOwner ? ownerReturnRecipients : ""}
+      <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required ${noReturnBalance ? "disabled" : ""}></label>
       ${moveType === "in" ? `<label>Цена закупки за единицу, ₽<input name="price" inputmode="decimal" placeholder="необязательно"></label>` : ""}
       <label>Комментарий<input name="comment" placeholder="накладная, объект работ…"></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="move-cancel">Отмена</button>
-      <button type="submit" class="btn btn-primary">Провести</button></div>
+      <button type="submit" class="btn btn-primary" ${noReturnBalance ? "disabled" : ""}>Провести</button></div>
     </form>`);
   m.querySelector("#move-cancel").onclick = closeModal;
   const f = m.querySelector("#move-form");
   f.onsubmit = async e => {
     e.preventDefault();
     const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    const recipientId = f.elements.issued_to_user_id?.value;
     try {
       await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`, { method: "POST", body: {
-        move_type: moveType, qty: f.qty.value,
-        price: f.price ? f.price.value : undefined, comment: f.comment.value } });
+        request_id: requestId, move_type: moveType, qty: f.qty.value,
+        issued_to_user_id: recipientId, price: f.price ? f.price.value : undefined,
+        comment: f.comment.value } });
       closeModal(); toast("Движение проведено"); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
   };
@@ -1314,7 +1421,11 @@ async function renderForeman() {
     e.preventDefault();
     const btn = document.getElementById("rep-submit");
     busy(btn, true, "Отправляем…");
-    const payload = { task_id: Number(form.task.value), qty: form.qty.value, comment: form.comment.value };
+    // Один ключ на одну попытку: если сервер сохранил отчёт, но ответ потерялся,
+    // офлайн-очередь повторит тот же request_id и сервер вернёт исходную запись.
+    const requestId = `r-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
+    const payload = { request_id: requestId, task_id: Number(form.task.value),
+      qty: form.qty.value, comment: form.comment.value };
     try {
       await api("/api/reports", { method: "POST", body: payload });
       toast("Отчёт отправлен на приёмку владельцу");
@@ -1644,7 +1755,7 @@ async function renderPlansTab(body, data) {
         ${f.open_snags ? ` · <span class="err-text">открытых дефектов: ${f.open_snags}</span>` : ""}</div></div>
       <div class="actions">
         <a class="btn btn-ghost btn-sm" href="/api/files/${f.id}" target="_blank" rel="noopener">Открыть</a>
-        <button class="btn btn-bad btn-sm" data-del-file="${f.id}">Удалить</button>
+        ${state.me?.role === "owner" ? `<button class="btn btn-bad btn-sm" data-del-file="${f.id}">Удалить</button>` : ""}
       </div>
     </div>`;
   body.innerHTML = `
@@ -1710,8 +1821,10 @@ async function renderSnagsArea(area, data, plans) {
             <div><b>${i + 1}. ${esc(s.title)}</b> ${badge(SNAG_STATUS_LABELS[s.status] || s.status, s.status === "open" ? "b-bad" : s.status === "fixed" ? "b-part" : "b-ok")}
               <div class="muted small">${esc(s.author_name)} · ${fmtDate(s.created_at)}${s.comment ? ` · ${esc(s.comment)}` : ""}</div></div>
             <div class="actions">
-              <button class="btn btn-ghost btn-sm" data-snag-edit="${s.id}">Изменить</button>
-              <button class="btn btn-bad btn-sm" data-snag-del="${s.id}">Удалить</button>
+              ${(state.me?.role === "owner" || (state.me?.role === "foreman" && s.author_id === state.me.id && s.status !== "closed"))
+                ? `<button class="btn btn-ghost btn-sm" data-snag-edit="${s.id}">Изменить</button>` : ""}
+              ${(state.me?.role === "owner" || (state.me?.role === "foreman" && s.author_id === state.me.id && s.status !== "closed"))
+                ? `<button class="btn btn-bad btn-sm" data-snag-del="${s.id}">Удалить</button>` : ""}
             </div>
           </div>`).join("") || `<p class="muted small">Отметок на этом плане пока нет.</p>`}
       </div>
@@ -1731,7 +1844,9 @@ async function renderSnagsArea(area, data, plans) {
   });
   area.querySelectorAll("[data-snag]").forEach(pin => pin.onclick = () => {
     const s = snags.find(x => x.id === Number(pin.dataset.snag));
-    if (s) openSnagEditModal(s, data, area);
+    const canEdit = s && (state.me?.role === "owner" ||
+      (state.me?.role === "foreman" && s.author_id === state.me.id && s.status !== "closed"));
+    if (canEdit) openSnagEditModal(s, data, area);
   });
   area.querySelectorAll("[data-snag-edit]").forEach(b => b.onclick = () => {
     const s = snags.find(x => x.id === Number(b.dataset.snagEdit));
@@ -1833,8 +1948,10 @@ function openSnagEditModal(s, data, area) {
       <label>Заголовок<input name="title" value="${esc(s.title)}" required></label>
       <label>Комментарий<textarea name="comment" rows="3">${esc(s.comment)}</textarea></label>
       <label>Статус
-        <select name="status">
-          ${Object.entries(SNAG_STATUS_LABELS).map(([k, label]) =>
+        <select name="status" ${state.me?.role === "foreman" && s.status !== "open" ? "disabled" : ""}>
+          ${(state.me?.role === "foreman"
+            ? (s.status === "open" ? ["open", "fixed"] : [s.status]).map(k => [k, SNAG_STATUS_LABELS[k] || k])
+            : Object.entries(SNAG_STATUS_LABELS)).map(([k, label]) =>
             `<option value="${k}" ${s.status === k ? "selected" : ""}>${label}</option>`).join("")}
         </select></label>
       <div class="modal-actions">

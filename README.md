@@ -1,5 +1,7 @@
 # CRM Прораб — локальная CRM для строительной компании
 
+План модернизации и отбор инструментов: [docs/TOOLING_SELECTION_AND_ROADMAP.md](docs/TOOLING_SELECTION_AND_ROADMAP.md).
+
 Рабочая локальная веб-CRM для небольшой строительной компании: прораб с телефона
 сообщает, сколько сделала бригада, владелец проверяет работу, а бухгалтеру нужно
 выставить ровно то, что приняли, по ставке из сметы.
@@ -196,7 +198,7 @@ python -B server.py --check-whisper
 Автотесты:
 
 ```bash
-python -B -m unittest discover -s tests -v   # API + голос + новые модули: 42 теста (2 голосовых пропускаются без пакета/TTS)
+python -B -m unittest discover -s tests -v   # API + голос + новые модули: 50 тестов (2 голосовых теста пропускаются без faster-whisper/ffmpeg)
 pip install -r requirements-dev.txt            # только для браузерного теста
 python -m playwright install chromium
 python -B tests/browser_check.py                # браузерный сценарий отдельно: 72 проверки, скриншоты в tests/screenshots/

@@ -7,6 +7,7 @@
 import base64
 import json
 import struct
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,8 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+import server
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -144,29 +147,45 @@ class V5Test(unittest.TestCase):
         invoice = [d for d in docs if d["kind"] == "invoice"][0]
         self.assertEqual(invoice["total_kop"], 100000)  # 10 * 100 ₽
         # Частичная оплата 400 ₽
-        st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "400", "paid_date": "2027-03-02", "method": "bank"})
+        payment_body = {"request_id": "pay-request-0001", "amount": "400",
+                        "paid_date": "2027-03-02", "method": "bank"}
+        st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", payment_body)
         self.assertEqual(st, 201, data)
         self.assertEqual(data["payment_status"], "partial")
         self.assertEqual(data["debt_kop"], 60000)
+
+        # Потерянный ответ и повторная отправка с тем же ключом не создают вторую оплату.
+        st, duplicate = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", payment_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["paid_kop"], 40000)
+        self.assertEqual(duplicate["debt_kop"], 60000)
+
+        # Один request_id нельзя использовать для другой суммы.
+        conflict_body = {**payment_body, "amount": "401"}
+        st, conflict = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", conflict_body)
+        self.assertEqual(st, 409)
+        self.assertIn("request_id", conflict["error"])
+
         # Переплата запрещена
         st, _ = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "700", "paid_date": "2027-03-03"})
+            "request_id": "pay-request-0002", "amount": "700", "paid_date": "2027-03-03"})
         self.assertEqual(st, 400)
         # Доплата остатка — полностью оплачен
         st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "600", "paid_date": "2027-03-04", "method": "cash"})
+            "request_id": "pay-request-0003", "amount": "600",
+            "paid_date": "2027-03-04", "method": "cash"})
         self.assertEqual(st, 201, data)
         self.assertEqual(data["payment_status"], "paid")
         self.assertEqual(data["debt_kop"], 0)
         # Прораб оплаты не вносит
         st, _ = self.foreman.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "1", "paid_date": "2027-03-04"})
+            "request_id": "pay-request-0004", "amount": "1", "paid_date": "2027-03-04"})
         self.assertEqual(st, 403)
         # Оплата по акту запрещена
         act = [d for d in docs if d["kind"] == "act"][0]
         st, _ = self.owner.json("POST", f"/api/documents/{act['id']}/payments", {
-            "amount": "1", "paid_date": "2027-03-04"})
+            "request_id": "pay-request-0005", "amount": "1", "paid_date": "2027-03-04"})
         self.assertEqual(st, 400)
         type(self).paid_invoice_id = invoice["id"]
 
@@ -208,26 +227,231 @@ class V5Test(unittest.TestCase):
         st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
             "move_type": "in", "qty": "10"})
         self.assertEqual(st, 403)
-        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "in", "qty": "20", "price": "350"})
+        inbound_body = {"request_id": "stock-in-request-01", "move_type": "in",
+                        "qty": "20", "price": "350"}
+        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", inbound_body)
         self.assertEqual(st, 201, data)
         self.assertEqual(data["balance_milli"], 20000)
-        # Прораб списывает со склада объекта
-        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "out", "qty": "7", "comment": "фундамент"})
+
+        # Повторный приход не увеличивает остаток второй раз.
+        st, duplicate = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", inbound_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["balance_milli"], 20000)
+        conflict_body = {**inbound_body, "qty": "21"}
+        st, conflict = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", conflict_body)
+        self.assertEqual(st, 409)
+        self.assertIn("request_id", conflict["error"])
+
+        # Прораб списывает со склада объекта.
+        issue_body = {"request_id": "stock-out-request-01", "move_type": "out",
+                      "qty": "7", "comment": "фундамент"}
+        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", issue_body)
         self.assertEqual(st, 201, data)
         self.assertEqual(data["balance_milli"], 13000)
-        # Расход больше остатка запрещён
+        # Повторная отправка расхода не списывает материал второй раз.
+        st, duplicate = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", issue_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["balance_milli"], 13000)
+
+        # Расход больше остатка запрещён.
         st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "out", "qty": "99"})
+            "request_id": "stock-out-request-02", "move_type": "out", "qty": "99"})
         self.assertEqual(st, 400)
+
+        # Возврат нельзя оформить больше ранее выданного количества.
+        st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "stock-return-request-01", "move_type": "return", "qty": "99"})
+        self.assertEqual(st, 400)
+        return_body = {"request_id": "stock-return-request-02", "move_type": "return",
+                       "qty": "7", "comment": "Возврат остатка"}
+        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", return_body)
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["balance_milli"], 20000)
+        st, duplicate = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", return_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["balance_milli"], 20000)
+        st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "stock-return-request-03", "move_type": "return", "qty": "0,001"})
+        self.assertEqual(st, 400)
+
+        # Владелец выдаёт материал второму прорабу — получатель фиксируется отдельно.
+        st, created = self.owner.json("POST", "/api/users", {
+            "username": "stockmate", "name": "Пётр Складской",
+            "role": "foreman", "password": "stock123"})
+        self.assertEqual(st, 201, created)
+        second_foreman_id = created["id"]
+        second_foreman = Client(self.base)
+        st, _ = second_foreman.login("stockmate", "stock123")
+        self.assertEqual(st, 200)
+
+        issue_to_second = {"request_id": "stock-out-other-01", "move_type": "out",
+                           "qty": "5", "issued_to_user_id": second_foreman_id,
+                           "comment": "Выдача Петру"}
+        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", issue_to_second)
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["issued_to_user_id"], second_foreman_id)
+        self.assertEqual(data["balance_milli"], 15000)
+
+        # Повтор той же выдачи остаётся идемпотентным; изменение получателя с тем же ключом — конфликт.
+        st, duplicate = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", issue_to_second)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        changed_recipient = {**issue_to_second, "issued_to_user_id": self.owner.json("GET", "/api/me")[1]["user"]["id"]}
+        st, conflict = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", changed_recipient)
+        self.assertEqual(st, 409)
+
+        # Первый прораб не может вернуть выдачу второго, даже если у склада в целом есть остаток.
+        forged_return = {"request_id": "stock-return-forged-01", "move_type": "return",
+                         "qty": "1", "issued_to_user_id": second_foreman_id}
+        st, denied = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", forged_return)
+        self.assertEqual(st, 403, denied)
+
+        st, info = second_foreman.json("GET", f"/api/projects/1/materials/{mid}/moves")
+        self.assertEqual(st, 200, info)
+        self.assertEqual(len(info["open_issues"]), 1)
+        self.assertEqual(info["open_issues"][0]["outstanding_milli"], 5000)
+        self.assertEqual(info["open_issues"][0]["issued_to_user_id"], second_foreman_id)
+
+        # Нельзя вернуть больше конкретной выдачи; частичный возврат и остаток считаются раздельно.
+        st, denied = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "stock-return-other-01", "move_type": "return",
+            "qty": "6", "issued_to_user_id": second_foreman_id})
+        self.assertEqual(st, 400, denied)
+        return_three = {"request_id": "stock-return-other-02", "move_type": "return",
+                        "qty": "3", "issued_to_user_id": second_foreman_id}
+        st, data = second_foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", return_three)
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["balance_milli"], 18000)
+        st, duplicate = second_foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", return_three)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        st, info = second_foreman.json("GET", f"/api/projects/1/materials/{mid}/moves")
+        self.assertEqual(info["open_issues"][0]["outstanding_milli"], 2000)
+
+        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "stock-return-other-03", "move_type": "return",
+            "qty": "2", "issued_to_user_id": second_foreman_id})
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["balance_milli"], 20000)
+
+        # Старые операции без получателя мигрируют в отдельный пул. Его сверяет только владелец.
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute(
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+                "price_kop, comment, created_by, created_at, request_id, issued_to_user_id) "
+                "VALUES (1,1,?,'out',2000,0,'legacy issue',1,'2026-01-01T00:00:00Z',NULL,NULL)",
+                (mid,))
+            db.commit()
+        finally:
+            db.close()
+        st, info = self.foreman.json("GET", f"/api/projects/1/materials/{mid}/moves")
+        self.assertEqual(st, 200, info)
+        self.assertEqual(info["open_issues"], [])
+        st, denied = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "stock-return-legacy-foreman", "move_type": "return",
+            "qty": "1", "issued_to_user_id": "legacy"})
+        self.assertEqual(st, 403, denied)
+
+        st, info = self.owner.json("GET", f"/api/projects/1/materials/{mid}/moves")
+        self.assertEqual(st, 200, info)
+        legacy = next(x for x in info["open_issues"] if x["legacy"])
+        self.assertEqual(legacy["outstanding_milli"], 2000)
+        legacy_return = {"request_id": "stock-return-legacy-owner", "move_type": "return",
+                         "qty": "2", "issued_to_user_id": "legacy"}
+        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", legacy_return)
+        self.assertEqual(st, 201, data)
+        self.assertEqual(data["balance_milli"], 20000)
+
         st, data = self.owner.json("GET", "/api/projects/1/materials")
         self.assertEqual(st, 200)
         mat = [m for m in data["materials"] if m["id"] == mid][0]
-        self.assertEqual(mat["balance_milli"], 13000)
+        self.assertEqual(mat["balance_milli"], 20000)
         self.assertFalse(mat["low_stock"])
 
-    def test_04_exports_timesheet_registry_xlsx(self):
+    def test_04_legacy_stock_issue_migrates_to_owner_reconciliation_pool(self):
+        # Имитируем базу предыдущей версии: stock_moves уже имеет request_id,
+        # но ещё не знает получателя. Историческая выдача должна получить NULL,
+        # а не быть приписана автору операции задним числом.
+        db_path = Path(self.tmp) / "legacy-stock.sqlite3"
+        legacy_schema = server.SCHEMA.replace(
+            "request_id TEXT, issued_to_user_id INTEGER REFERENCES users(id)",
+            "request_id TEXT")
+        self.assertNotEqual(legacy_schema, server.SCHEMA)
+
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(legacy_schema)
+            server.seed(conn)
+            cur = conn.execute(
+                "INSERT INTO materials (company_id, project_id, name, unit, min_qty_milli, created_at) "
+                "VALUES (1,1,'Старый цемент','мешок',0,'2026-01-01T00:00:00Z')")
+            material_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+                "price_kop, comment, created_by, created_at, request_id) "
+                "VALUES (1,1,?,'out',2000,0,'legacy issue',1,'2026-01-02T00:00:00Z',NULL)",
+                (material_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        proc, base = start_server(db_path, 8892)
+        try:
+            owner = Client(base)
+            st, _ = owner.login("owner", "owner123")
+            self.assertEqual(st, 200)
+            st, info = owner.json("GET", f"/api/projects/1/materials/{material_id}/moves")
+            self.assertEqual(st, 200, info)
+            self.assertEqual(len(info["open_issues"]), 1)
+            self.assertTrue(info["open_issues"][0]["legacy"])
+            self.assertEqual(info["open_issues"][0]["outstanding_milli"], 2000)
+
+            # Только владелец сверяет безымянный старый остаток.
+            st, result = owner.json("POST", f"/api/projects/1/materials/{material_id}/moves", {
+                "request_id": "legacy-owner-return-01", "move_type": "return",
+                "qty": "2", "issued_to_user_id": "legacy"})
+            self.assertEqual(st, 201, result)
+            self.assertEqual(result["balance_milli"], 0)
+
+            # Сначала назначаем прораба на объект, чтобы проверка возврата
+            # дошла до контроля получателя, а не остановилась на членстве.
+            st, item = owner.json("POST", "/api/projects/1/estimate/manual", {
+                "name": "Проверка старой выдачи", "unit": "шт", "qty": "1", "price": "1"})
+            self.assertEqual(st, 201, item)
+            st, task = owner.json("POST", "/api/projects/1/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": 2,
+                "due_date": "2027-01-15", "plan_qty": "1"})
+            self.assertEqual(st, 200, task)
+
+            foreman = Client(base)
+            st, _ = foreman.login("prorab", "prorab123")
+            self.assertEqual(st, 200)
+            st, denied = foreman.json("POST", f"/api/projects/1/materials/{material_id}/moves", {
+                "request_id": "legacy-foreman-01", "move_type": "return",
+                "qty": "1", "issued_to_user_id": "legacy"})
+            self.assertEqual(st, 403, denied)
+
+            # После старта новая колонка реально присутствует в старой базе.
+            check = sqlite3.connect(db_path)
+            try:
+                cols = {row[1] for row in check.execute("PRAGMA table_info(stock_moves)")}
+                self.assertIn("issued_to_user_id", cols)
+                recipient = check.execute(
+                    "SELECT issued_to_user_id FROM stock_moves WHERE material_id=? AND move_type='out'",
+                    (material_id,)).fetchone()[0]
+                self.assertIsNone(recipient)
+            finally:
+                check.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+    def test_05_exports_timesheet_registry_xlsx(self):
         st, data = self.owner.json("POST", "/api/projects/1/time-entries", {
             "user_id": 2, "work_date": "2027-03-05", "minutes": 480, "kind": "vacation"})
         self.assertEqual(st, 201, data)
@@ -304,6 +528,65 @@ class V5Test(unittest.TestCase):
         self.assertFalse(info["rendered"])
         self.assertEqual(info["ifc_wall"], 1)
         self.assertIn("IFC4", info["file_schema"])
+
+    def test_08_role_access_matrix_core_boundaries(self):
+        guest = Client(self.base)
+        protected = [
+            ("GET", "/api/overview", None),
+            ("GET", "/api/projects/1", None),
+            ("GET", "/api/team", None),
+            ("POST", "/api/projects", {"name": "guest project"}),
+            ("POST", "/api/projects/1/estimate/manual",
+             {"name": "guest item", "unit": "шт", "qty": "1", "price": "1"}),
+            ("POST", "/api/projects/1/tasks",
+             {"estimate_item_id": 1, "assignee_id": 2, "due_date": "2027-01-15", "plan_qty": "1"}),
+            ("POST", "/api/projects/1/documents", {"request_id": "guest-doc-0001", "lines": []}),
+            ("GET", "/api/admin/backup.zip", None),
+        ]
+        for method, path, body in protected:
+            with self.subTest(role="guest", method=method, path=path):
+                status, _ = guest.json(method, path, body)
+                self.assertEqual(status, 401)
+
+        foreman_denied = [
+            ("GET", "/api/overview", None),
+            ("GET", "/api/projects/1", None),
+            ("GET", "/api/team", None),
+            ("POST", "/api/projects", {"name": "foreman project"}),
+            ("POST", "/api/projects/1/estimate/manual",
+             {"name": "foreman item", "unit": "шт", "qty": "1", "price": "1"}),
+            ("POST", "/api/projects/1/tasks",
+             {"estimate_item_id": 1, "assignee_id": 2, "due_date": "2027-01-15", "plan_qty": "1"}),
+            ("POST", "/api/projects/1/documents", {"request_id": "foreman-doc-0001", "lines": []}),
+            ("GET", "/api/admin/backup.zip", None),
+        ]
+        for method, path, body in foreman_denied:
+            with self.subTest(role="foreman", method=method, path=path):
+                status, _ = self.foreman.json(method, path, body)
+                self.assertEqual(status, 403)
+
+        # Новый сотрудник той же компании, но не назначенный на объект,
+        # не получает доступ к scoped endpoints только из-за знания project_id.
+        status, created = self.owner.json("POST", "/api/users", {
+            "username": "outsider", "name": "Не назначен", "role": "foreman", "password": "outsider123"})
+        self.assertEqual(status, 201, created)
+        outsider = Client(self.base)
+        status, _ = outsider.login("outsider", "outsider123")
+        self.assertEqual(status, 200)
+        for path in ("/api/projects/1/materials", "/api/projects/1/files",
+                     "/api/projects/1/snags", "/api/projects/1/shifts",
+                     "/api/projects/1/time-entries"):
+            with self.subTest(role="unassigned_foreman", path=path):
+                status, _ = outsider.json("GET", path)
+                self.assertEqual(status, 403)
+
+        # Назначенный прораб сохраняет доступ к своему рабочему контуру.
+        for path in ("/api/projects/1/materials", "/api/projects/1/files",
+                     "/api/projects/1/snags", "/api/projects/1/shifts",
+                     "/api/projects/1/time-entries"):
+            with self.subTest(role="assigned_foreman", path=path):
+                status, _ = self.foreman.json("GET", path)
+                self.assertEqual(status, 200)
 
     def test_07_backup_zip_owner_only(self):
         st, raw, headers = self.owner.raw("GET", "/api/admin/backup.zip")

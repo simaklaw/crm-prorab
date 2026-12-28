@@ -172,6 +172,55 @@ def main():
                    "дата начала задачи видна в карточке (для Ганта)")
             shot(owner, "05-task-created")
 
+            # --- склад: выдача конкретному прорабу и частичный возврат ---
+            owner.click('[data-tab="stock"]')
+            owner.wait_for_selector("#mat-btn")
+            owner.click("#mat-btn")
+            owner.wait_for_selector("#mat-form")
+            owner.fill('#mat-form input[name="name"]', "Кабель для E2E")
+            owner.fill('#mat-form input[name="unit"]', "м")
+            owner.click('#mat-form button[type="submit"]')
+            owner.wait_for_selector('button[data-move^="in:"]')
+            in_key = owner.locator('button[data-move^="in:"]').first.get_attribute("data-move")
+            material_id = int(in_key.split(":")[1])
+
+            owner.click(f'button[data-move="in:{material_id}"]')
+            owner.wait_for_selector("#move-form")
+            owner.fill('#move-form input[name="qty"]', "10")
+            owner.click('#move-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_selector('button[data-move^="out:"]')
+
+            owner.click(f'button[data-move="out:{material_id}"]')
+            owner.wait_for_selector("#move-form")
+            role_label = owner.locator(".who-meta small").inner_text()
+            form_text = owner.locator("#move-form").inner_text()
+            expect(owner.locator('#move-form select[name="issued_to_user_id"]').count() == 1,
+                   f"в форме выдачи есть получатель (роль={role_label}, форма={form_text})")
+            owner.wait_for_selector('#move-form select[name="issued_to_user_id"]')
+            owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
+            owner.fill('#move-form input[name="qty"]', "5")
+            owner.click('#move-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_selector('button[data-move^="return:"]')
+
+            owner.click(f'button[data-move="return:{material_id}"]')
+            owner.wait_for_selector('#move-form select[name="issued_to_user_id"]')
+            expect("Иван Петров" in owner.locator('#move-form select[name="issued_to_user_id"]').inner_text(),
+                   "возврат предлагает конкретного получателя выдачи")
+            owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
+            owner.fill('#move-form input[name="qty"]', "2")
+            owner.click('#move-form button[type="submit"]')
+            owner.wait_for_selector('button[data-move^="return:"]')
+            stock_state = owner.evaluate("""async mid => {
+                const r = await fetch('/api/projects/1/materials/' + mid + '/moves');
+                const d = await r.json();
+                return d.open_issues;
+            }""", material_id)
+            expect(len(stock_state) == 1 and stock_state[0]["issued_to_user_id"] == 2
+                   and stock_state[0]["outstanding_milli"] == 3000,
+                   "частичный возврат уменьшил только остаток выбранной выдачи")
+
             # --- прораб на телефоне 390px ---
             foreman.goto(BASE)
             foreman.click("#demo-foreman")

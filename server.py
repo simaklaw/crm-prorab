@@ -9,7 +9,6 @@ import argparse
 import base64
 import csv
 import hashlib
-import hmac
 import html
 import io
 import json
@@ -29,6 +28,10 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+from db import connect as _connect_db
+from auth import hash_password, public_user, verify_password
+from auth_sessions import create_session, load_session_user, revoke_session, revoke_user_sessions
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -196,6 +199,14 @@ CREATE TABLE IF NOT EXISTS projects (
   name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
   UNIQUE (company_id, name)
 );
+CREATE TABLE IF NOT EXISTS project_members (
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  assigned_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS estimate_items (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
   name TEXT NOT NULL, unit TEXT NOT NULL,
@@ -223,6 +234,7 @@ CREATE TABLE IF NOT EXISTS reports (
   status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','accepted','returned')),
   accepted_milli INTEGER, decision_comment TEXT NOT NULL DEFAULT '',
   invoiced_milli INTEGER NOT NULL DEFAULT 0,
+  request_id TEXT,
   created_at TEXT NOT NULL, decided_at TEXT
 );
 CREATE TABLE IF NOT EXISTS doc_batches (
@@ -309,7 +321,8 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   move_type TEXT NOT NULL CHECK (move_type IN ('in','out','return')),
   qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
   price_kop INTEGER NOT NULL DEFAULT 0 CHECK (price_kop >= 0),
-  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
+  request_id TEXT, issued_to_user_id INTEGER REFERENCES users(id)
 );
 CREATE TABLE IF NOT EXISTS invoice_payments (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -317,7 +330,8 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
   amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
   paid_date TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'bank'
     CHECK (method IN ('bank','cash','card')),
-  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
+  request_id TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS ix_reports_task ON reports(task_id, status);
@@ -336,6 +350,7 @@ _MIGRATIONS = [
     ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
     ("reports", "decided_by", "INTEGER"),
     ("reports", "accepted_price_kop", "INTEGER"),
+    ("reports", "request_id", "TEXT"),
     ("documents", "company_name_snapshot", "TEXT"),
     ("documents", "company_inn_snapshot", "TEXT"),
     ("documents", "customer_name_snapshot", "TEXT"),
@@ -348,6 +363,9 @@ _MIGRATIONS = [
     ("tasks", "start_date", "TEXT"),
     ("tasks", "depends_on_id", "INTEGER"),
     ("sessions", "expires_at", "TEXT NOT NULL DEFAULT ''"),
+    ("stock_moves", "request_id", "TEXT"),
+    ("stock_moves", "issued_to_user_id", "INTEGER REFERENCES users(id)"),
+    ("invoice_payments", "request_id", "TEXT"),
 ]
 
 
@@ -409,15 +427,8 @@ def log_audit(conn, user, action, entity, entity_id=None, details="", project_id
 
 
 def connect():
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    return conn
-
-
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 120_000).hex()
+    """Совместимая точка входа для API и тестов; путь остаётся управляемым server.py."""
+    return _connect_db(DB_PATH)
 
 
 def seed(conn):
@@ -668,22 +679,7 @@ class Handler(BaseHTTPRequestHandler):
         morsel = cookie.get("crm_session")
         if not morsel:
             return None
-        row = conn.execute(
-            "SELECT u.*, s.expires_at AS session_expires_at FROM sessions s "
-            "JOIN users u ON u.id = s.user_id WHERE s.token=?",
-            (morsel.value,)).fetchone()
-        if row and row["session_expires_at"]:
-            # ISO-строки сравниваются лексикографически; пустой срок = старая сессия без срока (до миграции)
-            if row["session_expires_at"] <= now_iso():
-                conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
-                conn.commit()
-                return None
-        elif row:
-            # Пустой срок у строки, не прошедшей ensure_columns: считаем сессию истёкшей.
-            conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
-            conn.commit()
-            return None
-        return dict(row) if row else None
+        return load_session_user(conn, morsel.value)
 
     def require_user(self, conn, role=None):
         user = self.current_user(conn)
@@ -830,15 +826,14 @@ def login(h, conn):
     if _login_locked(username):
         raise ApiError(429, "Слишком много неудачных попыток входа. Подождите минуту и попробуйте снова.")
     row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-    if not row or not hmac.compare_digest(row["password_hash"], hash_password(password, row["salt"])):
+    if not row or not verify_password(password, row["salt"], row["password_hash"]):
         _login_note_fail(username)
         raise ApiError(401, "Неверный логин или пароль. Для демо: owner / owner123 или prorab / prorab123")
     if "is_active" in row.keys() and row["is_active"] == 0:
         raise ApiError(403, "Учётная запись отключена. Обратитесь к владельцу компании.")
     _login_failures.pop(username, None)
     token = secrets.token_urlsafe(32)
-    conn.execute("INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?,?,?,?)",
-                 (token, row["id"], now_iso(), _session_expiry_iso()))
+    create_session(conn, row["id"], token, now_iso(), _session_expiry_iso())
     conn.commit()
     h.send_json({"user": public_user(row)}, headers={
         "Set-Cookie": f"crm_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"})
@@ -851,7 +846,7 @@ def change_password(h, conn):
     current = body.get("current_password") or ""
     new = body.get("new_password") or ""
     row = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
-    if not row or not hmac.compare_digest(row["password_hash"], hash_password(current, row["salt"])):
+    if not row or not verify_password(current, row["salt"], row["password_hash"]):
         raise ApiError(401, "Текущий пароль введён неверно")
     if len(new) < 6:
         raise ApiError(400, "Новый пароль должен быть не короче 6 символов")
@@ -859,7 +854,7 @@ def change_password(h, conn):
     conn.execute("UPDATE users SET salt=?, password_hash=? WHERE id=?",
                  (salt, hash_password(new, salt), user["id"]))
     # Все сессии пользователя завершаются: вход нужно повторить новым паролем.
-    conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+    revoke_user_sessions(conn, user["id"])
     log_audit(conn, user, "password_changed", "user", user["id"], "Пароль изменён, сессии завершены")
     conn.commit()
     h.send_json({"ok": True}, headers={"Set-Cookie": "crm_session=; Path=/; HttpOnly; Max-Age=0"})
@@ -870,20 +865,24 @@ def logout(h, conn):
     cookie = SimpleCookie(h.headers.get("Cookie") or "")
     m = cookie.get("crm_session")
     if m:
-        conn.execute("DELETE FROM sessions WHERE token=?", (m.value,))
+        revoke_session(conn, m.value)
         conn.commit()
     h.send_json({"ok": True}, headers={"Set-Cookie": "crm_session=; Path=/; HttpOnly; Max-Age=0"})
-
-
-def public_user(row):
-    return {"id": row["id"], "username": row["username"], "name": row["name"],
-            "role": row["role"], "company_id": row["company_id"]}
 
 
 @route("GET", r"/api/me")
 def me(h, conn):
     user = h.current_user(conn)
     if not user:
+        h.send_json({"user": None})
+        return
+    if user.get("is_active", 1) == 0:
+        # Bootstrap endpoint не должен раскрывать данные отключённой учётной записи.
+        cookie = SimpleCookie(h.headers.get("Cookie") or "")
+        morsel = cookie.get("crm_session")
+        if morsel:
+            revoke_session(conn, morsel.value)
+            conn.commit()
         h.send_json({"user": None})
         return
     company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
@@ -979,7 +978,8 @@ def project_detail(h, conn, pid):
                                 ("partial" if d["kind"] == "invoice" and paid > 0 else "issued")))
         docs.append(d)
     foremen = [dict(r) for r in conn.execute(
-        "SELECT id, name, username FROM users WHERE company_id=? AND role='foreman' ORDER BY id",
+        "SELECT id, name, username, is_active FROM users "
+        "WHERE company_id=? AND role='foreman' AND is_active=1 ORDER BY id",
         (user["company_id"],))]
     company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
     h.send_json({"project": dict(p), "company": dict(company),
@@ -1197,6 +1197,7 @@ def create_task(h, conn, pid):
     cur = conn.execute("INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date,"
                        " plan_milli, created_at, start_date, depends_on_id) VALUES (?,?,?,?,?,?,?,?)",
                        (p["id"], item["id"], foreman["id"], due, plan, now_iso(), start, dep_id))
+    _ensure_project_foreman_member(conn, user, p, foreman)
     log_audit(conn, user, "task_created", "task", cur.lastrowid,
               f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, "
               f"период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ""),
@@ -1289,13 +1290,44 @@ def create_report(h, conn):
     comment = str(body.get("comment") or "").strip()
     if len(comment) > 2000:
         raise ApiError(400, "Комментарий длиннее 2000 символов")
-    cur = conn.execute("INSERT INTO reports (task_id, author_id, qty_milli, comment, created_at) "
-                       "VALUES (?,?,?,?,?)", (task["id"], user["id"], qty, comment, now_iso()))
-    log_audit(conn, user, "report_created", "report", cur.lastrowid,
-              f"Сдано {fmt_qty(qty)}: {comment[:120]}", project_id=task["project_id"])
-    conn.commit()
-    h.send_json({"id": cur.lastrowid, "status": "submitted"})
+    request_id = str(body.get("request_id") or "").strip()
+    if request_id and not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
+        raise ApiError(400, "Идентификатор отчёта должен содержать 8–64 символа: латиница, цифры, дефис или подчёркивание")
 
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if request_id:
+                existing = conn.execute(
+                    "SELECT * FROM reports WHERE request_id=?", (request_id,)).fetchone()
+                if existing:
+                    same_request = (
+                        existing["author_id"] == user["id"]
+                        and existing["task_id"] == task["id"]
+                        and existing["qty_milli"] == qty
+                        and existing["comment"] == comment
+                    )
+                    if not same_request:
+                        raise ApiError(409, "Этот идентификатор уже использован для другого отчёта")
+                    conn.execute("ROLLBACK")
+                    h.send_json({"id": existing["id"], "status": existing["status"],
+                                 "idempotent": True})
+                    return
+
+            cur = conn.execute(
+                "INSERT INTO reports (task_id, author_id, qty_milli, comment, request_id, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (task["id"], user["id"], qty, comment, request_id or None, now_iso()))
+            log_audit(conn, user, "report_created", "report", cur.lastrowid,
+                      f"Сдано {fmt_qty(qty)}: {comment[:120]}", project_id=task["project_id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"id": cur.lastrowid, "status": "submitted", "idempotent": False})
 
 @route("GET", r"/api/my/reports")
 def my_reports(h, conn):
@@ -1315,7 +1347,8 @@ def decide_report(h, conn, rid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
     report = conn.execute(
-        "SELECT r.*, t.project_id AS project_id, e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
+        "SELECT r.*, t.project_id AS project_id, t.plan_milli AS task_plan_milli, "
+        "e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
         "FROM reports r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
         "JOIN estimate_items e ON e.id=t.estimate_item_id "
         "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
@@ -1351,6 +1384,20 @@ def decide_report(h, conn, rid):
                     raise ApiError(400, f"Нельзя принять больше сданного: сдано "
                                         f"{fmt_qty(report['qty_milli'])}, нельзя принять "
                                         f"{fmt_qty(accepted)}")
+                accepted_before = conn.execute(
+                    "SELECT COALESCE(SUM(accepted_milli),0) total FROM reports "
+                    "WHERE task_id=? AND status='accepted'", (report["task_id"],)
+                ).fetchone()["total"]
+                accepted_after = accepted_before + accepted
+                if accepted_after > report["task_plan_milli"]:
+                    remaining = max(0, report["task_plan_milli"] - accepted_before)
+                    raise ApiError(
+                        400,
+                        f"Нельзя принять объём сверх плана задачи: план "
+                        f"{fmt_qty(report['task_plan_milli'])}, уже принято "
+                        f"{fmt_qty(accepted_before)}, доступно для приёмки "
+                        f"{fmt_qty(remaining)}. Для дополнительных работ создайте отдельную задачу."
+                    )
                 conn.execute("UPDATE reports SET status='accepted', accepted_milli=?, accepted_price_kop=?,"
                              " decision_comment=?, decided_at=?, decided_by=? WHERE id=?",
                              (accepted, report["estimate_price_kop"], comment, now_iso(), user["id"], report["id"]))
@@ -1411,6 +1458,10 @@ def create_documents(h, conn, pid):
             existing = conn.execute("SELECT * FROM doc_batches WHERE request_id=?",
                                     (request_id,)).fetchone()
             if existing:
+                # request_id is globally unique in the current schema. Never return
+                # another project's documents when a key is reused across tenants/projects.
+                if existing["project_id"] != p["id"]:
+                    raise ApiError(409, "Этот идентификатор запроса уже использован")
                 docs = [dict(r) for r in conn.execute(
                     "SELECT * FROM documents WHERE batch_id=? ORDER BY id", (existing["id"],))]
                 conn.execute("ROLLBACK")
@@ -1425,7 +1476,8 @@ def create_documents(h, conn, pid):
                     raise ApiError(400, "Отчёт указан дважды")
                 seen.add(rid)
                 r = conn.execute(
-                    "SELECT r.*, e.name item_name, e.unit, e.price_kop estimate_price_kop "
+                    "SELECT r.*, e.name item_name, e.unit, "
+                    "COALESCE(r.accepted_price_kop, e.price_kop) estimate_price_kop "
                     "FROM reports r JOIN tasks t ON t.id=r.task_id "
                     "JOIN estimate_items e ON e.id=t.estimate_item_id "
                     "WHERE r.id=? AND t.project_id=?", (rid, p["id"])).fetchone()
@@ -1549,9 +1601,35 @@ def add_payment(h, conn, did):
     if method not in ("bank", "cash", "card"):
         raise ApiError(400, "Способ оплаты: банк, наличные или карта")
     comment = str(body.get("comment") or "").strip()[:300]
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторной оплаты")
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            existing = conn.execute(
+                "SELECT * FROM invoice_payments WHERE company_id=? AND request_id=?",
+                (user["company_id"], request_id)).fetchone()
+            if existing:
+                same_request = (
+                    existing["created_by"] == user["id"]
+                    and existing["document_id"] == d["id"]
+                    and existing["amount_kop"] == amount_kop
+                    and existing["paid_date"] == paid_date
+                    and existing["method"] == method
+                    and existing["comment"] == comment
+                )
+                if not same_request:
+                    raise ApiError(409, "Этот request_id уже использован для другой оплаты")
+                paid_total = conn.execute(
+                    "SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+                    (d["id"],)).fetchone()["s"]
+                conn.execute("ROLLBACK")
+                h.send_json({"id": existing["id"], "paid_kop": int(paid_total),
+                             "debt_kop": int(d["total_kop"] - paid_total),
+                             "payment_status": _payment_status(d, int(paid_total)),
+                             "idempotent": True})
+                return
             cur_d = conn.execute("SELECT status, total_kop FROM documents WHERE id=?", (d["id"],)).fetchone()
             if cur_d["status"] == "voided":
                 raise ApiError(409, "Счёт аннулирован: оплаты не принимаются")
@@ -1560,9 +1638,10 @@ def add_payment(h, conn, did):
             if already + amount_kop > cur_d["total_kop"]:
                 raise ApiError(400, "Сумма оплат превышает сумму счёта")
             cur = conn.execute(
-                "INSERT INTO invoice_payments (company_id, document_id, amount_kop, paid_date, method, comment, created_by, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (user["company_id"], d["id"], amount_kop, paid_date, method, comment, user["id"], now_iso()))
+                "INSERT INTO invoice_payments (company_id, document_id, amount_kop, paid_date, method, comment, created_by, created_at, request_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (user["company_id"], d["id"], amount_kop, paid_date, method, comment,
+                 user["id"], now_iso(), request_id))
             log_audit(conn, user, "payment_created", "document", d["id"],
                       f"{fmt_money(amount_kop)} по счёту {d['number']}", project_id=d["project_id"])
             conn.execute("COMMIT")
@@ -2367,12 +2446,22 @@ def _valid_time_str(s, field="Время"):
 
 
 def _project_member(conn, user, pid):
+    """Проверяет доступ к объекту по явному назначению прораба, а не по наличию исторической задачи."""
     p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
                      (int(pid), user["company_id"])).fetchone()
     if not p:
         raise ApiError(404, "Объект не найден")
+    if user["role"] == "foreman":
+        assigned = conn.execute(
+            "SELECT 1 FROM project_members pm JOIN users u ON u.id=pm.user_id "
+            "WHERE pm.project_id=? AND pm.company_id=? AND pm.user_id=? "
+            "AND u.company_id=pm.company_id AND u.role='foreman' AND u.is_active=1",
+            (p["id"], user["company_id"], user["id"])).fetchone()
+        if not assigned:
+            raise ApiError(403, "Вы не назначены на этот объект")
+    elif user["role"] != "owner":
+        raise ApiError(403, "Недостаточно прав для доступа к объекту")
     return p
-
 
 def _shift_user(conn, company_id, uid, field="Сотрудник"):
     u = conn.execute("SELECT * FROM users WHERE id=? AND company_id=? AND is_active=1",
@@ -2382,13 +2471,33 @@ def _shift_user(conn, company_id, uid, field="Сотрудник"):
     return u
 
 
+def _ensure_project_foreman_member(conn, actor, project, target):
+    """Фиксирует членство прораба, если его назначили на объект через рабочую операцию."""
+    if target["role"] != "foreman":
+        return False
+    added = conn.execute(
+        "INSERT OR IGNORE INTO project_members (company_id, project_id, user_id, assigned_by, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (project["company_id"], project["id"], target["id"], actor["id"], now_iso())
+    ).rowcount
+    if added:
+        log_audit(conn, actor, "project_member_assigned", "project_member", target["id"],
+                  f"Прораб {target['name']} назначен на объект", project_id=project["id"])
+    return bool(added)
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/shifts")
 def list_shifts(h, conn, pid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
-    rows = conn.execute(
-        "SELECT s.*, u.name user_name FROM shifts s JOIN users u ON u.id=s.user_id"
-        " WHERE s.project_id=? ORDER BY s.work_date DESC, s.start_time, s.id DESC", (p["id"],)).fetchall()
+    sql = ("SELECT s.*, u.name user_name FROM shifts s JOIN users u ON u.id=s.user_id "
+           "WHERE s.project_id=?")
+    params = [p["id"]]
+    if user["role"] == "foreman":
+        sql += " AND s.user_id=?"
+        params.append(user["id"])
+    sql += " ORDER BY s.work_date DESC, s.start_time, s.id DESC"
+    rows = conn.execute(sql, params).fetchall()
     out = []
     for r in rows:
         d = dict(r)
@@ -2397,7 +2506,7 @@ def list_shifts(h, conn, pid):
             eh, em = int(d["end_time"][:2]), int(d["end_time"][3:5])
             mins = (eh * 60 + em) - (sh * 60 + sm)
             if mins < 0:
-                mins += 24 * 60  # ночная смена через полночь
+                mins += 24 * 60
             d["duration_minutes"] = mins
             d["is_night"] = d["end_time"] < d["start_time"]
         except Exception:
@@ -2405,7 +2514,6 @@ def list_shifts(h, conn, pid):
             d["is_night"] = False
         out.append(d)
     h.send_json({"shifts": out})
-
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/shifts")
 def create_shift(h, conn, pid):
@@ -2420,6 +2528,7 @@ def create_shift(h, conn, pid):
         raise ApiError(400, "Начало и конец смены совпадают: укажите длительность смены")
     # Конец раньше начала = ночная смена через полночь (разрешено); длительность считается в ответе и списке.
     note = str(body.get("note") or "").strip()[:500]
+    _ensure_project_foreman_member(conn, user, p, target)
     cur = conn.execute(
         "INSERT INTO shifts (company_id, project_id, user_id, work_date, start_time, end_time, note, created_by, created_at)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -2450,13 +2559,21 @@ def delete_shift(h, conn, sid):
 def list_time_entries(h, conn, pid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
-    rows = conn.execute(
-        "SELECT t.*, u.name user_name FROM time_entries t JOIN users u ON u.id=t.user_id"
-        " WHERE t.project_id=? ORDER BY t.work_date DESC, t.id DESC", (p["id"],)).fetchall()
-    total = conn.execute("SELECT COALESCE(SUM(minutes),0) m FROM time_entries WHERE project_id=?",
-                         (p["id"],)).fetchone()["m"]
+    sql = ("SELECT t.*, u.name user_name FROM time_entries t JOIN users u ON u.id=t.user_id "
+           "WHERE t.project_id=?")
+    params = [p["id"]]
+    if user["role"] == "foreman":
+        sql += " AND t.user_id=?"
+        params.append(user["id"])
+    sql += " ORDER BY t.work_date DESC, t.id DESC"
+    rows = conn.execute(sql, params).fetchall()
+    total_sql = "SELECT COALESCE(SUM(minutes),0) m FROM time_entries WHERE project_id=?"
+    total_params = [p["id"]]
+    if user["role"] == "foreman":
+        total_sql += " AND user_id=?"
+        total_params.append(user["id"])
+    total = conn.execute(total_sql, total_params).fetchone()["m"]
     h.send_json({"entries": [dict(r) for r in rows], "total_minutes": int(total)})
-
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/time-entries")
 def create_time_entry(h, conn, pid):
@@ -2480,6 +2597,7 @@ def create_time_entry(h, conn, pid):
     if kind not in ("work", "break", "travel", "other", "vacation", "sick", "dayoff"):
         raise ApiError(400, "Вид записи: работа, перерыв, дорога, прочее, отпуск, больничный или выходной")
     note = str(body.get("note") or "").strip()[:500]
+    _ensure_project_foreman_member(conn, user, p, target)
     cur = conn.execute(
         "INSERT INTO time_entries (company_id, project_id, user_id, work_date, minutes, kind, note, created_by, created_at)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -2595,9 +2713,54 @@ def add_stock_move(h, conn, pid, mid):
     move_type = str(body.get("move_type") or "").strip()
     if move_type not in ("in", "out", "return"):
         raise ApiError(400, "Вид движения: приход, расход или возврат")
-    # Приход оформляет владелец; расход и возврат — прораб по своему объекту (и владелец тоже может).
     if move_type == "in" and user["role"] != "owner":
         raise ApiError(403, "Приход материала оформляет только владелец")
+
+    # Каждая выдача и её возвраты закрепляются за получателем.
+    # Старые операции без получателя остаются отдельным «наследным» пулом.
+    raw_recipient = body.get("issued_to_user_id")
+    issued_to_user_id = None
+    recipient = None
+    if move_type == "out":
+        if user["role"] == "foreman":
+            if raw_recipient not in (None, "") and str(raw_recipient) != str(user["id"]):
+                raise ApiError(403, "Прораб может оформлять расход только на себя")
+            recipient = user
+        else:
+            recipient_id = user["id"] if raw_recipient in (None, "") else raw_recipient
+            try:
+                recipient_id = int(recipient_id)
+            except (TypeError, ValueError):
+                raise ApiError(400, "Получатель выдачи указан неверно")
+            recipient = conn.execute(
+                "SELECT * FROM users WHERE id=? AND company_id=? AND is_active=1",
+                (recipient_id, user["company_id"])).fetchone()
+            if not recipient or recipient["role"] not in ("owner", "foreman"):
+                raise ApiError(400, "Выберите активного получателя из команды компании")
+        issued_to_user_id = recipient["id"]
+    elif move_type == "return":
+        if user["role"] == "foreman":
+            if raw_recipient not in (None, "") and str(raw_recipient) != str(user["id"]):
+                raise ApiError(403, "Прораб может возвращать только материал, выданный ему")
+            recipient = user
+            issued_to_user_id = user["id"]
+        else:
+            if raw_recipient in (None, ""):
+                raise ApiError(400, "Укажите, чью выдачу возвращаете")
+            if str(raw_recipient) == "legacy":
+                issued_to_user_id = None
+            else:
+                try:
+                    recipient_id = int(raw_recipient)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "Получатель возврата указан неверно")
+                recipient = conn.execute(
+                    "SELECT * FROM users WHERE id=? AND company_id=?",
+                    (recipient_id, user["company_id"])).fetchone()
+                if not recipient or recipient["role"] not in ("owner", "foreman"):
+                    raise ApiError(400, "Получатель возврата не найден в компании")
+                issued_to_user_id = recipient["id"]
+
     qty = qty_to_milli(body.get("qty"), "Количество")
     if qty > 10 ** 12:
         raise ApiError(400, "Количество слишком большое: проверьте ввод")
@@ -2605,18 +2768,70 @@ def add_stock_move(h, conn, pid, mid):
     if body.get("price") not in (None, ""):
         price_kop = price_to_kop(body["price"], "Цена закупки")
     comment = str(body.get("comment") or "").strip()[:500]
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторного движения")
+
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            existing = conn.execute(
+                "SELECT * FROM stock_moves WHERE company_id=? AND request_id=?",
+                (user["company_id"], request_id)).fetchone()
+            if existing:
+                same_request = (
+                    existing["created_by"] == user["id"]
+                    and existing["project_id"] == p["id"]
+                    and existing["material_id"] == m["id"]
+                    and existing["move_type"] == move_type
+                    and existing["qty_milli"] == qty
+                    and existing["price_kop"] == price_kop
+                    and existing["comment"] == comment
+                    and existing["issued_to_user_id"] == issued_to_user_id
+                )
+                if not same_request:
+                    raise ApiError(409, "Этот request_id уже использован для другого складского движения")
+                conn.execute("ROLLBACK")
+                h.send_json({"id": existing["id"], "balance_milli": _material_balance(conn, m["id"]),
+                             "issued_to_user_id": existing["issued_to_user_id"], "idempotent": True})
+                return
+
             balance = _material_balance(conn, m["id"])
             if move_type == "out" and qty > balance:
                 raise ApiError(400, f"Нельзя списать больше остатка: доступно {fmt_qty(balance)} {m['unit']}")
+
+            if move_type == "return":
+                outstanding_issued = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN move_type='out' THEN qty_milli "
+                    "WHEN move_type='return' THEN -qty_milli ELSE 0 END),0) q "
+                    "FROM stock_moves WHERE material_id=? AND issued_to_user_id IS ? "
+                    "AND move_type IN ('out','return')",
+                    (m["id"], issued_to_user_id)).fetchone()["q"]
+                outstanding_issued = max(0, int(outstanding_issued))
+                if qty > outstanding_issued:
+                    if issued_to_user_id is None:
+                        label = "старым выдачам без указанного получателя"
+                    else:
+                        label = f"выдаче сотруднику {recipient['name']}"
+                    raise ApiError(400,
+                        f"Нельзя вернуть больше выданного: по {label} доступно "
+                        f"{fmt_qty(outstanding_issued)} {m['unit']}")
+
+            if move_type == "out" and recipient and recipient["role"] == "foreman":
+                _ensure_project_foreman_member(conn, user, p, recipient)
+
             cur = conn.execute(
-                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment, user["id"], now_iso()))
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+                "price_kop, comment, created_by, created_at, request_id, issued_to_user_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment,
+                 user["id"], now_iso(), request_id, issued_to_user_id))
+            recipient_label = (recipient["name"] if recipient else
+                               ("старый нераспределённый остаток" if move_type == "return" and issued_to_user_id is None
+                                else "не применимо"))
             log_audit(conn, user, f"stock_{move_type}", "material", m["id"],
-                      f"{move_type}: {fmt_qty(qty)} {m['unit']} — {m['name']}", project_id=p["id"])
+                      f"{move_type}: {fmt_qty(qty)} {m['unit']} — {m['name']}; получатель: {recipient_label}",
+                      project_id=p["id"])
             conn.execute("COMMIT")
         except Exception:
             try:
@@ -2624,20 +2839,44 @@ def add_stock_move(h, conn, pid, mid):
             except sqlite3.Error:
                 pass
             raise
-    h.send_json({"id": cur.lastrowid, "balance_milli": _material_balance(conn, m["id"])}, status=201)
+    h.send_json({"id": cur.lastrowid, "balance_milli": _material_balance(conn, m["id"]),
+                 "issued_to_user_id": issued_to_user_id}, status=201)
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/moves")
 def list_stock_moves(h, conn, pid, mid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
-    m = conn.execute("SELECT * FROM materials WHERE id=? AND project_id=?",
-                     (int(mid), p["id"])).fetchone()
+    m = conn.execute("SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+                     (int(mid), p["id"], user["company_id"])).fetchone()
     if not m:
         raise ApiError(404, "Материал не найден на этом объекте")
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM stock_moves WHERE material_id=? ORDER BY id DESC", (m["id"],))]
-    h.send_json({"moves": rows, "material": _material_row(conn, m)})
+        "SELECT sm.*, u.name issued_to_user_name FROM stock_moves sm "
+        "LEFT JOIN users u ON u.id=sm.issued_to_user_id "
+        "WHERE sm.material_id=? ORDER BY sm.id DESC", (m["id"],))]
+    outstanding = conn.execute(
+        "SELECT sm.issued_to_user_id, u.name recipient_name, "
+        "COALESCE(SUM(CASE WHEN sm.move_type='out' THEN sm.qty_milli "
+        "WHEN sm.move_type='return' THEN -sm.qty_milli ELSE 0 END),0) outstanding_milli "
+        "FROM stock_moves sm LEFT JOIN users u ON u.id=sm.issued_to_user_id "
+        "WHERE sm.material_id=? AND sm.move_type IN ('out','return') "
+        "GROUP BY sm.issued_to_user_id, u.name",
+        (m["id"],)).fetchall()
+    open_issues = []
+    for row in outstanding:
+        qty_left = max(0, int(row["outstanding_milli"]))
+        if qty_left <= 0:
+            continue
+        if user["role"] == "foreman" and row["issued_to_user_id"] != user["id"]:
+            continue
+        open_issues.append({
+            "issued_to_user_id": row["issued_to_user_id"],
+            "recipient_name": row["recipient_name"] or "Старые выдачи без получателя",
+            "legacy": row["issued_to_user_id"] is None,
+            "outstanding_milli": qty_left,
+        })
+    h.send_json({"moves": rows, "open_issues": open_issues, "material": _material_row(conn, m)})
 
 
 # ---------- справочник расценок, файлы объекта, дефекты ----------
@@ -2735,10 +2974,7 @@ def estimate_from_price_book(h, conn, pid):
 @route("GET", r"/api/projects/(?P<pid>\d+)/files")
 def project_files(h, conn, pid):
     user = h.require_user(conn)
-    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
-                     (int(pid), user["company_id"])).fetchone()
-    if not p:
-        raise ApiError(404, "Объект не найден")
+    p = _project_member(conn, user, pid)
     rows = conn.execute(
         "SELECT f.id, f.project_id, f.kind, f.name, f.mime, f.size_bytes, f.created_at,"
         " u.name created_by_name,"
@@ -2747,14 +2983,10 @@ def project_files(h, conn, pid):
         " WHERE f.project_id=? ORDER BY f.id DESC", (p["id"],)).fetchall()
     h.send_json({"files": [dict(r) for r in rows]})
 
-
 @route("POST", r"/api/projects/(?P<pid>\d+)/files")
 def upload_project_file(h, conn, pid):
     user = h.require_user(conn)
-    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
-                     (int(pid), user["company_id"])).fetchone()
-    if not p:
-        raise ApiError(404, "Объект не найден")
+    p = _project_member(conn, user, pid)
     body = h.json_body()
     filename = str(body.get("filename") or "file").strip()[:200] or "file"
     mime = str(body.get("mime") or "").strip()[:100]
@@ -2780,14 +3012,13 @@ def upload_project_file(h, conn, pid):
     h.send_json({"id": cur.lastrowid, "kind": kind, "name": filename, "size_bytes": len(data)},
                 status=201)
 
-
 def _get_file_checked(conn, user, fid):
     row = conn.execute("SELECT * FROM project_files WHERE id=? AND company_id=?",
                        (int(fid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Файл не найден")
+    _project_member(conn, user, row["project_id"])
     return row
-
 
 @route("GET", r"/api/files/(?P<fid>\d+)")
 def download_project_file(h, conn, fid):
@@ -2831,14 +3062,10 @@ def delete_project_file(h, conn, fid):
 @route("GET", r"/api/projects/(?P<pid>\d+)/snags")
 def snag_list(h, conn, pid):
     user = h.require_user(conn)
-    p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
-                     (int(pid), user["company_id"])).fetchone()
-    if not p:
-        raise ApiError(404, "Объект не найден")
+    p = _project_member(conn, user, pid)
     rows = conn.execute("SELECT * FROM snags WHERE project_id=? ORDER BY id DESC",
                         (p["id"],)).fetchall()
     h.send_json({"snags": [_snag_public(r) for r in rows]})
-
 
 @route("POST", r"/api/snags")
 def snag_create(h, conn):
@@ -2874,6 +3101,12 @@ def snag_edit(h, conn, sid):
                        (int(sid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Отметка не найдена")
+    _project_member(conn, user, row["project_id"])
+    if user["role"] == "foreman":
+        if row["author_id"] != user["id"]:
+            raise ApiError(403, "Прораб может изменять только собственные отметки дефектов")
+        if row["status"] == "closed":
+            raise ApiError(403, "Закрытую отметку может изменять только владелец")
     body = h.json_body()
     title = str(body.get("title", row["title"])).strip()
     if not title:
@@ -2882,13 +3115,17 @@ def snag_edit(h, conn, sid):
     status = body.get("status", row["status"])
     if status not in ("open", "fixed", "closed"):
         raise ApiError(400, "Статус: open (открыт), fixed (исправлен) или closed (закрыт)")
+    if user["role"] == "foreman":
+        if status == "closed":
+            raise ApiError(403, "Окончательно закрыть дефект может только владелец")
+        if row["status"] == "fixed" and status != "fixed":
+            raise ApiError(403, "Прораб не может повторно открыть исправленный дефект")
     conn.execute("UPDATE snags SET title=?, comment=?, status=?, updated_at=? WHERE id=?",
                  (title, comment, status, now_iso(), row["id"]))
     log_audit(conn, user, "snag_edited", "snag", row["id"],
               f"«{title}»: статус {status}", project_id=row["project_id"])
     conn.commit()
     h.send_json({"ok": True})
-
 
 @route("DELETE", r"/api/snags/(?P<sid>\d+)")
 def snag_delete(h, conn, sid):
@@ -2897,12 +3134,17 @@ def snag_delete(h, conn, sid):
                        (int(sid), user["company_id"])).fetchone()
     if not row:
         raise ApiError(404, "Отметка не найдена")
+    _project_member(conn, user, row["project_id"])
+    if user["role"] == "foreman":
+        if row["author_id"] != user["id"]:
+            raise ApiError(403, "Прораб может удалять только собственные отметки дефектов")
+        if row["status"] == "closed":
+            raise ApiError(403, "Закрытую отметку может удалить только владелец")
     conn.execute("DELETE FROM snags WHERE id=?", (row["id"],))
     log_audit(conn, user, "snag_deleted", "snag", row["id"],
               f"Удалена отметка «{row['title']}»", project_id=row["project_id"])
     conn.commit()
     h.send_json({"ok": True})
-
 
 # ---------- запуск ----------
 
@@ -2956,6 +3198,29 @@ def make_server(host, port, db_path):
     try:
         conn.executescript(SCHEMA)
         ensure_columns(conn)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_project_members_user "
+            "ON project_members(company_id, user_id, project_id)")
+        # Переносим существующие назначения из старых задач в явную таблицу доступа.
+        conn.execute(
+            "INSERT OR IGNORE INTO project_members (company_id, project_id, user_id, assigned_by, created_at) "
+            "SELECT p.company_id, t.project_id, t.assignee_id, NULL, MIN(t.created_at) "
+            "FROM tasks t JOIN projects p ON p.id=t.project_id "
+            "JOIN users u ON u.id=t.assignee_id AND u.company_id=p.company_id AND u.role='foreman' "
+            "GROUP BY p.company_id, t.project_id, t.assignee_id")
+        conn.commit()
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_reports_request_id "
+            "ON reports(request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_moves_request_id "
+            "ON stock_moves(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_stock_moves_recipient "
+            "ON stock_moves(material_id, issued_to_user_id, id)")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_invoice_payments_request_id "
+            "ON invoice_payments(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
         seed(conn)
     finally:
         conn.close()
