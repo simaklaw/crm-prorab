@@ -148,6 +148,19 @@ class V5Test(unittest.TestCase):
         rid, doc_ids, docs = self._accepted_report_and_docs("pay")
         invoice = [d for d in docs if d["kind"] == "invoice"][0]
         self.assertEqual(invoice["total_kop"], 100000)  # 10 * 100 ₽
+        # Дробные JSON-числа и bool нельзя молча усекать до целых копеек.
+        for bad_amount in (1000.9, True):
+            st, rejected = self.owner.json(
+                "POST", f"/api/documents/{invoice['id']}/payments", {
+                    "request_id": "pay-invalid-kop-01" if bad_amount is not True else "pay-invalid-kop-02",
+                    "amount_kop": bad_amount, "paid_date": "2027-03-02", "method": "bank",
+                })
+            self.assertEqual(st, 400, rejected)
+        st, untouched = self.owner.json("GET", f"/api/documents/{invoice['id']}/payments")
+        self.assertEqual(st, 200, untouched)
+        self.assertEqual(untouched["paid_kop"], 0)
+        self.assertEqual(untouched["payments"], [])
+
         # Частичная оплата 400 ₽
         payment_body = {"request_id": "pay-request-0001", "amount": "400",
                         "paid_date": "2027-03-02", "method": "bank"}
