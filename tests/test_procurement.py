@@ -71,13 +71,28 @@ class ProcurementApiTest(unittest.TestCase):
         return cookie
 
     def test_request_approval_order_partial_and_final_receipt(self):
-        status, material = self.request("POST", "/api/projects/1/materials", {
+        status, project = self.request("POST", "/api/projects", {
+            "name": "Объект для закупок", "address": "Тестовый адрес",
+        }, self.owner)
+        self.assertEqual(status, 201, project)
+        pid = project["id"]
+        status, item = self.request("POST", f"/api/projects/{pid}/estimate/manual", {
+            "name": "Подготовительные работы", "unit": "шт", "qty": "10", "price": "100",
+        }, self.owner)
+        self.assertEqual(status, 201, item)
+        status, task = self.request("POST", f"/api/projects/{pid}/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": 2,
+            "due_date": "2027-01-20", "plan_qty": "10",
+        }, self.owner)
+        self.assertEqual(status, 200, task)
+
+        status, material = self.request("POST", f"/api/projects/{pid}/materials", {
             "name": "Цемент М500", "unit": "мешок", "min_qty": "2",
         }, self.owner)
         self.assertEqual(status, 201, material)
         material_id = material["id"]
 
-        status, created = self.request("POST", "/api/projects/1/purchase-requests", {
+        status, created = self.request("POST", f"/api/projects/{pid}/purchase-requests", {
             "need_by": "2027-01-15",
             "comment": "Нужно до заливки перекрытия",
             "items": [{"material_id": material_id, "qty": "10"}],
@@ -129,7 +144,7 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(status, 201, final)
         self.assertEqual(final["status"], "received")
 
-        status, materials = self.request("GET", "/api/projects/1/materials", cookie=self.owner)
+        status, materials = self.request("GET", f"/api/projects/{pid}/materials", cookie=self.owner)
         self.assertEqual(status, 200)
         stock = next(x for x in materials["materials"] if x["id"] == material_id)
         self.assertEqual(stock["balance_milli"], 10000)
