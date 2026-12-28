@@ -366,6 +366,7 @@ def main():
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Поставка принята')")
 
             # Владелец прикрепляет подтверждающую накладную к закупке.
+            owner.wait_for_selector("button[data-purchase-files]")
             owner.click("button[data-purchase-files]")
             owner.wait_for_selector("#purchase-doc-form")
             owner.locator('#purchase-doc-form input[type="file"]').set_input_files({
