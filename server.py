@@ -885,6 +885,15 @@ def me(h, conn):
     if not user:
         h.send_json({"user": None})
         return
+    if user.get("is_active", 1) == 0:
+        # Bootstrap endpoint не должен раскрывать данные отключённой учётной записи.
+        cookie = SimpleCookie(h.headers.get("Cookie") or "")
+        morsel = cookie.get("crm_session")
+        if morsel:
+            conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
+            conn.commit()
+        h.send_json({"user": None})
+        return
     company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
     h.send_json({"user": public_user(user), "company": dict(company)})
 
