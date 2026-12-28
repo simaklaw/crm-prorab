@@ -755,6 +755,58 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(active, 1)
         self.assertGreater(sessions, 0)
 
+    def test_report_submission_and_foreman_deactivation_are_serialized(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        status, created = self.owner2.json("POST", "/api/users", {
+            "username": "tenant2_report_race", "name": "Прораб гонки отчёта",
+            "role": "foreman", "password": "reportrace",
+        })
+        self.assertEqual(status, 201, created)
+        target_id = created["id"]
+        status, task = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/tasks", {
+                "estimate_item_id": self.item2_id, "assignee_id": target_id,
+                "due_date": "2027-03-25", "plan_qty": "5",
+            })
+        self.assertEqual(status, 200, task)
+
+        foreman = ApiClient(self.base)
+        status, login = foreman.login("tenant2_report_race", "reportrace")
+        self.assertEqual(status, 200, login)
+        owner = ApiClient(self.base)
+        owner.cookie = self.owner2.cookie
+
+        def submit_report():
+            return foreman.json("POST", "/api/reports", {
+                "task_id": task["id"], "qty": "1",
+                "comment": "Отчёт одновременно с деактивацией",
+                "request_id": "report-race-0001",
+            })
+
+        def deactivate():
+            return owner.json("POST", f"/api/users/{target_id}/deactivate")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            report_future = pool.submit(submit_report)
+            deactivate_future = pool.submit(deactivate)
+            report_result = report_future.result()
+            deactivate_result = deactivate_future.result()
+
+        self.assertEqual(deactivate_result[0], 200, deactivate_result)
+        self.assertIn(report_result[0], (200, 403), report_result)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            active = conn.execute(
+                "SELECT is_active FROM users WHERE id=?", (target_id,)).fetchone()[0]
+            reports = conn.execute(
+                "SELECT COUNT(*) FROM reports WHERE task_id=?", (task["id"],)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(active, 0)
+        self.assertEqual(reports, 1 if report_result[0] == 200 else 0)
+
     def test_workforce_assignment_and_deactivation_are_serialized(self):
         from concurrent.futures import ThreadPoolExecutor
 
