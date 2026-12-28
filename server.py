@@ -2126,23 +2126,37 @@ def create_user(h, conn):
 
 def _set_user_active(h, conn, uid, active):
     user = h.require_user(conn, "owner")
-    target = conn.execute("SELECT * FROM users WHERE id=? AND company_id=?",
-                          (int(uid), user["company_id"])).fetchone()
-    if not target:
-        raise ApiError(404, "Пользователь не найден")
-    if not active and target["id"] == user["id"]:
-        raise ApiError(400, "Нельзя отключить самого себя")
-    if not active and target["role"] == "owner":
-        n = conn.execute("SELECT COUNT(*) c FROM users WHERE company_id=? AND role='owner' AND is_active=1",
-                         (user["company_id"],)).fetchone()["c"]
-        if n <= 1:
-            raise ApiError(400, "Нельзя отключить последнего активного владельца компании")
-    conn.execute("UPDATE users SET is_active=? WHERE id=?", (1 if active else 0, target["id"]))
-    if not active:
-        conn.execute("DELETE FROM sessions WHERE user_id=?", (target["id"],))
-    log_audit(conn, user, "user_activated" if active else "user_deactivated", "user", target["id"],
-              f"{'Включён' if active else 'Отключён'} пользователь {target['name']} ({target['username']})")
-    conn.commit()
+    # Число активных владельцев и изменение учётной записи должны проверяться
+    # под одной write-транзакцией: иначе два параллельных запроса могут
+    # одновременно увидеть двух владельцев и отключить обоих.
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            target = conn.execute("SELECT * FROM users WHERE id=? AND company_id=?",
+                                  (int(uid), user["company_id"])).fetchone()
+            if not target:
+                raise ApiError(404, "Пользователь не найден")
+            if not active and target["id"] == user["id"]:
+                raise ApiError(400, "Нельзя отключить самого себя")
+            if not active and target["role"] == "owner":
+                n = conn.execute(
+                    "SELECT COUNT(*) c FROM users WHERE company_id=? AND role='owner' AND is_active=1",
+                    (user["company_id"],)).fetchone()["c"]
+                if n <= 1:
+                    raise ApiError(400, "Нельзя отключить последнего активного владельца компании")
+            conn.execute("UPDATE users SET is_active=? WHERE id=?",
+                         (1 if active else 0, target["id"]))
+            if not active:
+                conn.execute("DELETE FROM sessions WHERE user_id=?", (target["id"],))
+            log_audit(conn, user, "user_activated" if active else "user_deactivated", "user", target["id"],
+                      f"{'Включён' if active else 'Отключён'} пользователь {target['name']} ({target['username']})")
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
     h.send_json({"ok": True, "id": target["id"], "is_active": 1 if active else 0})
 
 
