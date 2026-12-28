@@ -1809,6 +1809,11 @@ def void_document(h, conn, did):
         conn.execute("BEGIN IMMEDIATE")
         try:
             cur_d = conn.execute("SELECT * FROM documents WHERE id=?", (d["id"],)).fetchone()
+            project_state = conn.execute(
+                "SELECT archived_at FROM projects WHERE id=? AND company_id=?",
+                (cur_d["project_id"], user["company_id"])).fetchone()
+            if project_state and project_state["archived_at"]:
+                raise ApiError(409, "Архивный объект доступен только для просмотра истории и учёта оплат; аннулирование документов заблокировано.")
             if cur_d["status"] == "voided":
                 raise ApiError(409, "Документ уже аннулирован")
             paid = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
