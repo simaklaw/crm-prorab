@@ -387,6 +387,27 @@ class V5Test(unittest.TestCase):
         self.assertEqual(mat["balance_milli"], 20000)
         self.assertFalse(mat["low_stock"])
 
+    def test_stock_purchase_cost_rounds_each_receipt_separately(self):
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Микрозакупка для проверки округления", "unit": "шт"})
+        self.assertEqual(st, 201, material)
+        mid = material["id"]
+
+        # Каждая строка: 0,001 ед. × 5,00 ₽ = 0,5 копейки,
+        # округляется до 1 копейки по правилу half up.
+        for index in range(3):
+            st, result = self.owner.json(
+                "POST", f"/api/projects/1/materials/{mid}/moves", {
+                    "request_id": f"stock-rounding-{index:02d}",
+                    "move_type": "in", "qty": "0,001", "price": "5,00"})
+            self.assertEqual(st, 201, result)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/materials")
+        self.assertEqual(st, 200, listed)
+        row = next(item for item in listed["materials"] if item["id"] == mid)
+        self.assertEqual(row["balance_milli"], 3)
+        self.assertEqual(row["purchased_kop"], 3)
+
     def test_04_legacy_stock_issue_migrates_to_owner_reconciliation_pool(self):
         # Имитируем базу предыдущей версии: stock_moves уже имеет request_id,
         # но ещё не знает получателя. Историческая выдача должна получить NULL,
