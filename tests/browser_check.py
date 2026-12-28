@@ -165,7 +165,7 @@ def main():
             expect(toast_notice.get_attribute("aria-live") == "polite" and
                    toast_notice.get_attribute("aria-atomic") == "true",
                    "объявление уведомления ненавязчивое и читается целиком")
-            owner.wait_for_selector(".table-wrap table tbody tr")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Укладка плитки')")
             estimate_count = owner.evaluate("""async () => {
                 const d = await (await fetch('/api/projects/1')).json();
                 return d.estimate.length;
