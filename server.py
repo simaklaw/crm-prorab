@@ -628,6 +628,16 @@ def ensure_project_archive_triggers(conn):
         "BEGIN SELECT RAISE(ABORT, 'PURCHASE_HISTORY_IMMUTABLE'); END"
     )
     conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_documents_no_update "
+        "BEFORE UPDATE ON purchase_documents "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_DOCUMENT_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_documents_no_delete "
+        "BEFORE DELETE ON purchase_documents "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_DOCUMENT_IMMUTABLE'); END"
+    )
+    conn.execute(
         "CREATE TRIGGER IF NOT EXISTS trg_archived_documents_insert "
         "BEFORE INSERT ON documents WHEN EXISTS "
         "(SELECT 1 FROM projects WHERE id=NEW.project_id AND archived_at IS NOT NULL) "
