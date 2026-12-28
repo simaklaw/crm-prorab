@@ -502,6 +502,13 @@ async function renderProject(pid) {
   if (state.tab === "stock") renderStockTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
+  if (p.archived_at) {
+    body.querySelectorAll("button, input, select, textarea").forEach(control => {
+      if (control.matches("[data-pay]")) return;
+      control.disabled = true;
+    });
+    body.querySelectorAll("[data-void]").forEach(control => control.remove());
+  }
 }
 
 function openArchiveProjectModal(project) {
