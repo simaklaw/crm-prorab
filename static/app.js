@@ -311,7 +311,7 @@ async function renderOverview() {
   const totalUnb = data.projects.reduce((s, p) => s + (p.unbilled_kop || 0), 0);
   const cards = data.projects.map(p => `
     <a class="card project-card" href="#/project/${p.id}">
-      <div class="pc-head"><h3>🏠 ${esc(p.name)}</h3>
+      <div class="pc-head"><h3>${esc(p.name)}</h3>
         ${p.pending_reports ? badge(`${p.pending_reports} на приёмку`, "b-wait") : ""}</div>
       ${p.estimate_total_kop ? `<div class="progress" title="Выставлено ${p.estimate_total_kop ? Math.round(p.invoiced_total_kop * 100 / p.estimate_total_kop) : 0}% сметы">
         <div class="progress-fill" style="width:${Math.min(100, Math.round(p.invoiced_total_kop * 100 / Math.max(1, p.estimate_total_kop)))}%"></div></div>` : ""}
@@ -325,15 +325,22 @@ async function renderOverview() {
       <span class="btn btn-ghost btn-sm">Открыть объект →</span>
     </a>`).join("");
   app.innerHTML = shell(`
-    <h1>Обзор</h1>
+    <section class="page-heading">
+      <div><div class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</div><h1>Обзор</h1>
+        <p class="page-subtitle">Сводная картина по объектам, выполненным работам и расчётам с заказчиками.</p></div>
+      <div class="page-heading-meta"><span class="summary-chip">${data.projects.length} ${data.projects.length === 1 ? "объект" : data.projects.length > 1 && data.projects.length < 5 ? "объекта" : "объектов"}</span></div>
+    </section>
     <div class="stats">
       <div class="stat card"><span class="muted">Стоимость сметы (все объекты)</span><b>${money(totalEst)}</b></div>
       <div class="stat card"><span class="muted">Принято работ</span><b>${money(totalAcc)}</b></div>
       <div class="stat card"><span class="muted">Выставлено счетов</span><b>${money(totalInv)}</b></div>
       <div class="stat card"><span class="muted">Принято, но ещё не выставлено</span><b>${money(totalUnb)}</b></div>
     </div>
-    <div class="toolbar-row"><h2 style="margin:0">Объекты</h2>
-      <button class="btn btn-primary btn-sm" id="new-project">+ Новый объект</button></div>
+    <div class="section-heading">
+      <div><div class="eyebrow">ПОРТФЕЛЬ ПРОЕКТОВ</div><h2>Объекты</h2>
+        <p class="section-subtitle">Статус работ и финансовые показатели по каждой площадке.</p></div>
+      <button class="btn btn-primary" id="new-project">+ Новый объект</button>
+    </div>
     <div class="grid">${cards || `<div class="card empty"><h3>Объектов пока нет</h3>
       <p>Следующий шаг: создайте первый объект кнопкой «Новый объект» выше.</p></div>`}</div>`);
   bindShell();
