@@ -195,7 +195,7 @@ def main():
             owner.wait_for_selector("#move-form")
             role_label = owner.locator(".who-meta small").inner_text()
             form_text = owner.locator("#move-form").inner_text()
-            expect('select[name="issued_to_user_id"]' in owner.locator("#move-form").inner_html(),
+            expect(owner.locator('#move-form select[name="issued_to_user_id"]').count() == 1,
                    f"в форме выдачи есть получатель (роль={role_label}, форма={form_text})")
             owner.wait_for_selector('#move-form select[name="issued_to_user_id"]')
             owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
