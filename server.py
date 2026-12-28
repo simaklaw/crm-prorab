@@ -3097,10 +3097,12 @@ def _material_balance(conn, material_id):
 
 def _material_row(conn, m):
     balance = _material_balance(conn, m["id"])
-    spent = conn.execute("SELECT COALESCE(SUM(qty_milli*price_kop),0) s FROM stock_moves "
+    # Округляем стоимость каждой приходной операции отдельно до копейки,
+    # как и остальные строки финансовых документов (round half up).
+    spent = conn.execute("SELECT COALESCE(SUM((qty_milli*price_kop+500)/1000),0) s FROM stock_moves "
                          "WHERE material_id=? AND move_type='in'", (m["id"],)).fetchone()["s"]
     return {**dict(m), "balance_milli": balance,
-            "purchased_kop": int(spent) // 1000 if spent else 0,
+            "purchased_kop": int(spent),
             "low_stock": bool(m["min_qty_milli"] > 0 and balance <= m["min_qty_milli"])}
 
 
