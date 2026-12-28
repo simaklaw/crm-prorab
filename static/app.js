@@ -1140,6 +1140,16 @@ function openTaskModal(data) {
 
 /* ---------- отчёты и приёмка ---------- */
 
+function reportPhotoGallery(photos) {
+  if (!Array.isArray(photos) || !photos.length) return "";
+  return `<div class="report-photo-grid" aria-label="Фотографии выполненных работ">
+    ${photos.map(photo => `<a href="/api/files/${photo.id}" target="_blank" rel="noopener"
+      aria-label="Открыть фотографию: ${esc(photo.name)}">
+      <img src="/api/files/${photo.id}" alt="${esc(photo.name)}" loading="lazy">
+    </a>`).join("")}
+  </div>`;
+}
+
 function renderReportsTab(body, data) {
   const sorted = [...data.reports].sort((a, b) =>
     (a.status === "submitted" ? 0 : 1) - (b.status === "submitted" ? 0 : 1) || b.id - a.id);
@@ -1162,6 +1172,7 @@ function renderReportsTab(body, data) {
       <div class="pc-head"><h3>${esc(r.item_name)}</h3>${reportBadge(r)}</div>
       <div class="muted small">${esc(r.author_name)} · ${fmtDate(r.created_at)} · отчёт №${r.id}</div>
       <div>Сдано: <b>${qty(r.qty_milli)} ${esc(r.unit)}</b>${r.comment ? ` · «${esc(r.comment)}»` : ""}</div>
+      ${reportPhotoGallery(r.photos)}
       ${outcome}
       ${r.status === "accepted" && r.decider_name ? `<div class="muted small">Принял: ${esc(r.decider_name)} · ${fmtDate(r.decided_at)}</div>` : ""}
       ${actions}
@@ -1535,6 +1546,7 @@ async function renderForeman() {
       <div class="pc-head"><b>${esc(r.item_name)}</b>${reportBadge(r)}</div>
       <div class="muted small">${esc(r.project_name)} · ${fmtDate(r.created_at)} · отчёт №${r.id}</div>
       <div>Сдано: <b>${qty(r.qty_milli)} ${esc(r.unit)}</b>${r.comment ? ` · «${esc(r.comment)}»` : ""}</div>
+      ${reportPhotoGallery(r.photos)}
       ${r.status === "returned" ? `<div class="small err-text">Причина возврата: ${esc(r.decision_comment)}</div>` : ""}
       ${r.status === "accepted" && r.accepted_milli < r.qty_milli
         ? `<div class="small">Не оплачивается: ${qty(r.qty_milli - r.accepted_milli)} ${esc(r.unit)}</div>` : ""}
@@ -1558,6 +1570,11 @@ async function renderForeman() {
           <input name="qty" inputmode="decimal" placeholder="например, 45" required></label>
         <label>Комментарий (можно отредактировать после расшифровки)
           <textarea name="comment" rows="3" placeholder="например, Второй этаж"></textarea></label>
+        <label class="file-label">Фотографии выполненных работ
+          <input type="file" id="rep-photos" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple>
+        </label>
+        <p class="muted small">До 8 фотографий JPG, PNG или WebP. Изображения автоматически уменьшаются перед отправкой, чтобы быстрее загружаться с телефона.</p>
+        <div id="rep-photo-preview" class="report-photo-preview"></div>
         <div class="voice-box">
           <div class="actions">
             <button type="button" class="btn btn-ghost btn-sm" id="rec-start">🎙 Записать</button>
@@ -1614,22 +1631,145 @@ async function renderForeman() {
     })();
   }
 
+  const photoInput = document.getElementById("rep-photos");
+  const photoPreview = document.getElementById("rep-photo-preview");
+  let selectedReportPhotos = [];
+  let pendingPhotoUpload = null;
+
+  function renderSelectedPhotos() {
+    photoPreview.innerHTML = selectedReportPhotos.map((file, index) => `
+      <div class="report-photo-preview-item">
+        <img src="${URL.createObjectURL(file)}" alt="Выбранная фотография ${index + 1}">
+        <span>${esc(file.name)}</span>
+      </div>`).join("");
+  }
+  photoInput.onchange = () => {
+    const files = Array.from(photoInput.files || []);
+    if (files.length > 8) {
+      photoInput.value = "";
+      selectedReportPhotos = [];
+      renderSelectedPhotos();
+      setBanner(document.getElementById("report-card"), "Можно выбрать не более 8 фотографий к одному отчёту.");
+      return;
+    }
+    const valid = files.every(file =>
+      /^(image\\/(jpeg|png|webp))$/.test(file.type) ||
+      /\\.(jpe?g|png|webp)$/i.test(file.name));
+    if (!valid) {
+      photoInput.value = "";
+      selectedReportPhotos = [];
+      renderSelectedPhotos();
+      setBanner(document.getElementById("report-card"), "Поддерживаются только фотографии JPG, PNG и WebP.");
+      return;
+    }
+    selectedReportPhotos = files;
+    renderSelectedPhotos();
+  };
+
+  async function prepareReportPhoto(file) {
+    if (typeof createImageBitmap !== "function") {
+      if (file.size > 5 * 1024 * 1024) throw new Error("Браузер не поддерживает сжатие фото. Выберите файл меньше 5 МБ.");
+      return file;
+    }
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1920 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    const blob = await new Promise((resolve, reject) =>
+      canvas.toBlob(result => result ? resolve(result) : reject(new Error("Не удалось сжать фотографию")), "image/jpeg", 0.82));
+    if (blob.size > 5 * 1024 * 1024) throw new Error("После сжатия фотография всё ещё больше 5 МБ.");
+    return blob;
+  }
+
+  async function buildPhotoPayload(files) {
+    const photos = [];
+    let total = 0;
+    for (const file of files) {
+      const blob = await prepareReportPhoto(file);
+      total += blob.size;
+      if (total > 16 * 1024 * 1024) throw new Error("Общий размер фотографий после сжатия превышает 16 МБ.");
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = () => reject(new Error("Не удалось прочитать фотографию"));
+        reader.readAsDataURL(blob);
+      });
+      const filename = blob.type === "image/jpeg"
+        ? file.name.replace(/\\.[^.]+$/, "") + ".jpg" : file.name;
+      photos.push({ filename, content_b64: dataUrl });
+    }
+    return photos;
+  }
+
+  async function retryPhotoUpload() {
+    if (!pendingPhotoUpload) return;
+    const retryButton = document.getElementById("rep-photo-retry");
+    if (retryButton) busy(retryButton, true, "Загружаем…");
+    try {
+      await api(`/api/reports/${pendingPhotoUpload.reportId}/photos`, {
+        method: "POST", body: {
+          request_id: pendingPhotoUpload.requestId,
+          photos: pendingPhotoUpload.photos,
+        },
+      });
+      pendingPhotoUpload = null;
+      toast("Фотографии прикреплены к отчёту");
+      renderForeman();
+    } catch (err) {
+      if (retryButton) busy(retryButton, false);
+      const errBox = document.getElementById("rep-err");
+      if (errBox) errBox.innerHTML = banner("Отчёт уже зарегистрирован, но фотографии пока не загружены: " + err.message);
+    }
+  }
+
   form.onsubmit = async e => {
     e.preventDefault();
+    if (pendingPhotoUpload) {
+      await retryPhotoUpload();
+      return;
+    }
     const btn = document.getElementById("rep-submit");
     busy(btn, true, "Отправляем…");
-    // Один ключ на одну попытку: если сервер сохранил отчёт, но ответ потерялся,
-    // офлайн-очередь повторит тот же request_id и сервер вернёт исходную запись.
     const requestId = `r-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
     const payload = { request_id: requestId, task_id: Number(form.task.value),
       qty: form.qty.value, comment: form.comment.value };
+    let preparedPhotos = [];
     try {
-      await api("/api/reports", { method: "POST", body: payload });
-      toast("Отчёт отправлен на приёмку владельцу");
-      renderForeman();
+      if (selectedReportPhotos.length) preparedPhotos = await buildPhotoPayload(selectedReportPhotos);
+      const created = await api("/api/reports", { method: "POST", body: payload });
+      if (preparedPhotos.length) {
+        pendingPhotoUpload = {
+          reportId: created.id,
+          requestId: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`,
+          photos: preparedPhotos,
+        };
+        try {
+          await api(`/api/reports/${created.id}/photos`, {
+            method: "POST", body: {
+              request_id: pendingPhotoUpload.requestId,
+              photos: pendingPhotoUpload.photos,
+            },
+          });
+          pendingPhotoUpload = null;
+          toast("Отчёт и фотографии отправлены владельцу");
+          renderForeman();
+        } catch (photoError) {
+          busy(btn, false);
+          const errBox = document.getElementById("rep-err");
+          errBox.innerHTML = banner("Отчёт уже зарегистрирован, но фотографии не прикрепились: " + photoError.message) +
+            '<button type="button" class="btn btn-primary btn-sm" id="rep-photo-retry">Повторить отправку фотографий</button>';
+          document.getElementById("rep-photo-retry").onclick = retryPhotoUpload;
+        }
+      } else {
+        toast("Отчёт отправлен на приёмку владельцу");
+        renderForeman();
+      }
     } catch (err) {
-      // Сетевой сбой: кладём отчёт в офлайн-очередь IndexedDB и честно говорим об этом.
-      if (!err.status) {
+      if (!err.status && !selectedReportPhotos.length) {
         try {
           await offlineAdd({ payload, queued_at: new Date().toISOString() });
           await updateOfflinePill();
