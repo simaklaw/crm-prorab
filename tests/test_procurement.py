@@ -195,7 +195,7 @@ class ProcurementApiTest(unittest.TestCase):
             "line_id": line_id, "qty": "0.001", "price": "130",
             "request_id": "proc-receipt-003",
         }, self.owner)
-        self.assertEqual(status, 409 if status == 409 else 400)
+        self.assertEqual(status, 409)
         self.assertEqual(final["status"], "received")
 
 
