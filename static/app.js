@@ -1357,14 +1357,16 @@ function purchaseHistoryMarkup(history) {
 async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
-  let mats = [], requests = [];
+  let mats = [], requests = [], suppliers = [];
   try {
-    const [stock, procurement] = await Promise.all([
+    const [stock, procurement, supplierData] = await Promise.all([
       api(`/api/projects/${pid}/materials`),
       api(`/api/projects/${pid}/purchase-requests`),
+      isOwner ? api("/api/suppliers") : Promise.resolve({ suppliers: [] }),
     ]);
     mats = stock.materials || [];
     requests = procurement.requests || [];
+    suppliers = supplierData.suppliers || [];
   } catch (err) { body.innerHTML = banner(err.message); return; }
   const statusLabels = {
     pending: "Ожидает согласования", approved: "Согласована", rejected: "Отклонена",
@@ -1387,6 +1389,10 @@ async function renderStockTab(body, data) {
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
       </div></div>`).join("")
       : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
+    ${isOwner ? `<h3>Поставщики</h3><div class="card">
+      ${suppliers.length ? suppliers.map(s => `<div class="doc-line"><span><b>${esc(s.name)}</b><span class="muted small"> · заказов: ${s.order_count || 0} · закуплено на ${money(s.received_value_kop || 0)}</span></span>
+        <button class="btn btn-ghost btn-sm" data-supplier-history="${s.id}">История цен</button></div>`).join("") : '<p class="muted small">Поставщики появятся после оформления первого заказа.</p>'}
+    </div>` : ""}
     <h3>Заявки и закупки</h3>
     ${requests.length ? requests.map(r => `
       <div class="card" style="margin-bottom:10px">
@@ -1421,7 +1427,8 @@ async function renderStockTab(body, data) {
     if (request) openPurchaseApproveModal(pid, request, mats);
   });
   body.querySelectorAll("[data-purchase-reject]").forEach(b => b.onclick = () => openPurchaseRejectModal(pid, b.dataset.purchaseReject));
-  body.querySelectorAll("[data-purchase-order]").forEach(b => b.onclick = () => openPurchaseOrderModal(pid, b.dataset.purchaseOrder));
+  body.querySelectorAll("[data-purchase-order]").forEach(b => b.onclick = () => openPurchaseOrderModal(pid, b.dataset.purchaseOrder, suppliers));
+  body.querySelectorAll("[data-supplier-history]").forEach(b => b.onclick = () => openSupplierPriceHistory(b.dataset.supplierHistory));
   body.querySelectorAll("[data-purchase-receive]").forEach(b => b.onclick = () => {
     const [requestId, lineId] = b.dataset.purchaseReceive.split(":");
     openPurchaseReceiveModal(pid, requestId, lineId);
@@ -1457,6 +1464,23 @@ function collectPurchaseLineEditor(container) {
     material_id: Number(row.querySelector('[name="material_id"]').value),
     qty: row.querySelector('[name="qty"]').value,
   }));
+}
+
+
+async function openSupplierPriceHistory(supplierId) {
+  try {
+    const data = await api(`/api/suppliers/${supplierId}/price-history`);
+    const rows = data.prices || [];
+    const m = openModal(`
+      <h2>История цен: ${esc(data.supplier.name)}</h2>
+      <p class="muted small">Фактические цены по приёмкам. Показаны последние 200 записей.</p>
+      ${rows.length ? rows.map(x => `<div class="doc-line"><div><b>${esc(x.material_name)}</b>
+        <div class="muted small">${esc(x.project_name)} · заказ №${esc(x.order_number)} · ${esc(x.created_at)}</div>
+        <div class="muted small">Принято: ${qty(x.qty_milli)} ${esc(x.material_unit)}</div></div>
+        <b>${money(x.price_kop)} / ед.</b></div>`).join("") : '<div class="card empty">Приёмок от этого поставщика пока нет.</div>'}
+      <div class="modal-actions"><button type="button" class="btn btn-primary" id="supplier-history-close">Закрыть</button></div>`);
+    m.querySelector("#supplier-history-close").onclick = closeModal;
+  } catch (err) { toast(err.message, "error"); }
 }
 
 function openPurchaseRequestModal(data, mats, onSuccess = () => renderProject(data.project.id)) {
@@ -1554,11 +1578,13 @@ function openPurchaseRejectModal(pid, requestId) {
   };
 }
 
-function openPurchaseOrderModal(pid, requestId) {
+async function openPurchaseOrderModal(pid, requestId, suppliers = []) {
   const m = openModal(`
     <h2>Оформление заказа №${requestId}</h2><div id="purchase-order-error"></div>
     <form id="purchase-order-form">
-      <label>Поставщик<input name="supplier" required maxlength="200"></label>
+      <label>Поставщик<input name="supplier" required maxlength="200" list="purchase-supplier-options" autocomplete="off">
+        <datalist id="purchase-supplier-options">${suppliers.filter(s => s.is_active).map(s => `<option value="${esc(s.name)}">`).join("")}</datalist>
+      </label>
       <label>Номер заказа / накладной<input name="order_number" required maxlength="100"></label>
       <label>Ожидаемая дата поставки<input name="expected_delivery" type="date"></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-order-cancel">Отмена</button>
