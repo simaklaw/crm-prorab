@@ -547,7 +547,7 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(233,109,77,.
 .project-attention .section-heading { margin: 0 0 12px; }
 .attention-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
 }
 .attention-item {
