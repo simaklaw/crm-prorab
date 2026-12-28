@@ -1252,7 +1252,7 @@ def create_task(h, conn, pid):
     h.send_json({"id": cur.lastrowid, "unit": item["unit"], "price_kop": item["price_kop"]})
 
 
-@route("PATCH", r"/api/tasks/(?P<tid>\\d+)")
+@route("PATCH", r"/api/tasks/(?P<tid>\d+)")
 def edit_task(h, conn, tid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
@@ -2134,18 +2134,18 @@ def create_project(h, conn):
 def edit_project(h, conn, pid):
     user, p = get_project_owner(conn, h, pid)
     body = h.json_body()
-    name = str(body.get("name", p["name"])).strip()
-    address = str(body.get("address", p["address"])).strip()
-    if not name:
-        raise ApiError(400, "Название объекта не может быть пустым")
-    if len(name) > 200 or len(address) > 500:
-        raise ApiError(400, "Название или адрес слишком длинные")
     try:
         with write_transaction(conn):
             current = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
                                    (p["id"], user["company_id"])).fetchone()
             if not current:
                 raise ApiError(404, "Объект не найден")
+            name = str(body.get("name", current["name"])).strip()
+            address = str(body.get("address", current["address"])).strip()
+            if not name:
+                raise ApiError(400, "Название объекта не может быть пустым")
+            if len(name) > 200 or len(address) > 500:
+                raise ApiError(400, "Название или адрес слишком длинные")
             conn.execute("UPDATE projects SET name=?, address=? WHERE id=?",
                          (name, address, current["id"]))
             log_audit(conn, user, "project_edited", "project", current["id"],
@@ -2245,24 +2245,23 @@ def activate_user(h, conn, uid):
 def edit_company(h, conn):
     user = h.require_user(conn, "owner")
     body = h.json_body()
-    comp = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
-    name = str(body.get("name", comp["name"])).strip()
-    inn = str(body.get("inn", comp["inn"])).replace(" ", "").replace("\u00a0", "")
-    customer = str(body.get("customer_name", comp["customer_name"])).strip()
-    if not name:
-        raise ApiError(400, "Название компании не может быть пустым")
-    if inn and (not inn.isdigit() or len(inn) not in (10, 12)):
-        raise ApiError(400, "ИНН должен состоять из 10 или 12 цифр (или оставьте пустым)")
     with write_transaction(conn):
         current = conn.execute("SELECT * FROM companies WHERE id=?",
                                (user["company_id"],)).fetchone()
         if not current:
             raise ApiError(404, "Компания не найдена")
+        name = str(body.get("name", current["name"])).strip()
+        inn = str(body.get("inn", current["inn"])).replace(" ", "").replace("\u00a0", "")
+        customer = str(body.get("customer_name", current["customer_name"])).strip()
+        if not name:
+            raise ApiError(400, "Название компании не может быть пустым")
+        if inn and (not inn.isdigit() or len(inn) not in (10, 12)):
+            raise ApiError(400, "ИНН должен состоять из 10 или 12 цифр (или оставьте пустым)")
         conn.execute("UPDATE companies SET name=?, inn=?, customer_name=? WHERE id=?",
                      (name, inn, customer, current["id"]))
         log_audit(conn, user, "company_edited", "company", current["id"],
                   f"Компания «{name}», ИНН {inn or '—'}, заказчик {customer or '—'}")
-    h.send_json({"ok": True, "company": {"id": comp["id"], "name": name, "inn": inn,
+    h.send_json({"ok": True, "company": {"id": current["id"], "name": name, "inn": inn,
                                           "customer_name": customer}})
 
 
