@@ -1152,10 +1152,10 @@ async function renderStockTab(body, data) {
       : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет позицию, приход оформляет владелец, расход и возврат со склада объекта ведёт прораб.</p></div>`}`;
   const addBtn = document.getElementById("mat-btn");
   if (addBtn) addBtn.onclick = () => openMaterialModal(data);
-  body.querySelectorAll("[data-move]").forEach(b => b.onclick = () => {
+  body.querySelectorAll("[data-move]").forEach(b => b.onclick = async () => {
     const [type, mid] = b.dataset.move.split(":");
     const mat = mats.find(x => x.id === Number(mid));
-    openStockMoveModal(data, mat, type);
+    await openStockMoveModal(data, mat, type);
   });
 }
 
@@ -1182,29 +1182,74 @@ function openMaterialModal(data) {
   };
 }
 
-function openStockMoveModal(data, mat, moveType) {
-  const titles = { in: "Приход на склад", out: "Расход со склада", return: "Возврат на склад" };
+async function openStockMoveModal(data, mat, moveType) {
+  const isOwner = state.me?.role === "owner";
+  const titles = { in: "Приход на склад", out: "Выдача материала", return: "Возврат материала" };
   const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  let openIssues = [];
+  if (moveType === "return") {
+    try {
+      const result = await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`);
+      openIssues = result.open_issues || [];
+    } catch (err) {
+      toast(err.message, "error");
+      return;
+    }
+  }
+
+  const ownerOutRecipients = isOwner ? `
+    <label>Кому выдаём
+      <select name="issued_to_user_id" required>
+        <option value="${state.me.id}">Владелец — себе</option>
+        ${(data.foremen || []).map(u => `<option value="${u.id}">${esc(u.name)} — прораб</option>`).join("")}
+      </select>
+    </label>` : "";
+  const ownerReturnRecipients = isOwner && openIssues.length ? `
+    <label>Чью выдачу возвращаем
+      <select name="issued_to_user_id" required>
+        ${openIssues.map(issue => `<option value="${issue.legacy ? "legacy" : issue.issued_to_user_id}">
+          ${esc(issue.recipient_name)} — доступно ${qty(issue.outstanding_milli)} ${esc(mat.unit)}
+        </option>`).join("")}
+      </select>
+    </label>` : "";
+  const foremanOwnIssue = openIssues.find(x => x.issued_to_user_id === state.me?.id);
+  const noReturnBalance = moveType === "return" && openIssues.length === 0;
+  const recipientHint = moveType === "out" && !isOwner
+    ? `<p class="muted small">Расход будет записан на вас как получателя. Владелец сможет сверить остаток по вашей выдаче.</p>`
+    : moveType === "out" && isOwner
+      ? `<p class="muted small">Выберите сотрудника, которому фактически передаётся материал. Возврат будет уменьшать именно его выдачу.</p>`
+      : moveType === "return" && isOwner
+        ? `<p class="muted small">Возврат уменьшает только выбранную выдачу. Старые движения без получателя отмечены отдельно и доступны для сверки владельцу.</p>`
+        : moveType === "return"
+          ? `<p class="muted small">Доступно к возврату по вашим выдачам: <b>${foremanOwnIssue ? qty(foremanOwnIssue.outstanding_milli) : "0"} ${esc(mat.unit)}</b>.</p>`
+          : "";
+
   const m = openModal(`
     <h2>${titles[moveType]}: ${esc(mat.name)}</h2>
-    <p class="muted small">Текущий остаток: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
+    <p class="muted small">Текущий остаток склада: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
+    ${recipientHint}
+    ${moveType === "out" && isOwner ? ownerOutRecipients : ""}
+    ${moveType === "return" && isOwner ? ownerReturnRecipients : ""}
+    ${noReturnBalance ? `<div class="banner banner-warn">${isOwner ? "Нет открытых выдач для возврата." : "По вашим выдачам нет материала, доступного к возврату. Обратитесь к владельцу для проверки журнала."}</div>` : ""}
     <div id="move-err"></div>
     <form id="move-form">
-      <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required></label>
+      <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required ${noReturnBalance ? "disabled" : ""}></label>
       ${moveType === "in" ? `<label>Цена закупки за единицу, ₽<input name="price" inputmode="decimal" placeholder="необязательно"></label>` : ""}
       <label>Комментарий<input name="comment" placeholder="накладная, объект работ…"></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="move-cancel">Отмена</button>
-      <button type="submit" class="btn btn-primary">Провести</button></div>
+      <button type="submit" class="btn btn-primary" ${noReturnBalance ? "disabled" : ""}>Провести</button></div>
     </form>`);
   m.querySelector("#move-cancel").onclick = closeModal;
   const f = m.querySelector("#move-form");
   f.onsubmit = async e => {
     e.preventDefault();
     const btn = f.querySelector("button[type=submit]"); busy(btn, true);
+    const recipientId = f.elements.issued_to_user_id?.value;
     try {
       await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`, { method: "POST", body: {
         request_id: requestId, move_type: moveType, qty: f.qty.value,
-        price: f.price ? f.price.value : undefined, comment: f.comment.value } });
+        issued_to_user_id: recipientId, price: f.price ? f.price.value : undefined,
+        comment: f.comment.value } });
       closeModal(); toast("Движение проведено"); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
   };
