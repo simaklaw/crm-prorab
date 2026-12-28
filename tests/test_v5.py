@@ -283,6 +283,10 @@ class V5Test(unittest.TestCase):
         st, second = self.owner.json("POST", "/api/projects/1/materials", {
             "name": second_name, "unit": "шт"})
         self.assertEqual(st, 201, second)
+        for material_name in (first_name, second_name):
+            st, planned = self.owner.json("POST", "/api/price-book", {
+                "name": material_name, "unit": "шт", "price": "90.00"})
+            self.assertEqual(st, 201, planned)
         st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
             "request_id": f"purchase-freight-{suffix}",
             "need_by": "2027-02-01", "comment": "Общая доставка двух материалов",
@@ -377,6 +381,11 @@ class V5Test(unittest.TestCase):
         self.assertEqual(project_analytics["summary"]["transport_cost_kop"], 1000)
         self.assertEqual(project_analytics["summary"]["actual_value_kop"], 31000)
         self.assertEqual(project_analytics["summary"]["receipt_count"], 3)
+        self.assertEqual(project_analytics["summary"]["planned_value_kop"], 36000)
+        self.assertEqual(project_analytics["summary"]["variance_kop"], -5000)
+        project_first = next(x for x in project_analytics["rows"]
+                             if x["material_name"] == first_name)
+        self.assertEqual(project_first["variance_kop"], -4333)
         st, _ = self.foreman.json("GET", "/api/projects/1/procurement/analytics")
         self.assertEqual(st, 403)
         st, missing_project = self.owner.json("GET", "/api/projects/999999/procurement/analytics")
