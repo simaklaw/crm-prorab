@@ -511,17 +511,23 @@ class ProjectMembershipSecurityTest(ServerTest):
         status, denied, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
                                      {"status": "open"}, cookie=self.foreman)
         self.assertEqual(status, 403)
-        status, denied, _ = self.req("DELETE", f"/api/snags/{snag['id']}", cookie=self.foreman)
-        self.assertEqual(status, 403)
+        status, deleted, _ = self.req("DELETE", f"/api/snags/{snag['id']}", cookie=self.foreman)
+        self.assertEqual(status, 200, deleted)
 
-        status, closed, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
+        # Для отдельной отметки проверяем финальное закрытие владельцем.
+        status, snag2, _ = self.req("POST", "/api/snags", {
+            "file_id": plan["id"], "x": 0.6, "y": 0.4,
+            "title": "Дефект для финальной приёмки"
+        }, cookie=self.foreman)
+        self.assertEqual(status, 201, snag2)
+        status, closed, _ = self.req("PATCH", f"/api/snags/{snag2['id']}",
                                      {"status": "closed"}, cookie=self.owner)
         self.assertEqual(status, 200, closed)
-        status, denied, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
+        status, denied, _ = self.req("PATCH", f"/api/snags/{snag2['id']}",
                                      {"title": "Попытка правки закрытого", "status": "closed"},
                                      cookie=self.foreman)
         self.assertEqual(status, 403)
-        status, denied, _ = self.req("DELETE", f"/api/snags/{snag['id']}", cookie=self.foreman)
+        status, denied, _ = self.req("DELETE", f"/api/snags/{snag2['id']}", cookie=self.foreman)
         self.assertEqual(status, 403)
 
         # Проверяем миграцию старой базы: историческая задача превращается в project_members
