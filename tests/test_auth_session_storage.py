@@ -48,29 +48,25 @@ class AuthSessionStorageTests(unittest.TestCase):
                        "2000-01-02T00:00:00+00:00")
         self.conn.commit()
         self.assertIsNone(load_session_user(self.conn, "token-expired"))
-        other = sqlite3.connect(":memory:")
-        try:
-            # The helper commits expiry cleanup before returning.
-            self.assertEqual(self.conn.execute(
-                "SELECT COUNT(*) FROM sessions WHERE token='token-expired'"
-            ).fetchone()[0], 0)
-        finally:
-            other.close()
+        # The helper commits expiry cleanup before returning.
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE token='token-expired'"
+        ).fetchone()[0], 0)
 
     def test_missing_session_returns_none(self):
         self.assertIsNone(load_session_user(self.conn, "missing"))
 
     def test_revoke_one_session(self):
-        create_session(self.conn, 1, "token-a", "now", "later")
-        create_session(self.conn, 1, "token-b", "now", "later")
+        create_session(self.conn, 1, "token-a", "2026-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
+        create_session(self.conn, 1, "token-b", "2026-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
         revoke_session(self.conn, "token-a")
         self.conn.commit()
         self.assertIsNone(load_session_user(self.conn, "token-a"))
         self.assertIsNotNone(load_session_user(self.conn, "token-b"))
 
     def test_revoke_all_user_sessions(self):
-        create_session(self.conn, 1, "token-a", "now", "later")
-        create_session(self.conn, 1, "token-b", "now", "later")
+        create_session(self.conn, 1, "token-a", "2026-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
+        create_session(self.conn, 1, "token-b", "2026-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00")
         revoke_user_sessions(self.conn, 1)
         self.conn.commit()
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
