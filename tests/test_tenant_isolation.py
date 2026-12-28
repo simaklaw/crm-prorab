@@ -1266,6 +1266,36 @@ class TenantIsolationTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_user_creation_rolls_back_if_audit_insert_fails(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_user_create_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='user_created' "
+                "BEGIN SELECT RAISE(ABORT, 'injected user create audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json("POST", "/api/users", {
+                "username": "audit_rollback_user", "name": "Audit rollback",
+                "role": "foreman", "password": "secure123",
+            })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_user_create_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertIsNone(conn.execute(
+                "SELECT id FROM users WHERE username='audit_rollback_user'").fetchone())
+        finally:
+            conn.close()
+
     def test_task_edit_rolls_back_if_audit_insert_fails(self):
         conn = sqlite3.connect(self.db_path)
         try:
