@@ -111,6 +111,13 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(status, 200, replay_request)
         self.assertTrue(replay_request["idempotent"])
         self.assertEqual(replay_request["request"]["id"], request_id)
+        status, changed_replay = self.request("POST", f"/api/projects/{pid}/purchase-requests", {
+            "request_id": "proc-request-001",
+            "need_by": "2027-01-16",
+            "comment": "Изменённый состав с тем же ключом",
+            "items": [{"material_id": material_id, "qty": "10"}],
+        }, self.foreman)
+        self.assertEqual(status, 409, changed_replay)
 
         status, archive = self.request("POST", f"/api/projects/{pid}/archive",
                                        {"reason": "Проверка незавершённой закупки"}, self.owner)
