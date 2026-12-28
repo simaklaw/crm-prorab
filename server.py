@@ -424,6 +424,15 @@ CREATE TABLE IF NOT EXISTS purchase_receipts (
   qty_milli INTEGER NOT NULL, price_kop INTEGER NOT NULL, created_at TEXT NOT NULL,
   UNIQUE(company_id, request_id)
 );
+CREATE TABLE IF NOT EXISTS purchase_request_history (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  purchase_request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
+  actor_id INTEGER REFERENCES users(id), actor_name TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_purchase_request_history
+  ON purchase_request_history(purchase_request_id, id);
 CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS ix_reports_task ON reports(task_id, status);
 CREATE INDEX IF NOT EXISTS ix_items_project ON estimate_items(project_id);
@@ -3301,6 +3310,31 @@ def export_timesheet(h, conn, pid):
 
 # ---------- заявки на закупку и приёмка поставок ----------
 
+def _purchase_snapshot(conn, request_row):
+    request = dict(request_row)
+    return {
+        "status": request["status"], "need_by": request["need_by"],
+        "comment": request["comment"], "supplier": request["supplier"],
+        "order_number": request["order_number"],
+        "expected_delivery": request["expected_delivery"],
+        "lines": [{
+            "material_id": row["material_id"], "name": row["name_snapshot"],
+            "unit": row["unit_snapshot"], "qty_milli": row["qty_milli"],
+        } for row in conn.execute(
+            "SELECT * FROM purchase_request_lines WHERE request_id=? ORDER BY id",
+            (request["id"],)).fetchall()],
+    }
+
+
+def _log_purchase_history(conn, user, request_id, action, details):
+    conn.execute(
+        "INSERT INTO purchase_request_history "
+        "(company_id, purchase_request_id, actor_id, actor_name, action, details_json, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (user["company_id"], request_id, user["id"], user.get("name", ""),
+         action, json.dumps(details, ensure_ascii=False, sort_keys=True), now_iso()))
+
+
 def _purchase_payload(conn, request_row):
     request = dict(request_row)
     lines = [dict(r) for r in conn.execute(
@@ -3312,6 +3346,18 @@ def _purchase_payload(conn, request_row):
     if request.get("decision_by"):
         row = conn.execute("SELECT name FROM users WHERE id=?", (request["decision_by"],)).fetchone()
         request["decision_by_name"] = row["name"] if row else ""
+    history = []
+    for row in conn.execute(
+        "SELECT id, actor_name, action, details_json, created_at "
+        "FROM purchase_request_history WHERE purchase_request_id=? ORDER BY id",
+        (request["id"],)).fetchall():
+        entry = dict(row)
+        try:
+            entry["details"] = json.loads(entry.pop("details_json") or "{}")
+        except (TypeError, ValueError):
+            entry["details"] = {}
+        history.append(entry)
+    request["history"] = history
     return request
 
 
