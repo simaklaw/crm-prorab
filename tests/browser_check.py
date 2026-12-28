@@ -163,6 +163,8 @@ def main():
             expect("м²" in owner.locator("#item-info").inner_text()
                    and "1 200" in owner.locator("#item-info").inner_text().replace("\u00a0", " "),
                    "единица и ставка подставлены из сметы")
+            expect("свободно: 50" in owner.locator("#item-info").inner_text(),
+                   "форма показывает свободный остаток сметной позиции")
             expect(owner.input_value('#task-form input[name="plan"]') == "50", "план 50 предзаполнен")
             owner.fill('#task-form input[name="start"]', "2027-01-05")
             owner.fill('#task-form input[name="due"]', "2027-01-15")
@@ -170,6 +172,10 @@ def main():
             owner.wait_for_selector(".task-card, .grid .card")
             expect("50 м²" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "задача с планом 50 м² создана")
+            owner.click('[data-tab="estimate"]')
+            expect("В задачах: 50" in owner.locator("#tab-body").inner_text(),
+                   "смета показывает распределённый план позиции")
+            owner.click('[data-tab="tasks"]')
             expect("05.01.2027" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "дата начала задачи видна в карточке (для Ганта)")
             shot(owner, "05-task-created")
