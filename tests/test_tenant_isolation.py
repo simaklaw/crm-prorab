@@ -1,0 +1,246 @@
+"""Межкомпанейская изоляция: проверки через реальные HTTP API.
+
+Вторую компанию создаём как fixture, поскольку публичного API регистрации
+компаний в приложении нет. Все проверяемые операции выполняются через API.
+"""
+import base64
+import secrets
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import server
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def start_server(db_path, port):
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "server.py", "--host", "127.0.0.1",
+         "--port", str(port), "--db", str(db_path)],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            with urllib.request.urlopen(base + "/api/health", timeout=1) as response:
+                if response.status == 200:
+                    return proc, base
+        except Exception:
+            time.sleep(0.1)
+    proc.kill()
+    raise RuntimeError("сервер не поднялся")
+
+
+class ApiClient:
+    def __init__(self, base):
+        self.base = base
+        self.cookie = ""
+
+    def request(self, method, path, body=None):
+        import json
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        request = urllib.request.Request(
+            self.base + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                if response.headers.get("Set-Cookie"):
+                    self.cookie = response.headers["Set-Cookie"].split(";")[0]
+                payload = response.read()
+                return response.status, payload
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
+    def json(self, method, path, body=None):
+        import json
+        status, payload = self.request(method, path, body)
+        return status, json.loads(payload.decode("utf-8"))
+
+    def login(self, username, password):
+        return self.json("POST", "/api/login",
+                         {"username": username, "password": password})
+
+
+class TenantIsolationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="crm_tenants_")
+        cls.db_path = Path(cls.tmp) / "tenants.sqlite3"
+        cls.proc, cls.base = start_server(cls.db_path, 8893)
+
+        # Создаём вторую компанию и её пользователей как тестовые данные.
+        # Приложение не предоставляет endpoint регистрации компаний.
+        conn = sqlite3.connect(cls.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO companies (id, name, inn, customer_name) VALUES (2,?,?,?)",
+                ("Вторая компания", "2222222222", "Заказчик 2"))
+            cls.owner2_id = cls._insert_user(conn, 2, "tenant2_owner",
+                                              "Владелец 2", "owner", "owner2pass")
+            cls.foreman2_id = cls._insert_user(conn, 2, "tenant2_foreman",
+                                                "Прораб 2", "foreman", "foreman2pass")
+            conn.commit()
+        finally:
+            conn.close()
+
+        cls.owner1 = ApiClient(cls.base)
+        cls.foreman1 = ApiClient(cls.base)
+        cls.owner2 = ApiClient(cls.base)
+        cls.foreman2 = ApiClient(cls.base)
+        for client, username, password in (
+            (cls.owner1, "owner", "owner123"),
+            (cls.foreman1, "prorab", "prorab123"),
+            (cls.owner2, "tenant2_owner", "owner2pass"),
+            (cls.foreman2, "tenant2_foreman", "foreman2pass"),
+        ):
+            status, data = client.login(username, password)
+            if status != 200:
+                raise AssertionError(f"Не удалось войти как {username}: {status}, {data}")
+
+        status, project = cls.owner2.json("POST", "/api/projects", {
+            "name": "Закрытый объект второй компании",
+            "address": "Адрес второй компании",
+            "company_id": 1,
+        })
+        if status != 201:
+            raise AssertionError(f"Не удалось создать объект tenant 2: {status}, {project}")
+        cls.project2_id = project["id"]
+
+        status, item = cls.owner2.json("POST",
+            f"/api/projects/{cls.project2_id}/estimate/manual", {
+                "name": "Работа второй компании", "unit": "шт",
+                "qty": "10", "price": "100",
+            })
+        if status != 201:
+            raise AssertionError(f"Не удалось создать позицию: {status}, {item}")
+
+        status, task = cls.owner2.json("POST",
+            f"/api/projects/{cls.project2_id}/tasks", {
+                "estimate_item_id": item["id"],
+                "assignee_id": cls.foreman2_id,
+                "due_date": "2027-03-01", "plan_qty": "10",
+            })
+        if status != 200:
+            raise AssertionError(f"Не удалось создать задачу: {status}, {task}")
+        cls.task2_id = task["id"]
+
+        status, report = cls.foreman2.json("POST", "/api/reports", {
+            "task_id": cls.task2_id, "qty": "2",
+            "comment": "Отчёт второй компании",
+            "author_id": 1, "company_id": 1,
+        })
+        if status not in (200, 201):
+            raise AssertionError(f"Не удалось создать отчёт: {status}, {report}")
+        cls.report2_id = report["id"]
+
+        status, decision = cls.owner2.json(
+            "POST", f"/api/reports/{cls.report2_id}/decision",
+            {"action": "accept", "comment": "Принято"})
+        if status != 200:
+            raise AssertionError(f"Не удалось принять отчёт: {status}, {decision}")
+
+        status, uploaded = cls.owner2.json(
+            "POST", f"/api/projects/{cls.project2_id}/files", {
+                "filename": "private-plan.pdf", "mime": "application/pdf",
+                "content_b64": base64.b64encode(b"tenant two private document").decode("ascii"),
+                "company_id": 1, "created_by": 1,
+            })
+        if status != 201:
+            raise AssertionError(f"Не удалось загрузить файл: {status}, {uploaded}")
+        cls.file2_id = uploaded["id"]
+
+    @staticmethod
+    def _insert_user(conn, company_id, username, name, role, password):
+        salt = secrets.token_hex(16)
+        cur = conn.execute(
+            "INSERT INTO users (company_id, username, name, role, salt, password_hash, is_active) "
+            "VALUES (?,?,?,?,?,?,1)",
+            (company_id, username, name, role, salt, server.hash_password(password, salt)))
+        return cur.lastrowid
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(timeout=10)
+
+    def test_owner_cannot_read_or_change_another_tenant_project(self):
+        status, _ = self.owner1.json("GET", f"/api/projects/{self.project2_id}")
+        self.assertEqual(status, 404)
+
+        status, _ = self.owner1.json("PATCH", f"/api/projects/{self.project2_id}", {
+            "name": "Попытка изменить чужой объект"})
+        self.assertEqual(status, 404)
+
+        status, _ = self.owner1.json("GET", f"/api/projects/{self.project2_id}/files")
+        self.assertEqual(status, 404)
+
+    def test_direct_resource_ids_do_not_bypass_tenant_scope(self):
+        status, _ = self.owner1.request("GET", f"/api/files/{self.file2_id}")
+        self.assertEqual(status, 404)
+
+        status, _ = self.owner1.json("GET", f"/api/files/{self.file2_id}/mesh-info")
+        self.assertEqual(status, 404)
+
+        status, _ = self.owner1.json("DELETE", f"/api/files/{self.file2_id}")
+        self.assertEqual(status, 404)
+
+        status, _ = self.owner1.json("PATCH", f"/api/tasks/{self.task2_id}", {
+            "start_date": "2027-02-01", "due_date": "2027-03-01"})
+        self.assertEqual(status, 404)
+
+        status, _ = self.owner1.json("POST",
+            f"/api/reports/{self.report2_id}/decision",
+            {"action": "return", "comment": "Попытка изменить чужой отчёт"})
+        self.assertEqual(status, 404)
+
+    def test_client_cannot_forge_company_or_author_fields(self):
+        status, project = self.owner1.json("POST", "/api/projects", {
+            "name": "Объект компании 1", "company_id": 2})
+        self.assertEqual(status, 201, project)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            company_id = conn.execute(
+                "SELECT company_id FROM projects WHERE id=?", (project["id"],)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(company_id, 1)
+
+        status, uploaded = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/files", {
+                "filename": "another.pdf", "mime": "application/pdf",
+                "content_b64": base64.b64encode(b"content").decode("ascii"),
+                "company_id": 1, "created_by": 1,
+            })
+        self.assertEqual(status, 201, uploaded)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT company_id, created_by FROM project_files WHERE id=?",
+                (uploaded["id"],)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row, (2, self.owner2_id))
+
+    def test_second_tenant_resources_remain_accessible_to_their_owner(self):
+        status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(project["project"]["company_id"], 2)
+
+        status, payload = self.owner2.request("GET", f"/api/files/{self.file2_id}")
+        self.assertEqual(status, 200)
+        self.assertIn(b"tenant two private document", payload)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
