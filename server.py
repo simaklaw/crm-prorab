@@ -589,6 +589,23 @@ def ensure_project_archive_triggers(conn):
                 "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
             )
     conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_history_insert_archived "
+        "BEFORE INSERT ON purchase_request_history WHEN EXISTS ("
+        "SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
+        "WHERE pr.id=NEW.purchase_request_id AND p.archived_at IS NOT NULL) "
+        "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_history_no_update "
+        "BEFORE UPDATE ON purchase_request_history "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_HISTORY_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_purchase_history_no_delete "
+        "BEFORE DELETE ON purchase_request_history "
+        "BEGIN SELECT RAISE(ABORT, 'PURCHASE_HISTORY_IMMUTABLE'); END"
+    )
+    conn.execute(
         "CREATE TRIGGER IF NOT EXISTS trg_archived_documents_insert "
         "BEFORE INSERT ON documents WHEN EXISTS "
         "(SELECT 1 FROM projects WHERE id=NEW.project_id AND archived_at IS NOT NULL) "
