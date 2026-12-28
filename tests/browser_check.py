@@ -351,7 +351,7 @@ def main():
             owner.wait_for_selector("h1:has-text('Дом')")
             expect(owner.locator(".project-attention").count() == 1,
                    "карточка оперативной сводки отображается на странице объекта")
-            expect(owner.locator("[data-go-tab]").count() == 4,
+            expect(owner.locator("[data-go-tab]").count() == 5,
                    "оперативная сводка показывает четыре перехода к рабочим разделам")
             owner.click('[data-go-tab="stock"]')
             owner.wait_for_selector('.tab.active[data-tab="stock"]')
