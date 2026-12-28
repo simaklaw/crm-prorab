@@ -453,11 +453,13 @@ async function renderProject(pid) {
   // Оперативные сигналы собираются из уже существующих рабочих разделов.
   // Ошибка одного вторичного раздела не должна блокировать открытие объекта.
   const [stockSnapshot, snagSnapshot] = await Promise.all([
-    api(`/api/projects/${pid}/materials`).catch(() => ({ materials: [] })),
-    api(`/api/projects/${pid}/snags`).catch(() => ({ snags: [] })),
+    api(`/api/projects/${pid}/materials`).catch(() => null),
+    api(`/api/projects/${pid}/snags`).catch(() => null),
   ]);
-  const lowStockCount = (stockSnapshot.materials || []).filter(m => m.low_stock).length;
-  const openSnagsCount = (snagSnapshot.snags || []).filter(s => s.status !== "closed").length;
+  const lowStockCount = stockSnapshot
+    ? (stockSnapshot.materials || []).filter(m => m.low_stock).length : null;
+  const openSnagsCount = snagSnapshot
+    ? (snagSnapshot.snags || []).filter(s => s.status !== "closed").length : null;
   state.project = data;
   const p = data.project;
   const pendingReports = data.reports.filter(r => r.status === "submitted").length;
@@ -530,19 +532,26 @@ async function renderProject(pid) {
           <span class="attention-hint">Проверить сроки →</span>
         </button>
         <button class="attention-item" type="button" data-go-tab="stock">
-          <span class="attention-value ${lowStockCount ? "attention-warn" : ""}">${lowStockCount}</span>
+          <span class="attention-value ${lowStockCount > 0 ? "attention-warn" : ""}">${lowStockCount === null ? "—" : lowStockCount}</span>
           <span class="attention-label">Материалы ниже минимума</span>
           <span class="attention-hint">Открыть склад →</span>
         </button>
+        <button class="attention-item" type="button" data-go-tab="docs">
+          <span class="attention-value ${Number(data.debt_kop || 0) > 0 ? "attention-warn" : ""}">${money(data.debt_kop || 0)}</span>
+          <span class="attention-label">Долг по счетам</span>
+          <span class="attention-hint">Проверить оплаты →</span>
+        </button>
         <button class="attention-item" type="button" data-go-tab="plans">
-          <span class="attention-value ${openSnagsCount ? "attention-danger" : ""}">${openSnagsCount}</span>
+          <span class="attention-value ${openSnagsCount > 0 ? "attention-danger" : ""}">${openSnagsCount === null ? "—" : openSnagsCount}</span>
           <span class="attention-label">Незакрытые дефекты</span>
           <span class="attention-hint">Проверить замечания →</span>
         </button>
       </div>
-      ${pendingReports + overdueTasks + lowStockCount + openSnagsCount === 0
-        ? `<p class="attention-clear" role="status">Активных сигналов по срокам, приёмке, складу и дефектам нет.</p>`
-        : ""}
+      ${pendingReports === 0 && overdueTasks === 0 && lowStockCount === 0 && openSnagsCount === 0 && Number(data.debt_kop || 0) === 0
+        ? `<p class="attention-clear" role="status">Активных сигналов по срокам, приёмке, складу, дефектам и оплатам нет.</p>`
+        : (lowStockCount === null || openSnagsCount === null
+          ? `<p class="attention-clear" role="status">Часть данных оперативной сводки не загрузилась. Откройте соответствующий раздел для проверки.</p>`
+          : "")}
     </section>
     <div class="section-heading project-finance-heading">
       <div><h2>Финансы объекта</h2><p class="section-subtitle">Смета, принятые работы, выставление и оплата</p></div>
