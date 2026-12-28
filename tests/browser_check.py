@@ -177,6 +177,7 @@ def main():
             expect("В задачах: 50" in owner.locator("#tab-body").inner_text(),
                    "смета показывает распределённый план позиции")
             owner.click('[data-tab="tasks"]')
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('05.01.2027')")
             expect("05.01.2027" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "дата начала задачи видна в карточке (для Ганта)")
             shot(owner, "05-task-created")
