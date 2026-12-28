@@ -506,6 +506,7 @@ def ensure_project_archive_triggers(conn):
     direct_tables = (
         "project_members", "estimate_items", "imports", "tasks", "doc_batches",
         "project_files", "snags", "shifts", "time_entries", "materials", "stock_moves",
+        "purchase_requests",
     )
     for table in direct_tables:
         for event in ("INSERT", "UPDATE", "DELETE"):
@@ -541,6 +542,30 @@ def ensure_project_archive_triggers(conn):
             f"BEFORE {event} ON reports WHEN {condition} "
             "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
         )
+    # Дочерние строки снабжения наследуют архивный запрет от заявки.
+    for table in ("purchase_request_lines", "purchase_receipts"):
+        for event in ("INSERT", "UPDATE", "DELETE"):
+            ref = "NEW" if event != "DELETE" else "OLD"
+            if event == "UPDATE":
+                condition = (
+                    "EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
+                    "WHERE pr.id=OLD.request_id AND p.archived_at IS NOT NULL) "
+                    "OR EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
+                    "WHERE pr.id=NEW.request_id AND p.archived_at IS NOT NULL)"
+                )
+            else:
+                condition = (
+                    f"EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
+                    f"WHERE pr.id={ref}.purchase_request_id AND p.archived_at IS NOT NULL)"
+                    if table == "purchase_receipts" else
+                    f"EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
+                    f"WHERE pr.id={ref}.request_id AND p.archived_at IS NOT NULL)"
+                )
+            conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS trg_archived_{table}_{event.lower()} "
+                f"BEFORE {event} ON {table} WHEN {condition} "
+                "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
+            )
     conn.execute(
         "CREATE TRIGGER IF NOT EXISTS trg_archived_documents_insert "
         "BEFORE INSERT ON documents WHEN EXISTS "
@@ -2532,11 +2557,16 @@ def archive_project(h, conn, pid):
                 "FROM stock_moves WHERE project_id=? AND move_type IN ('out','return') "
                 "GROUP BY material_id, issued_to_user_id HAVING q>0)",
                 (project["id"],)).fetchone()["n"]
+            open_purchases = conn.execute(
+                "SELECT COUNT(*) n FROM purchase_requests WHERE project_id=? "
+                "AND status IN ('pending','approved','ordered','partially_received')",
+                (project["id"],)).fetchone()["n"]
             blockers = []
             if pending: blockers.append({"code":"pending_reports","count":int(pending),"label":"Отчёты ожидают приёмки"})
             if unbilled: blockers.append({"code":"unbilled_accepted","count":int(unbilled),"label":"Принятые объёмы ещё не выставлены"})
             if open_snags: blockers.append({"code":"open_snags","count":int(open_snags),"label":"Есть незакрытые дефекты"})
             if outstanding_stock: blockers.append({"code":"outstanding_stock","count":int(outstanding_stock),"label":"Есть невозвращённые выдачи материалов"})
+            if open_purchases: blockers.append({"code":"open_purchase_requests","count":int(open_purchases),"label":"Есть незавершённые заявки и поставки"})
             if blockers:
                 raise ApiError(409, "Нельзя архивировать объект: сначала завершите перечисленные операции.",
                                blockers=blockers)
