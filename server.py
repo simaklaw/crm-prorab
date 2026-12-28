@@ -40,6 +40,11 @@ STATIC_DIR = BASE_DIR / "static"
 DB_PATH = None  # устанавливается в make_server()
 _write_lock = threading.Lock()
 
+# Внешние числовые значения ограничены до преобразования в SQLite INTEGER.
+MAX_QTY_MILLI = 10 ** 12       # 1 млрд единиц измерения
+MAX_PRICE_KOP = 10 ** 12       # 10 млрд рублей за единицу
+MAX_SQLITE_INT = 2 ** 63 - 1
+
 
 @contextmanager
 def write_transaction(conn):
@@ -88,6 +93,8 @@ def qty_to_milli(raw, field="Количество"):
         raise ApiError(400, f"«{field}» должно быть больше нуля")
     if d.as_tuple().exponent < -3:
         raise ApiError(400, f"«{field}»: не более трёх знаков после запятой")
+    if d > Decimal(MAX_QTY_MILLI) / 1000:
+        raise ApiError(400, f"«{field}» превышает допустимый предел")
     return int(d * 1000)
 
 
@@ -97,12 +104,17 @@ def price_to_kop(raw, field="Цена"):
         raise ApiError(400, f"«{field}» должна быть больше нуля (пустая цена не заменяется нулём)")
     if d.as_tuple().exponent < -2:
         raise ApiError(400, f"«{field}»: не более двух знаков после запятой (копейки)")
+    if d > Decimal(MAX_PRICE_KOP) / 100:
+        raise ApiError(400, f"«{field}» превышает допустимый предел")
     return int(d * 100)
 
 
 def line_amount_kop(qty_milli, price_kop):
     # round half up до копеек: qty(тыс.) * price(коп) / 1000
-    return (qty_milli * price_kop + 500) // 1000
+    amount = (qty_milli * price_kop + 500) // 1000
+    if abs(amount) > MAX_SQLITE_INT:
+        raise ApiError(400, "Сумма строки превышает допустимый предел")
+    return amount
 
 
 def fmt_money(kop):
@@ -3600,10 +3612,13 @@ def _material_balance(conn, material_id):
 
 def _material_row(conn, m):
     balance = _material_balance(conn, m["id"])
-    # Округляем стоимость каждой приходной операции отдельно до копейки,
-    # как и остальные строки финансовых документов (round half up).
-    spent = conn.execute("SELECT COALESCE(SUM((qty_milli*price_kop+500)/1000),0) s FROM stock_moves "
-                         "WHERE material_id=? AND move_type='in'", (m["id"],)).fetchone()["s"]
+    # Умножение больших INTEGER в SQLite может незаметно перейти в REAL.
+    # Считаем каждую приходную строку в Python целыми числами с ROUND_HALF_UP.
+    purchases = conn.execute(
+        "SELECT qty_milli, price_kop FROM stock_moves WHERE material_id=? AND move_type='in'",
+        (m["id"],)).fetchall()
+    spent = sum(line_amount_kop(int(row["qty_milli"]), int(row["price_kop"]))
+                for row in purchases)
     return {**dict(m), "balance_milli": balance,
             "purchased_kop": int(spent),
             "low_stock": bool(m["min_qty_milli"] > 0 and balance <= m["min_qty_milli"])}
