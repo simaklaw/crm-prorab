@@ -189,11 +189,30 @@ def amount_in_words(kop):
 
 
 def task_progress(plan_milli, accepted_milli, due_date):
-    """Процент выполнения плана и флаг просрочки для карточек задач."""
-    pct = round(accepted_milli * 100.0 / plan_milli, 1) if plan_milli else 0.0
+    """Процент принятого объёма по плану задачи; исторические превышения ограничиваются 100%."""
+    plan = max(0, int(plan_milli or 0))
+    accepted = max(0, int(accepted_milli or 0))
+    pct = round(min(accepted, plan) * 100.0 / plan, 1) if plan else 0.0
     today = datetime.now(timezone.utc).date().isoformat()
-    overdue = bool(due_date and due_date < today and accepted_milli < plan_milli)
+    overdue = bool(due_date and due_date < today and accepted < plan)
     return pct, overdue
+
+
+def project_work_progress(conn, project_id):
+    """Взвешенный прогресс назначенных задач по стоимости планового объёма."""
+    rows = conn.execute(
+        "SELECT t.plan_milli, e.price_kop, "
+        "COALESCE(SUM(CASE WHEN r.status='accepted' "
+        "THEN COALESCE(r.accepted_milli,0) ELSE 0 END),0) accepted_milli "
+        "FROM tasks t JOIN estimate_items e ON e.id=t.estimate_item_id "
+        "LEFT JOIN reports r ON r.task_id=t.id "
+        "WHERE t.project_id=? GROUP BY t.id",
+        (project_id,)).fetchall()
+    planned_value = sum(max(0, int(r["plan_milli"])) * int(r["price_kop"]) for r in rows)
+    accepted_value = sum(
+        min(max(0, int(r["accepted_milli"] or 0)), max(0, int(r["plan_milli"])))
+        * int(r["price_kop"]) for r in rows)
+    return round(accepted_value * 100.0 / planned_value, 1) if planned_value else 0.0
 
 
 def now_iso():
@@ -1033,7 +1052,8 @@ def overview(h, conn):
                 "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
                 "billing_variance_kop": variance_kop,
                 "items_count": cnt["items"], "tasks_count": cnt["tasks"],
-                "pending_reports": cnt["pending"]}
+                "pending_reports": cnt["pending"],
+                "work_progress_pct": project_work_progress(conn, p["id"])}
         (archived_out if p["archived_at"] else out).append(row)
     h.send_json({"projects": out, "archived_projects": archived_out})
 
@@ -1067,12 +1087,16 @@ def project_detail(h, conn, pid):
             "JOIN users u ON u.id=t.assignee_id WHERE t.project_id=? ORDER BY t.id", (pid,)):
         sums = conn.execute(
             "SELECT COALESCE(SUM(CASE WHEN status!='returned' THEN qty_milli ELSE 0 END),0) submitted,"
-            " COALESCE(SUM(COALESCE(accepted_milli,0)),0) accepted,"
-            " COALESCE(SUM(invoiced_milli),0) invoiced FROM reports WHERE task_id=?", (t["id"],)).fetchone()
+            " COALESCE(SUM(CASE WHEN status='submitted' THEN qty_milli ELSE 0 END),0) pending,"
+            " COALESCE(SUM(CASE WHEN status='returned' THEN qty_milli ELSE 0 END),0) returned,"
+            " COALESCE(SUM(CASE WHEN status='accepted' THEN COALESCE(accepted_milli,0) ELSE 0 END),0) accepted,"
+            " COALESCE(SUM(CASE WHEN status='accepted' THEN invoiced_milli ELSE 0 END),0) invoiced "
+            "FROM reports WHERE task_id=?", (t["id"],)).fetchone()
         _pct, _ov = task_progress(t["plan_milli"], sums["accepted"], t["due_date"])
         tasks.append({**dict(t), "submitted_milli": sums["submitted"],
+                      "pending_milli": sums["pending"], "returned_milli": sums["returned"],
                       "accepted_milli": sums["accepted"], "invoiced_milli": sums["invoiced"],
-                      "remaining_milli": t["plan_milli"] - sums["accepted"],
+                      "remaining_milli": max(0, t["plan_milli"] - sums["accepted"]),
                       "progress_pct": _pct, "overdue": _ov})
     reports = [dict(r) for r in conn.execute(
         "SELECT r.*, t.project_id, COALESCE(r.accepted_name_snapshot, e.name) item_name, "
@@ -1104,7 +1128,8 @@ def project_detail(h, conn, pid):
                  "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
                  "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
                  "billing_variance_kop": variance_kop,
-                 "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop})
+                 "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
+                  "work_progress_pct": project_work_progress(conn, pid)})
 
 
 # ---------- импорт ----------
@@ -1468,12 +1493,16 @@ def my_tasks(h, conn):
             "JOIN projects p ON p.id=t.project_id WHERE t.assignee_id=? ORDER BY t.id", (user["id"],)):
         sums = conn.execute(
             "SELECT COALESCE(SUM(CASE WHEN status!='returned' THEN qty_milli ELSE 0 END),0) submitted,"
-            " COALESCE(SUM(COALESCE(accepted_milli,0)),0) accepted FROM reports WHERE task_id=?",
+            " COALESCE(SUM(CASE WHEN status='submitted' THEN qty_milli ELSE 0 END),0) pending,"
+            " COALESCE(SUM(CASE WHEN status='returned' THEN qty_milli ELSE 0 END),0) returned,"
+            " COALESCE(SUM(CASE WHEN status='accepted' THEN COALESCE(accepted_milli,0) ELSE 0 END),0) accepted "
+            "FROM reports WHERE task_id=?",
             (t["id"],)).fetchone()
         _pct, _ov = task_progress(t["plan_milli"], sums["accepted"], t["due_date"])
         tasks.append({**dict(t), "submitted_milli": sums["submitted"],
+                      "pending_milli": sums["pending"], "returned_milli": sums["returned"],
                       "accepted_milli": sums["accepted"],
-                      "remaining_milli": t["plan_milli"] - sums["accepted"],
+                      "remaining_milli": max(0, t["plan_milli"] - sums["accepted"]),
                       "progress_pct": _pct, "overdue": _ov})
     h.send_json({"tasks": tasks})
 
