@@ -1406,7 +1406,9 @@ async function renderStockTab(body, data) {
         ${r.decision_comment ? `<p class="small muted">Решение: ${esc(r.decision_comment)}</p>` : ""}
         ${r.supplier ? `<p class="small muted">Поставщик: ${esc(r.supplier)} · заказ №${esc(r.order_number)} · поставка: ${esc(r.expected_delivery || "не указана")}</p>` : ""}
         ${purchaseHistoryMarkup(r.history)}
+        ${purchaseDocumentsMarkup(r.documents)}
         <div class="actions">
+          ${isOwner ? `<button class="btn btn-ghost btn-sm" data-purchase-files="${r.id}">Накладные и документы (${(r.documents || []).length})</button>` : ""}
           ${isOwner && r.status === "pending" ? `<button class="btn btn-ok btn-sm" data-purchase-approve="${r.id}">Согласовать</button><button class="btn btn-ghost btn-sm" data-purchase-reject="${r.id}">Отклонить</button>` : ""}
           ${isOwner && r.status === "approved" ? `<button class="btn btn-primary btn-sm" data-purchase-order="${r.id}">Оформить заказ</button>` : ""}
           ${isOwner && ["ordered","partially_received"].includes(r.status) ? r.lines.filter(line => line.received_milli < line.qty_milli).map(line => `<button class="btn btn-ok btn-sm" data-purchase-receive="${r.id}:${line.id}">Принять: ${esc(line.name_snapshot)}</button>`).join("") : ""}
@@ -1436,10 +1438,64 @@ async function renderStockTab(body, data) {
     const supplier = suppliers.find(x => x.id === Number(b.dataset.supplierEdit));
     if (supplier) openSupplierModal(supplier, pid);
   });
+  body.querySelectorAll("[data-purchase-files]").forEach(b => b.onclick = () => {
+    const request = requests.find(r => r.id === Number(b.dataset.purchaseFiles));
+    if (request) openPurchaseDocumentsModal(pid, request);
+  });
   body.querySelectorAll("[data-purchase-receive]").forEach(b => b.onclick = () => {
     const [requestId, lineId] = b.dataset.purchaseReceive.split(":");
     openPurchaseReceiveModal(pid, requestId, lineId);
   });
+}
+
+
+function purchaseDocumentsMarkup(documents = []) {
+  if (!documents.length) return "";
+  const labels = { invoice: "Счёт", waybill: "Накладная", act: "Акт", other: "Документ" };
+  return `<div class="purchase-documents small">
+    <b>Документы поставки</b>
+    ${documents.map(d => `<div class="doc-line"><span>${labels[d.doc_type] || "Документ"}: ${esc(d.name)}</span>
+      <a href="/api/files/${d.file_id}" target="_blank" rel="noopener">Открыть</a></div>`).join("")}
+  </div>`;
+}
+
+async function openPurchaseDocumentsModal(pid, request) {
+  const labels = { invoice: "Счёт", waybill: "Накладная", act: "Акт", other: "Другой документ" };
+  const m = openModal(`
+    <h2>Документы поставки №${request.id}</h2>
+    <p class="muted small">PDF, JPG, PNG или WebP, до 25 МБ. Документ сохраняется в истории закупки и не удаляется отдельно.</p>
+    <div id="purchase-doc-error"></div>
+    ${purchaseDocumentsMarkup(request.documents)}
+    <form id="purchase-doc-form">
+      <label>Тип документа<select name="doc_type">
+        <option value="waybill">Накладная</option><option value="invoice">Счёт</option>
+        <option value="act">Акт</option><option value="other">Другой документ</option>
+      </select></label>
+      <label>Файл<input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-doc-cancel">Закрыть</button>
+        <button type="submit" class="btn btn-primary">Прикрепить</button></div>
+    </form>`);
+  m.querySelector("#purchase-doc-cancel").onclick = closeModal;
+  const form = m.querySelector("#purchase-doc-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const file = form.file.files[0];
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) { setBanner(m, "Файл больше 25 МБ."); return; }
+    const btn = form.querySelector('button[type="submit"]'); busy(btn, true, "Загружаем…");
+    try {
+      const content_b64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = () => reject(new Error("Не удалось прочитать файл"));
+        reader.readAsDataURL(file);
+      });
+      await api(`/api/purchase-requests/${request.id}/files`, { method: "POST", body: {
+        filename: file.name, doc_type: form.doc_type.value, content_b64,
+      }});
+      closeModal(); toast("Документ прикреплён к закупке"); renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Можно повторить загрузку."); }
+  };
 }
 
 function addPurchaseLineEditorRow(container, mats, materialId = "", qtyValue = "") {
