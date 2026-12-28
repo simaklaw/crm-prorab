@@ -1357,19 +1357,21 @@ function purchaseHistoryMarkup(history) {
 async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
-  let mats = [], requests = [], suppliers = [], analytics = [], analyticsTruncated = false;
+  let mats = [], requests = [], suppliers = [], analytics = [], analyticsTruncated = false, projectAnalytics = null;
   try {
-    const [stock, procurement, supplierData, analyticsData] = await Promise.all([
+    const [stock, procurement, supplierData, analyticsData, projectAnalyticsData] = await Promise.all([
       api(`/api/projects/${pid}/materials`),
       api(`/api/projects/${pid}/purchase-requests`),
       isOwner ? api("/api/suppliers") : Promise.resolve({ suppliers: [] }),
       isOwner ? api("/api/procurement/analytics") : Promise.resolve({ rows: [] }),
+      isOwner ? api(`/api/projects/${pid}/procurement/analytics`) : Promise.resolve(null),
     ]);
     mats = stock.materials || [];
     requests = procurement.requests || [];
     suppliers = supplierData.suppliers || [];
     analytics = analyticsData.rows || [];
     analyticsTruncated = Boolean(analyticsData.truncated);
+    projectAnalytics = projectAnalyticsData;
   } catch (err) { body.innerHTML = banner(err.message); return; }
   const statusLabels = {
     pending: "Ожидает согласования", approved: "Согласована", rejected: "Отклонена",
@@ -1381,6 +1383,23 @@ async function renderStockTab(body, data) {
       <button class="btn btn-ghost" id="purchase-request-btn">Заявка на закупку</button>
       <span class="muted small">Остаток считается по журналу движений. Приёмка согласованной закупки автоматически создаёт приход на склад.</span>
     </div>
+    ${isOwner && projectAnalytics ? `
+      <section class="card procurement-project-summary">
+        <h3>Фактические затраты на закупки объекта</h3>
+        <div class="kv">
+          <div><span class="muted">Материалы</span><b>${money(projectAnalytics.summary.goods_value_kop)}</b></div>
+          <div><span class="muted">Доставка</span><b>${money(projectAnalytics.summary.transport_cost_kop)}</b></div>
+          <div><span class="muted">Всего с доставкой</span><b>${money(projectAnalytics.summary.actual_value_kop)}</b></div>
+          <div><span class="muted">Сравнимый план</span><b>${projectAnalytics.summary.variance_kop == null ? "Нет данных" : money(projectAnalytics.summary.planned_value_kop)}</b></div>
+          <div><span class="muted">Отклонение план-факт</span><b>${projectAnalytics.summary.variance_kop == null ? "Нет данных" : money(projectAnalytics.summary.variance_kop) + " (" + (projectAnalytics.summary.variance_basis_points / 100).toFixed(2) + "%)"}</b></div>
+        </div>
+        <p class="muted small">План-факт рассчитан только по принятым позициям с сохранённой плановой ценой. Общая фактическая сумма включает все приёмки.</p>
+        ${projectAnalytics.rows.length ? `<details><summary>Отклонения по материалам (${projectAnalytics.rows.length})</summary>
+          ${projectAnalytics.rows.map(x => `<div class="doc-line"><span><b>${esc(x.material_name)}</b><span class="muted small"> · принято ${qty(x.qty_milli)} ${esc(x.material_unit)} · доставка ${money(x.transport_cost_kop)}</span></span>
+            <span class="small">${x.variance_kop == null ? "План не зафиксирован" : `Отклонение: <b>${money(x.variance_kop)}</b> (${(x.variance_basis_points / 100).toFixed(2)}%)`}</span></div>`).join("")}
+        </details>` : '<p class="muted small">Данные появятся после приёмки закупок.</p>'}
+        ${projectAnalytics.truncated ? '<p class="muted small">В расчёт включены последние 1 000 приёмок. История длиннее лимита.</p>' : ""}
+      </section>` : ""}
     <h3>Материалы на объекте</h3>
     ${mats.length ? mats.map(m => `
       <div class="card doc-row"><div>
