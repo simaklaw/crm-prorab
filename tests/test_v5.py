@@ -268,6 +268,9 @@ class V5Test(unittest.TestCase):
         delivery = request["deliveries"][0]
         self.assertEqual(delivery["receipt_count"], 3)
         self.assertEqual(delivery["status"], "open")
+        st, _ = self.foreman.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
+            "transport_cost": "10.00"})
+        self.assertEqual(st, 403)
 
         st, allocated = self.owner.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
             "transport_cost": "10.00"})
