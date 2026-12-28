@@ -179,6 +179,13 @@ def main():
             expect("05.01.2027" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "дата начала задачи видна в карточке (для Ганта)")
             shot(owner, "05-task-created")
+            owner.click("button[data-dates]")
+            owner.wait_for_selector("#td-form")
+            expect(owner.input_value('#td-form input[name="plan"]') == "50",
+                   "редактирование задачи показывает текущий плановый объём")
+            expect("Максимум с учётом других задач" in owner.locator("#td-form").inner_text(),
+                   "редактирование показывает доступный лимит сметной позиции")
+            owner.click("#td-cancel")
 
             # --- склад: выдача конкретному прорабу и частичный возврат ---
             owner.click('[data-tab="stock"]')
