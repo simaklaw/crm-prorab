@@ -3892,16 +3892,21 @@ def receive_purchase_line(h, conn, rid):
     delivery_ref = str(body.get("delivery_ref") or "").strip()[:100] or ("single-" + request_id)
     if any(ord(ch) < 32 for ch in delivery_ref):
         raise ApiError(400, "Номер доставки содержит недопустимые символы")
+    fingerprint_payload = {"purchase_request_id": int(rid), "line_id": line_id,
+                           "qty": qty, "price": price}
     fingerprint = hashlib.sha256(json.dumps(
-        {"purchase_request_id": int(rid), "line_id": line_id, "qty": qty, "price": price,
-         "delivery_ref": delivery_ref},
+        {**fingerprint_payload, "delivery_ref": delivery_ref},
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    legacy_fingerprint = hashlib.sha256(json.dumps(
+        fingerprint_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     with write_transaction(conn):
         existing = conn.execute(
             "SELECT * FROM purchase_receipts WHERE company_id=? AND request_id=?",
             (user["company_id"], request_id)).fetchone()
         if existing:
-            if existing["fingerprint"] != fingerprint:
+            legacy_retry = (delivery_ref == "single-" + request_id
+                            and existing["fingerprint"] == legacy_fingerprint)
+            if existing["fingerprint"] != fingerprint and not legacy_retry:
                 raise ApiError(409, "Этот request_id уже использован для другой приёмки")
             h.send_json({"ok": True, "idempotent": True,
                          "stock_move_id": existing["stock_move_id"]})
