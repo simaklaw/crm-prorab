@@ -2438,7 +2438,7 @@ def _build_document_docx(data):
     return output.getvalue()
 
 
-@route("GET", r"/api/documents/(?P<did>\d+)/export\\.docx")
+@route("GET", r"/api/documents/(?P<did>\d+)/export\.docx")
 def export_document_docx(h, conn, did):
     user = h.require_user(conn, "owner")
     data = document_payload(conn, did, user)
