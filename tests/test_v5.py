@@ -529,6 +529,65 @@ class V5Test(unittest.TestCase):
         self.assertEqual(info["ifc_wall"], 1)
         self.assertIn("IFC4", info["file_schema"])
 
+    def test_08_role_access_matrix_core_boundaries(self):
+        guest = Client(self.base)
+        protected = [
+            ("GET", "/api/overview", None),
+            ("GET", "/api/projects/1", None),
+            ("GET", "/api/team", None),
+            ("POST", "/api/projects", {"name": "guest project"}),
+            ("POST", "/api/projects/1/estimate/manual",
+             {"name": "guest item", "unit": "шт", "qty": "1", "price": "1"}),
+            ("POST", "/api/projects/1/tasks",
+             {"estimate_item_id": 1, "assignee_id": 2, "due_date": "2027-01-15", "plan_qty": "1"}),
+            ("POST", "/api/projects/1/documents", {"request_id": "guest-doc-0001", "lines": []}),
+            ("GET", "/api/admin/backup.zip", None),
+        ]
+        for method, path, body in protected:
+            with self.subTest(role="guest", method=method, path=path):
+                status, _ = guest.json(method, path, body)
+                self.assertEqual(status, 401)
+
+        foreman_denied = [
+            ("GET", "/api/overview", None),
+            ("GET", "/api/projects/1", None),
+            ("GET", "/api/team", None),
+            ("POST", "/api/projects", {"name": "foreman project"}),
+            ("POST", "/api/projects/1/estimate/manual",
+             {"name": "foreman item", "unit": "шт", "qty": "1", "price": "1"}),
+            ("POST", "/api/projects/1/tasks",
+             {"estimate_item_id": 1, "assignee_id": 2, "due_date": "2027-01-15", "plan_qty": "1"}),
+            ("POST", "/api/projects/1/documents", {"request_id": "foreman-doc-0001", "lines": []}),
+            ("GET", "/api/admin/backup.zip", None),
+        ]
+        for method, path, body in foreman_denied:
+            with self.subTest(role="foreman", method=method, path=path):
+                status, _ = self.foreman.json(method, path, body)
+                self.assertEqual(status, 403)
+
+        # Новый сотрудник той же компании, но не назначенный на объект,
+        # не получает доступ к scoped endpoints только из-за знания project_id.
+        status, created = self.owner.json("POST", "/api/users", {
+            "username": "outsider", "name": "Не назначен", "role": "foreman", "password": "outsider123"})
+        self.assertEqual(status, 201, created)
+        outsider = Client(self.base)
+        status, _ = outsider.login("outsider", "outsider123")
+        self.assertEqual(status, 200)
+        for path in ("/api/projects/1/materials", "/api/projects/1/files",
+                     "/api/projects/1/snags", "/api/projects/1/shifts",
+                     "/api/projects/1/time-entries"):
+            with self.subTest(role="unassigned_foreman", path=path):
+                status, _ = outsider.json("GET", path)
+                self.assertEqual(status, 403)
+
+        # Назначенный прораб сохраняет доступ к своему рабочему контуру.
+        for path in ("/api/projects/1/materials", "/api/projects/1/files",
+                     "/api/projects/1/snags", "/api/projects/1/shifts",
+                     "/api/projects/1/time-entries"):
+            with self.subTest(role="assigned_foreman", path=path):
+                status, _ = self.foreman.json("GET", path)
+                self.assertEqual(status, 200)
+
     def test_07_backup_zip_owner_only(self):
         st, raw, headers = self.owner.raw("GET", "/api/admin/backup.zip")
         self.assertEqual(st, 200)
