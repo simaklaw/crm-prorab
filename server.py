@@ -196,6 +196,14 @@ CREATE TABLE IF NOT EXISTS projects (
   name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
   UNIQUE (company_id, name)
 );
+CREATE TABLE IF NOT EXISTS project_members (
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  assigned_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS estimate_items (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
   name TEXT NOT NULL, unit TEXT NOT NULL,
@@ -1199,6 +1207,14 @@ def create_task(h, conn, pid):
     cur = conn.execute("INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date,"
                        " plan_milli, created_at, start_date, depends_on_id) VALUES (?,?,?,?,?,?,?,?)",
                        (p["id"], item["id"], foreman["id"], due, plan, now_iso(), start, dep_id))
+    member_added = conn.execute(
+        "INSERT OR IGNORE INTO project_members (company_id, project_id, user_id, assigned_by, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (p["company_id"], p["id"], foreman["id"], user["id"], now_iso())
+    ).rowcount
+    if member_added:
+        log_audit(conn, user, "project_member_assigned", "project_member", foreman["id"],
+                  f"Прораб {foreman['name']} назначен на объект", project_id=p["id"])
     log_audit(conn, user, "task_created", "task", cur.lastrowid,
               f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, "
               f"период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ""),
@@ -2415,17 +2431,19 @@ def _valid_time_str(s, field="Время"):
 
 
 def _project_member(conn, user, pid):
-    """Проверяет доступ к объекту: владелец видит компанию, прораб — только назначенные объекты."""
+    """Проверяет доступ к объекту по явному назначению прораба, а не по наличию исторической задачи."""
     p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
                      (int(pid), user["company_id"])).fetchone()
     if not p:
         raise ApiError(404, "Объект не найден")
     if user["role"] == "foreman":
         assigned = conn.execute(
-            "SELECT 1 FROM tasks WHERE project_id=? AND assignee_id=? LIMIT 1",
-            (p["id"], user["id"])).fetchone()
+            "SELECT 1 FROM project_members pm JOIN users u ON u.id=pm.user_id "
+            "WHERE pm.project_id=? AND pm.company_id=? AND pm.user_id=? "
+            "AND u.company_id=pm.company_id AND u.role='foreman' AND u.is_active=1",
+            (p["id"], user["company_id"], user["id"])).fetchone()
         if not assigned:
-            raise ApiError(403, "У вас нет активных задач на этом объекте")
+            raise ApiError(403, "Вы не назначены на этот объект")
     elif user["role"] != "owner":
         raise ApiError(403, "Недостаточно прав для доступа к объекту")
     return p
@@ -2939,8 +2957,11 @@ def snag_edit(h, conn, sid):
     if not row:
         raise ApiError(404, "Отметка не найдена")
     _project_member(conn, user, row["project_id"])
-    if user["role"] == "foreman" and row["author_id"] != user["id"]:
-        raise ApiError(403, "Прораб может изменять только собственные отметки дефектов")
+    if user["role"] == "foreman":
+        if row["author_id"] != user["id"]:
+            raise ApiError(403, "Прораб может изменять только собственные отметки дефектов")
+        if row["status"] == "closed":
+            raise ApiError(403, "Закрытую отметку может изменять только владелец")
     body = h.json_body()
     title = str(body.get("title", row["title"])).strip()
     if not title:
@@ -2949,6 +2970,11 @@ def snag_edit(h, conn, sid):
     status = body.get("status", row["status"])
     if status not in ("open", "fixed", "closed"):
         raise ApiError(400, "Статус: open (открыт), fixed (исправлен) или closed (закрыт)")
+    if user["role"] == "foreman":
+        if status == "closed":
+            raise ApiError(403, "Окончательно закрыть дефект может только владелец")
+        if row["status"] == "fixed" and status != "fixed":
+            raise ApiError(403, "Прораб не может повторно открыть исправленный дефект")
     conn.execute("UPDATE snags SET title=?, comment=?, status=?, updated_at=? WHERE id=?",
                  (title, comment, status, now_iso(), row["id"]))
     log_audit(conn, user, "snag_edited", "snag", row["id"],
@@ -2964,8 +2990,11 @@ def snag_delete(h, conn, sid):
     if not row:
         raise ApiError(404, "Отметка не найдена")
     _project_member(conn, user, row["project_id"])
-    if user["role"] == "foreman" and row["author_id"] != user["id"]:
-        raise ApiError(403, "Прораб может удалять только собственные отметки дефектов")
+    if user["role"] == "foreman":
+        if row["author_id"] != user["id"]:
+            raise ApiError(403, "Прораб может удалять только собственные отметки дефектов")
+        if row["status"] != "open":
+            raise ApiError(403, "Прораб может удалить только открытую отметку; исправленную или закрытую — только владелец")
     conn.execute("DELETE FROM snags WHERE id=?", (row["id"],))
     log_audit(conn, user, "snag_deleted", "snag", row["id"],
               f"Удалена отметка «{row['title']}»", project_id=row["project_id"])
@@ -3024,6 +3053,17 @@ def make_server(host, port, db_path):
     try:
         conn.executescript(SCHEMA)
         ensure_columns(conn)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_project_members_user "
+            "ON project_members(company_id, user_id, project_id)")
+        # Переносим существующие назначения из старых задач в явную таблицу доступа.
+        conn.execute(
+            "INSERT OR IGNORE INTO project_members (company_id, project_id, user_id, assigned_by, created_at) "
+            "SELECT p.company_id, t.project_id, t.assignee_id, NULL, MIN(t.created_at) "
+            "FROM tasks t JOIN projects p ON p.id=t.project_id "
+            "JOIN users u ON u.id=t.assignee_id AND u.company_id=p.company_id AND u.role='foreman' "
+            "GROUP BY p.company_id, t.project_id, t.assignee_id")
+        conn.commit()
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_reports_request_id "
             "ON reports(request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
