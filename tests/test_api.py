@@ -183,12 +183,29 @@ class ScenarioTest(ServerTest):
         self.assertEqual(t["estimate_item_id"], self.item_id)
 
     def test_08_foreman_reports_45(self):
-        status, res, _ = self.req("POST", "/api/reports", {
-            "task_id": self.task_id, "qty": "45", "comment": "Второй этаж"}, cookie=self.foreman)
+        payload = {"request_id": "report-idem-0001", "task_id": self.task_id,
+                   "qty": "45", "comment": "Второй этаж"}
+        status, res, _ = self.req("POST", "/api/reports", payload, cookie=self.foreman)
         self.assertEqual(status, 200, res)
+        self.assertFalse(res["idempotent"])
         ScenarioTest.report_id = res["id"]
+
+        # Потерянный ответ / повторная отправка из офлайн-очереди не создаёт вторую запись.
+        status, duplicate, _ = self.req("POST", "/api/reports", payload, cookie=self.foreman)
+        self.assertEqual(status, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["id"], self.report_id)
+
+        # Один request_id нельзя повторно использовать для иного содержимого.
+        changed = {**payload, "qty": "46"}
+        status, conflict, _ = self.req("POST", "/api/reports", changed, cookie=self.foreman)
+        self.assertEqual(status, 409)
+        self.assertIn("уже использован", conflict["error"])
+
         _, data, _ = self.req("GET", "/api/my/reports", cookie=self.foreman)
-        r = data["reports"][0]
+        matching = [r for r in data["reports"] if r["id"] == self.report_id]
+        self.assertEqual(len(matching), 1)
+        r = matching[0]
         self.assertEqual(r["qty_milli"], 45_000)
         self.assertEqual(r["comment"], "Второй этаж")
         self.assertEqual(r["status"], "submitted")
