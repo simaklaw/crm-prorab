@@ -145,6 +145,33 @@ class V5Test(unittest.TestCase):
         return rid, [d["id"] for d in data["documents"]], data["documents"]
 
 
+    def test_purchase_request_keeps_planned_price_snapshot_after_price_book_change(self):
+        suffix = str(time.time_ns())
+        name = "Плановая цена " + suffix
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": name, "unit": "шт"})
+        self.assertEqual(st, 201, material)
+        st, price = self.owner.json("POST", "/api/price-book", {
+            "name": name, "unit": "шт", "price": "125.50"})
+        self.assertEqual(st, 201, price)
+        st, created = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "need_by": "2027-03-10", "comment": "snapshot test",
+            "request_id": "plan-" + suffix[-16:],
+            "items": [{"material_id": material["id"], "qty": "4"}]})
+        self.assertEqual(st, 201, created)
+        line = created["request"]["lines"][0]
+        self.assertEqual(line["planned_price_kop"], 12550)
+
+        st, deleted = self.owner.json("DELETE", f"/api/price-book/{price['id']}")
+        self.assertEqual(st, 200, deleted)
+        st, decision = self.owner.json("POST",
+            f"/api/purchase-requests/{created['request']['id']}/decision", {
+                "action": "approve", "comment": "approved",
+                "items": [{"material_id": material["id"], "qty": "4"}]})
+        self.assertEqual(st, 200, decision)
+        self.assertEqual(decision["request"]["lines"][0]["planned_price_kop"], 12550)
+
+
     def test_supplier_registry_is_company_scoped_and_price_history_is_empty_until_receipt(self):
         st, created = self.owner.json("POST", "/api/suppliers", {
             "name": "  ООО Тест-Снаб  ", "inn": "1234567890",
