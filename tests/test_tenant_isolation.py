@@ -2170,6 +2170,65 @@ class TenantIsolationTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_payment_and_stock_idempotency_keys_cannot_cross_resources(self):
+        # Идемпотентность ограничена компанией, но ключ нельзя переносить
+        # на другой счёт или другой материал внутри той же компании.
+        report_a = self._new_accepted_report("Проверка ключа оплаты — счёт А")
+        report_b = self._new_accepted_report("Проверка ключа оплаты — счёт Б")
+        status, batch_a = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/documents", {
+                "request_id": "resource-key-doc-a-001",
+                "lines": [{"report_id": report_a}],
+            })
+        self.assertEqual(status, 200, batch_a)
+        status, batch_b = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/documents", {
+                "request_id": "resource-key-doc-b-001",
+                "lines": [{"report_id": report_b}],
+            })
+        self.assertEqual(status, 200, batch_b)
+        invoice_a = next(d for d in batch_a["documents"] if d["kind"] == "invoice")
+        invoice_b = next(d for d in batch_b["documents"] if d["kind"] == "invoice")
+        payment = {
+            "request_id": "same-payment-resource-key-01",
+            "amount_kop": 1000, "paid_date": "2027-01-20", "method": "bank",
+        }
+        status, created = self.owner2.json(
+            "POST", f"/api/documents/{invoice_a['id']}/payments", payment)
+        self.assertEqual(status, 201, created)
+        status, conflict = self.owner2.json(
+            "POST", f"/api/documents/{invoice_b['id']}/payments", payment)
+        self.assertEqual(status, 409, conflict)
+        status, payments_b = self.owner2.json(
+            "GET", f"/api/documents/{invoice_b['id']}/payments")
+        self.assertEqual(status, 200, payments_b)
+        self.assertEqual(payments_b["paid_kop"], 0)
+
+        status, material_a = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/materials", {
+                "name": "Материал ключа А", "unit": "шт",
+            })
+        self.assertEqual(status, 201, material_a)
+        status, material_b = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/materials", {
+                "name": "Материал ключа Б", "unit": "шт",
+            })
+        self.assertEqual(status, 201, material_b)
+        stock_key = {
+            "request_id": "same-stock-resource-key-01",
+            "move_type": "in", "qty": "3", "price": "10",
+        }
+        path_a = f"/api/projects/{self.project2_id}/materials/{material_a['id']}/moves"
+        path_b = f"/api/projects/{self.project2_id}/materials/{material_b['id']}/moves"
+        status, receipt = self.owner2.json("POST", path_a, stock_key)
+        self.assertEqual(status, 201, receipt)
+        status, conflict = self.owner2.json("POST", path_b, stock_key)
+        self.assertEqual(status, 409, conflict)
+        status, moves_b = self.owner2.json("GET", path_b)
+        self.assertEqual(status, 200, moves_b)
+        self.assertEqual(moves_b["moves"], [])
+        self.assertEqual(moves_b["material"]["balance_milli"], 0)
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
