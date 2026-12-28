@@ -3569,7 +3569,7 @@ def supplier_price_history(h, conn, sid):
         "SELECT rc.id receipt_id, rc.qty_milli, rc.price_kop, rc.created_at, "
         "COALESCE(a.transport_cost_kop,0) transport_cost_kop, "
         "pr.id purchase_request_id, pr.order_number, pr.project_id, p.name project_name, "
-        "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
+        "ln.material_id, ln.name_snapshot material_name, ln.unit_snapshot material_unit "
         "FROM purchase_receipts rc JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
         "JOIN purchase_request_lines ln ON ln.id=rc.line_id JOIN projects p ON p.id=pr.project_id "
         "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
@@ -3664,7 +3664,7 @@ def procurement_analytics(h, conn):
 
 
 def _build_procurement_price_trends(rows):
-    """Месячные средневзвешенные цены по снимку материала, единице и поставщику."""
+    """Месячные цены по идентификатору материала, единице и поставщику."""
     groups = {}
     for row in rows:
         month = str(row["created_at"] or "")[:7]
@@ -3675,23 +3675,28 @@ def _build_procurement_price_trends(rows):
             continue
         price = int(row["price_kop"])
         transport = int(row["transport_cost_kop"] or 0)
-        key = (str(row["material_name"]).casefold().strip(),
-               str(row["material_unit"]).casefold().strip(),
-               int(row["supplier_id"]) if row["supplier_id"] is not None
-               else str(row["supplier_name"]).casefold().strip())
+        material_id = row["material_id"]
+        material_key = (("id", int(material_id)) if material_id is not None
+                        else ("name", str(row["material_name"]).casefold().strip()))
+        unit_key = str(row["material_unit"]).casefold().strip()
+        supplier_key = (("id", int(row["supplier_id"])) if row["supplier_id"] is not None
+                        else ("name", str(row["supplier_name"]).casefold().strip()))
+        key = (material_key, unit_key, supplier_key)
         item = groups.setdefault(key, {
-            "material_name": row["material_name"], "material_unit": row["material_unit"],
-            "supplier_id": row["supplier_id"], "supplier_name": row["supplier_name"],
-            "months": {},
+            "material_id": material_id, "material_name": row["material_name"],
+            "material_unit": row["material_unit"], "supplier_id": row["supplier_id"],
+            "supplier_name": row["supplier_name"], "months": {},
         })
         bucket = item["months"].setdefault(month, {
             "qty_milli": 0, "goods_value_kop": 0, "transport_cost_kop": 0,
-            "receipt_count": 0,
+            "receipt_count": 0, "order_ids": set(),
         })
         bucket["qty_milli"] += qty
         bucket["goods_value_kop"] += line_amount_kop(qty, price)
         bucket["transport_cost_kop"] += transport
         bucket["receipt_count"] += 1
+        if row["purchase_request_id"] is not None:
+            bucket["order_ids"].add(int(row["purchase_request_id"]))
 
     series, alerts = [], []
     for item in groups.values():
@@ -3703,19 +3708,22 @@ def _build_procurement_price_trends(rows):
             goods = bucket["goods_value_kop"]
             landed = goods + bucket["transport_cost_kop"]
             point = {
-                "month": month, **bucket,
+                "month": month, "qty_milli": qty, "goods_value_kop": goods,
+                "transport_cost_kop": bucket["transport_cost_kop"],
+                "receipt_count": bucket["receipt_count"],
+                "order_count": len(bucket["order_ids"]),
                 "average_supplier_price_kop": (goods * 1000 + qty // 2) // qty,
                 "average_landed_price_kop": (landed * 1000 + qty // 2) // qty,
             }
             months.append(point)
             if previous and month == _next_calendar_month(previous["month"]):
-                # Сигнал только при наличии нескольких независимых приёмок
-                # в обоих месяцах: единичная поставка не создаёт тревогу.
-                if previous["receipt_count"] >= 2 and point["receipt_count"] >= 2:
+                # Частичные приёмки одного заказа — одно независимое наблюдение.
+                if previous["order_count"] >= 2 and point["order_count"] >= 2:
                     old = previous["average_landed_price_kop"]
                     new = point["average_landed_price_kop"]
                     if old > 0 and (new - old) * 100 >= old * 20:
                         alerts.append({
+                            "material_id": item["material_id"],
                             "material_name": item["material_name"],
                             "material_unit": item["material_unit"],
                             "supplier_id": item["supplier_id"],
@@ -3726,9 +3734,12 @@ def _build_procurement_price_trends(rows):
                             "increase_basis_points": ((new - old) * 10000 + old // 2) // old,
                             "previous_receipts": previous["receipt_count"],
                             "current_receipts": point["receipt_count"],
+                            "previous_orders": previous["order_count"],
+                            "current_orders": point["order_count"],
                         })
             previous = point
         series.append({
+            "material_id": item["material_id"],
             "material_name": item["material_name"], "material_unit": item["material_unit"],
             "supplier_id": item["supplier_id"], "supplier_name": item["supplier_name"],
             "months": months,
@@ -3739,7 +3750,6 @@ def _build_procurement_price_trends(rows):
     alerts.sort(key=lambda x: (-x["increase_basis_points"],
                                x["material_name"].casefold(), x["supplier_name"].casefold()))
     return series, alerts
-
 
 def _next_calendar_month(month):
     year, number = int(month[:4]), int(month[5:7])
@@ -3754,7 +3764,7 @@ def _next_calendar_month(month):
 def procurement_price_trends(h, conn):
     user = h.require_user(conn, "owner")
     rows = conn.execute(
-        "SELECT rc.qty_milli, rc.price_kop, rc.created_at, "
+        "SELECT rc.qty_milli, rc.price_kop, rc.created_at, rc.purchase_request_id, "
         "COALESCE(a.transport_cost_kop,0) transport_cost_kop, pr.supplier_id, "
         "COALESCE(s.name, pr.supplier, 'Без поставщика') supplier_name, "
         "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
@@ -3770,7 +3780,7 @@ def procurement_price_trends(h, conn):
     h.send_json({
         "series": series, "alerts": alerts, "truncated": truncated,
         "receipts_considered": min(len(rows), 2000),
-        "alert_rule": {"minimum_receipts_per_month": 2, "increase_percent": 20,
+        "alert_rule": {"minimum_orders_per_month": 2, "increase_percent": 20,
                        "comparison": "предыдущий календарный месяц, цена с доставкой"},
     })
 
