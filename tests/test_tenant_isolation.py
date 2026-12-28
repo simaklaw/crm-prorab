@@ -1273,6 +1273,8 @@ class TenantIsolationTests(unittest.TestCase):
             "status": "closed",
         })
         self.assertEqual(status, 200, closed_snag)
+        status, deleted_snag = self.owner2.json("DELETE", f"/api/snags/{snag['id']}")
+        self.assertEqual(status, 200, deleted_snag)
 
         status, archived = self.owner2.json("POST", f"/api/projects/{pid}/archive", {
             "reason": "Работы завершены, объект закрыт",
