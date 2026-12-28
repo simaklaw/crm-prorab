@@ -2339,6 +2339,121 @@ def _build_document_xlsx(data):
     return buf.getvalue()
 
 
+def _build_document_docx(data):
+    """Формирует редактируемую локальную DOCX-форму из неизменяемого снимка документа."""
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Cm, Pt
+
+    d, p, company = data["document"], data["project"], data["company"]
+    doc = Document()
+    section = doc.sections[0]
+    section.top_margin = Cm(1.7)
+    section.bottom_margin = Cm(1.7)
+    section.left_margin = Cm(1.8)
+    section.right_margin = Cm(1.8)
+    normal = doc.styles["Normal"]
+    normal.font.name = "Arial"
+    normal.font.size = Pt(10)
+    normal.paragraph_format.space_after = Pt(4)
+
+    is_act = d["kind"] == "act"
+    title_text = "АКТ ВЫПОЛНЕННЫХ РАБОТ" if is_act else "СЧЁТ НА ОПЛАТУ"
+    title = doc.add_heading(title_text, level=0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    number = doc.add_paragraph()
+    number.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = number.add_run("№ " + str(d["number"]) + " от " + str(d["created_at"] or "")[:10])
+    run.bold = True
+    run.font.size = Pt(12)
+
+    if d.get("status") == "voided":
+        warning = doc.add_paragraph()
+        warning.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        wr = warning.add_run("АННУЛИРОВАН")
+        wr.bold = True
+        wr.font.size = Pt(14)
+        doc.add_paragraph("Причина аннулирования: " + str(d.get("void_reason") or ""))
+
+    doc.add_paragraph("Исполнитель: " + str(company.get("name") or ""))
+    doc.add_paragraph("ИНН исполнителя: " + str(company.get("inn") or "—"))
+    doc.add_paragraph("Заказчик: " + str(company.get("customer_name") or "—"))
+    doc.add_paragraph("Объект: " + str(p.get("name") or "") +
+                      (", " + str(p.get("address") or "") if p.get("address") else ""))
+
+    if is_act:
+        doc.add_paragraph(
+            "Стороны подтверждают выполнение и приёмку перечисленных ниже работ "
+            "в объёме и по стоимости, указанным в настоящем акте."
+        )
+    else:
+        doc.add_paragraph("Просим оплатить работы по указанному ниже перечню.")
+
+    table = doc.add_table(rows=1, cols=6)
+    table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    headers = ("№", "Наименование работ", "Ед.", "Количество", "Цена", "Сумма")
+    for cell, label in zip(table.rows[0].cells, headers):
+        cell.text = label
+        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+        for paragraph in cell.paragraphs:
+            for cell_run in paragraph.runs:
+                cell_run.bold = True
+    for index, line in enumerate(data["lines"], 1):
+        cells = table.add_row().cells
+        values = (
+            str(index), str(line["description"]), str(line["unit"]),
+            fmt_qty(int(line["qty_milli"])),
+            fmt_money(int(line["price_kop"])),
+            fmt_money(int(line["amount_kop"])),
+        )
+        for cell, value in zip(cells, values):
+            cell.text = value
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+
+    total = doc.add_paragraph()
+    total.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    total_run = total.add_run("ИТОГО: " + fmt_money(int(d["total_kop"])))
+    total_run.bold = True
+    total_run.font.size = Pt(12)
+    doc.add_paragraph("Всего наименований: " + str(len(data["lines"])))
+    doc.add_paragraph("Сумма прописью: " + str(data.get("amount_words") or ""))
+
+    if is_act:
+        doc.add_paragraph("")
+        doc.add_paragraph("Исполнитель: ____________________ /____________________/")
+        doc.add_paragraph("Заказчик:    ____________________ /____________________/")
+    else:
+        doc.add_paragraph("Назначение платежа: оплата по счёту № " + str(d["number"]) +
+                          " за работы на объекте «" + str(p.get("name") or "") + "».")
+
+    footer = section.footer.paragraphs[0]
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    footer.add_run("Сформировано локальной CRM «Прораб»").italic = True
+    doc.core_properties.title = title_text + " № " + str(d["number"])
+    doc.core_properties.subject = "Документ по данным проекта " + str(p.get("name") or "")
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
+@route("GET", r"/api/documents/(?P<did>\d+)/export\\.docx")
+def export_document_docx(h, conn, did):
+    user = h.require_user(conn, "owner")
+    data = document_payload(conn, did, user)
+    payload = _build_document_docx(data)
+    d = data["document"]
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    h.send_header("Content-Disposition", f'attachment; filename="document-{d["id"]}.docx"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
+
+
 @route("GET", r"/api/documents/(?P<did>\d+)/export\.xlsx")
 def export_document_xlsx(h, conn, did):
     user = h.require_user(conn, "owner")
