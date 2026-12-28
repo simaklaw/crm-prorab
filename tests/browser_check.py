@@ -94,6 +94,10 @@ def main():
 
             # Уважение системной настройки уменьшения движения даже для поздних UI-правил.
             owner.emulate_media(reduced_motion="reduce")
+            owner.wait_for_function("""() => {
+                const el = document.querySelector('.project-card');
+                return el && parseFloat(getComputedStyle(el).transitionDuration) <= 0.001;
+            }""")
             reduced_transition = owner.locator(".project-card").evaluate(
                 "(el) => parseFloat(getComputedStyle(el).transitionDuration)")
             expect(reduced_transition <= 0.001,
