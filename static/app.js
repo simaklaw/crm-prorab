@@ -114,28 +114,42 @@ function busy(btn, on, label) {
 function shell(content, opts = {}) {
   const u = state.me;
   const roleLabel = u.role === "owner" ? "Владелец" : "Прораб";
-  const nav = u.role === "owner"
-    ? `<a href="#/overview" class="navlink">Обзор и объекты</a>
-       <a href="#/pricebook" class="navlink">Справочник расценок</a>
-       <a href="#/company" class="navlink">Компания</a>
-       <a href="#/journal" class="navlink">Журнал действий</a>`
-    : `<a href="#/my" class="navlink">Мои задачи</a>
-       <a href="#/plans" class="navlink">Чертежи объектов</a>`;
+  const links = u.role === "owner"
+    ? [["#/overview", "Обзор и объекты", "Обзор"], ["#/pricebook", "Справочник расценок", "Расценки"],
+       ["#/company", "Компания", "Компания"], ["#/journal", "Журнал действий", "Журнал"]]
+    : [["#/my", "Мои задачи", "Задачи"], ["#/plans", "Чертежи объектов", "Чертежи"]];
+  const current = location.hash || (u.role === "owner" ? "#/overview" : "#/my");
+  const nav = links.map(([href, label]) =>
+    `<a href="${href}" class="navlink${current === href || (href === "#/overview" && current.startsWith("#/project/")) ? " active" : ""}">${label}</a>`).join("");
   return `
-  <header class="top">
-    <div class="wrap top-in">
-      <div class="brand"><span class="logo">▲</span> CRM Прораб</div>
-      <nav class="topnav">${nav}</nav>
+  <div class="app-shell">
+    <aside class="app-sidebar">
+      <a class="brand" href="${u.role === "owner" ? "#/overview" : "#/my"}" aria-label="CRM Прораб — главная">
+        <span class="logo">П</span><span class="brand-copy">Прораб<span>УПРАВЛЕНИЕ СТРОЙКОЙ</span></span>
+      </a>
+      <div class="sidebar-section-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
+      <nav class="topnav" aria-label="Основная навигация">${nav}</nav>
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-status"><span class="status-dot"></span><span><b>Локальная база</b><small>Данные на этом устройстве</small></span></div>
       <div class="who">
-        <span class="who-name">${esc(u.name)} ${badge(roleLabel, u.role === "owner" ? "Владелец" : "Прораб")}</span>
-        <span id="offline-pill" class="badge b-neutral hidden" title="Неотправленные отчёты в офлайн-очереди"></span>
+        <span class="avatar" aria-hidden="true">${esc((u.name || "?").trim().charAt(0).toUpperCase())}</span>
+        <span class="who-meta"><b>${esc(u.name)}</b><small>${roleLabel}</small></span>
+        <span id="offline-pill" class="badge b-part hidden" title="Неотправленные отчёты в офлайн-очереди"></span>
+      </div>
+      <div class="sidebar-actions">
         <button class="btn btn-ghost btn-sm" id="change-password">Пароль</button>
         <button class="btn btn-ghost btn-sm" id="logout">Выйти</button>
       </div>
+    </aside>
+    <div class="workspace">
+      <header class="workspace-topbar">
+        <div><span class="topbar-kicker">СТРОИТЕЛЬНАЯ CRM</span><span class="topbar-context">${roleLabel} · рабочая панель</span></div>
+        <span class="topbar-local"><span class="status-dot"></span> Автономный режим</span>
+      </header>
+      <main class="wrap workspace-main">${content}</main>
+      <footer class="wrap foot workspace-foot">CRM Прораб · локальная строительная CRM. Данные хранятся в SQLite на этом устройстве. При временном отсутствии сети отчёты сохраняются в очереди отправки.</footer>
     </div>
-  </header>
-  <main class="wrap">${content}</main>
-  <footer class="wrap foot">CRM Прораб · локальная строительная CRM. Данные хранятся в SQLite на этом компьютере. Сбои сети не теряют отчёт: он встанет в офлайн-очередь и отправится сам.</footer>`;
+  </div>`;
 }
 
 function bindShell() {
