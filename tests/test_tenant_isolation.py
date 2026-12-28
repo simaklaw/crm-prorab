@@ -755,6 +755,160 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(active, 1)
         self.assertGreater(sessions, 0)
 
+    def test_workforce_assignment_and_deactivation_are_serialized(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        status, created = self.owner2.json("POST", "/api/users", {
+            "username": "tenant2_race_fm", "name": "Прораб гонки назначения",
+            "role": "foreman", "password": "raceforeman",
+        })
+        self.assertEqual(status, 201, created)
+        target_id = created["id"]
+        owner_cookie = self.owner2.cookie
+        shift_client, deactivate_client = ApiClient(self.base), ApiClient(self.base)
+        shift_client.cookie = owner_cookie
+        deactivate_client.cookie = owner_cookie
+
+        def create_shift():
+            return shift_client.json(
+                "POST", f"/api/projects/{self.project2_id}/shifts", {
+                    "user_id": target_id, "work_date": "2027-03-21",
+                    "start_time": "08:00", "end_time": "17:00",
+                })
+
+        def deactivate():
+            return deactivate_client.json("POST", f"/api/users/{target_id}/deactivate")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            shift_future = pool.submit(create_shift)
+            deactivate_future = pool.submit(deactivate)
+            shift_result = shift_future.result()
+            deactivate_result = deactivate_future.result()
+
+        self.assertEqual(deactivate_result[0], 200, deactivate_result)
+        self.assertIn(shift_result[0], (201, 400), shift_result)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            active, shift_count, membership_count = conn.execute(
+                "SELECT u.is_active, "
+                "(SELECT COUNT(*) FROM shifts s WHERE s.user_id=u.id AND s.project_id=?), "
+                "(SELECT COUNT(*) FROM project_members pm WHERE pm.user_id=u.id AND pm.project_id=?) "
+                "FROM users u WHERE u.id=?",
+                (self.project2_id, self.project2_id, target_id)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(active, 0)
+        if shift_result[0] == 201:
+            self.assertEqual((shift_count, membership_count), (1, 1))
+        else:
+            self.assertEqual((shift_count, membership_count), (0, 0))
+
+        # После деактивации сотрудника нельзя назначить повторно ни в задачу,
+        # ни в смену, ни в табель.
+        status, task = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/tasks", {
+                "estimate_item_id": self.item2_id, "assignee_id": target_id,
+                "due_date": "2027-03-22", "plan_qty": "1",
+            })
+        self.assertEqual(status, 400, task)
+        status, shift = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/shifts", {
+                "user_id": target_id, "work_date": "2027-03-22",
+            })
+        self.assertEqual(status, 400, shift)
+        status, entry = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/time-entries", {
+                "user_id": target_id, "work_date": "2027-03-22",
+                "minutes": 60, "kind": "work",
+            })
+        self.assertEqual(status, 400, entry)
+
+    def test_task_creation_rolls_back_if_audit_insert_fails(self):
+        status, created = self.owner2.json("POST", "/api/users", {
+            "username": "tenant2_task_audit", "name": "Прораб отката задачи",
+            "role": "foreman", "password": "taskpass",
+        })
+        self.assertEqual(status, 201, created)
+        target_id = created["id"]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_task_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='task_created' "
+                "BEGIN SELECT RAISE(ABORT, 'injected task audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json(
+                "POST", f"/api/projects/{self.project2_id}/tasks", {
+                    "estimate_item_id": self.item2_id, "assignee_id": target_id,
+                    "due_date": "2027-03-23", "plan_qty": "1",
+                })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_task_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            tasks = conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE assignee_id=? AND project_id=?",
+                (target_id, self.project2_id)).fetchone()[0]
+            members = conn.execute(
+                "SELECT COUNT(*) FROM project_members WHERE user_id=? AND project_id=?",
+                (target_id, self.project2_id)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual((tasks, members), (0, 0))
+
+    def test_time_entry_creation_rolls_back_if_audit_insert_fails(self):
+        status, created = self.owner2.json("POST", "/api/users", {
+            "username": "tenant2_time_audit", "name": "Прораб отката табеля",
+            "role": "foreman", "password": "timepass",
+        })
+        self.assertEqual(status, 201, created)
+        target_id = created["id"]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_time_entry_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='time_entry_created' "
+                "BEGIN SELECT RAISE(ABORT, 'injected time-entry audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json(
+                "POST", f"/api/projects/{self.project2_id}/time-entries", {
+                    "user_id": target_id, "work_date": "2027-03-24",
+                    "minutes": 60, "kind": "work",
+                })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_time_entry_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            entries = conn.execute(
+                "SELECT COUNT(*) FROM time_entries WHERE user_id=? AND project_id=?",
+                (target_id, self.project2_id)).fetchone()[0]
+            members = conn.execute(
+                "SELECT COUNT(*) FROM project_members WHERE user_id=? AND project_id=?",
+                (target_id, self.project2_id)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual((entries, members), (0, 0))
+
     def test_shift_and_project_membership_roll_back_if_shift_audit_fails(self):
         status, created = self.owner2.json("POST", "/api/users", {
             "username": "tenant2_shiftfm", "name": "Прораб для проверки смены",
