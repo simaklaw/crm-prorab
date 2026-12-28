@@ -421,5 +421,146 @@ class ImportFormatsTest(ServerTest):
         self.assertIn("Сопоставьте", res["error"])
 
 
+
+class ProjectMembershipSecurityTest(ServerTest):
+    """Проверяет явное назначение на объект и ролевые ограничения файлов/дефектов."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.owner = cls().login("owner", "owner123")
+        cls.foreman = cls().login("prorab", "prorab123")
+
+    def test_project_membership_and_snag_permissions(self):
+        # Новый объект не должен быть доступен прорабу до назначения.
+        status, project, _ = self.req("POST", "/api/projects",
+                                      {"name": "Объект с ограниченным доступом",
+                                       "address": "Тестовый адрес"}, cookie=self.owner)
+        self.assertEqual(status, 201, project)
+        pid = project["id"]
+
+        protected_paths = [
+            f"/api/projects/{pid}/files",
+            f"/api/projects/{pid}/materials",
+            f"/api/projects/{pid}/snags",
+            f"/api/projects/{pid}/shifts",
+            f"/api/projects/{pid}/time-entries",
+        ]
+        for path in protected_paths:
+            status, data, _ = self.req("GET", path, cookie=self.foreman)
+            self.assertEqual(status, 403, f"{path}: {data}")
+
+        # В объект заранее загружен файл: одной лишь известности file_id недостаточно.
+        payload = {"filename": "private.pdf", "mime": "application/pdf",
+                   "content_b64": base64.b64encode(b"private project file").decode()}
+        status, private_file, _ = self.req("POST", f"/api/projects/{pid}/files",
+                                           payload, cookie=self.owner)
+        self.assertEqual(status, 201, private_file)
+        status, _, _ = self.req("GET", f"/api/files/{private_file['id']}", cookie=self.foreman)
+        self.assertEqual(status, 403)
+
+        # Назначение через задачу автоматически создаёт явное членство в объекте.
+        status, item, _ = self.req("POST", f"/api/projects/{pid}/estimate/manual", {
+            "name": "Контрольная работа", "unit": "шт", "qty": "10", "price": "100"
+        }, cookie=self.owner)
+        self.assertEqual(status, 201, item)
+        _, team, _ = self.req("GET", "/api/team", cookie=self.owner)
+        foreman_id = next(u["id"] for u in team["users"] if u["username"] == "prorab")
+        status, task, _ = self.req("POST", f"/api/projects/{pid}/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": foreman_id,
+            "due_date": "2030-01-15", "plan_qty": "10"
+        }, cookie=self.owner)
+        self.assertEqual(status, 200, task)
+
+        conn = server.connect()
+        try:
+            member = conn.execute(
+                "SELECT 1 FROM project_members WHERE company_id=1 AND project_id=? AND user_id=?",
+                (pid, foreman_id)).fetchone()
+            self.assertIsNotNone(member, "назначение не записано в project_members")
+        finally:
+            conn.close()
+
+        for path in protected_paths:
+            status, data, _ = self.req("GET", path, cookie=self.foreman)
+            self.assertEqual(status, 200, f"{path}: {data}")
+        status, file_bytes, _ = self.req("GET", f"/api/files/{private_file['id']}", cookie=self.foreman)
+        self.assertEqual(status, 200)
+        self.assertEqual(file_bytes, "private project file")
+
+        # Прораб может зарегистрировать собственный дефект и отметить его исправленным,
+        # но не может закрыть запись, повторно открыть её или удалить после исправления.
+        upload = {"filename": "floor.png", "mime": "image/png",
+                  "content_b64": base64.b64encode(b"fake image bytes").decode()}
+        status, plan, _ = self.req("POST", f"/api/projects/{pid}/files", upload, cookie=self.foreman)
+        self.assertEqual(status, 201, plan)
+        status, snag, _ = self.req("POST", "/api/snags", {
+            "file_id": plan["id"], "x": 0.25, "y": 0.5,
+            "title": "Проверка трещины", "comment": "Обнаружена на осмотре"
+        }, cookie=self.foreman)
+        self.assertEqual(status, 201, snag)
+
+        status, denied, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
+                                     {"status": "closed"}, cookie=self.foreman)
+        self.assertEqual(status, 403)
+        self.assertIn("только владелец", denied["error"])
+
+        status, fixed, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
+                                    {"status": "fixed"}, cookie=self.foreman)
+        self.assertEqual(status, 200, fixed)
+        status, denied, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
+                                     {"status": "open"}, cookie=self.foreman)
+        self.assertEqual(status, 403)
+        status, denied, _ = self.req("DELETE", f"/api/snags/{snag['id']}", cookie=self.foreman)
+        self.assertEqual(status, 403)
+
+        status, closed, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
+                                     {"status": "closed"}, cookie=self.owner)
+        self.assertEqual(status, 200, closed)
+        status, denied, _ = self.req("PATCH", f"/api/snags/{snag['id']}",
+                                     {"title": "Попытка правки закрытого", "status": "closed"},
+                                     cookie=self.foreman)
+        self.assertEqual(status, 403)
+        status, denied, _ = self.req("DELETE", f"/api/snags/{snag['id']}", cookie=self.foreman)
+        self.assertEqual(status, 403)
+
+        # Проверяем миграцию старой базы: историческая задача превращается в project_members
+        # при следующем запуске сервера без ручного изменения базы.
+        status, legacy, _ = self.req("POST", "/api/projects",
+                                     {"name": "Объект после миграции"}, cookie=self.owner)
+        self.assertEqual(status, 201, legacy)
+        status, legacy_item, _ = self.req("POST",
+            f"/api/projects/{legacy['id']}/estimate/manual",
+            {"name": "Старая работа", "unit": "м", "qty": "5", "price": "50"},
+            cookie=self.owner)
+        self.assertEqual(status, 201, legacy_item)
+        conn = server.connect()
+        try:
+            conn.execute(
+                "INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date, plan_milli, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (legacy["id"], legacy_item["id"], foreman_id, "2030-01-15", 5000,
+                 "2026-01-01T00:00:00Z"))
+            conn.commit()
+            conn.execute("DELETE FROM project_members WHERE project_id=? AND user_id=?",
+                         (legacy["id"], foreman_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.stop_server()
+        self.start_server()
+        status, data, _ = self.req("GET", f"/api/projects/{legacy['id']}/files", cookie=self.foreman)
+        self.assertEqual(status, 200, data)
+        conn = server.connect()
+        try:
+            member = conn.execute(
+                "SELECT 1 FROM project_members WHERE project_id=? AND user_id=?",
+                (legacy["id"], foreman_id)).fetchone()
+            self.assertIsNotNone(member, "миграция не восстановила назначение из существующей задачи")
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
