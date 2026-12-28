@@ -585,7 +585,8 @@ function renderEstimateTab(body, data) {
     <tr>
       <td>${esc(it.name)}<div class="muted small">строка файла: ${it.source_row ?? "—"}</div></td>
       <td>${esc(it.unit)}</td>
-      <td class="num">${qty(it.qty_milli)}</td>
+      <td class="num">${qty(it.qty_milli)}
+        <div class="muted small">В задачах: ${qty(it.planned_milli || 0)} · принято: ${qty(it.accepted_milli || 0)}</div></td>
       <td class="num">${money(it.price_kop)}</td>
       <td class="num"><b>${money(it.amount_kop)}</b></td>
       <td><button class="btn btn-ghost btn-sm" data-edit="${it.id}">Изменить ставку</button>
@@ -1005,11 +1006,12 @@ function openTaskModal(data) {
   f.start.value = start.toISOString().slice(0, 10);
   f.item.onchange = () => {
     const it = data.estimate.find(x => x.id === Number(f.item.value));
+    const available = it ? Math.max(0, it.qty_milli - (it.planned_milli || 0)) : 0;
     m.querySelector("#item-info").textContent = it
-      ? `Единица и ставка берутся из сметы: ${it.unit}, ${money(it.price_kop)} за ${it.unit}.`
+      ? `В смете: ${qty(it.qty_milli)} ${it.unit}; уже распределено: ${qty(it.planned_milli || 0)}; свободно: ${qty(available)}. Ставка: ${money(it.price_kop)} за ${it.unit}.`
       : "";
-    m.querySelector("#plan-unit").textContent = it ? `(${it.unit})` : "";
-    if (it && !f.plan.value) f.plan.value = qty(it.qty_milli).replace(/\s/g, "");
+    m.querySelector("#plan-unit").textContent = it ? `(${it.unit}; доступно ${qty(available)})` : "";
+    if (it) f.plan.value = qty(available).replace(/\s/g, "");
   };
   m.querySelector("#cancel").onclick = closeModal;
   f.onsubmit = async e => {
