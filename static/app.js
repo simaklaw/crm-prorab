@@ -1372,7 +1372,8 @@ async function renderStockTab(body, data) {
     suppliers = supplierData.suppliers || [];
     analytics = analyticsData.rows || [];
     analyticsTruncated = Boolean(analyticsData.truncated);
-    projectAnalytics = projectAnalyticsData;\n    priceTrends = priceTrendData || { series: [], alerts: [], truncated: false };
+    projectAnalytics = projectAnalyticsData;
+    priceTrends = priceTrendData || { series: [], alerts: [], truncated: false };
   } catch (err) { body.innerHTML = banner(err.message); return; }
   const statusLabels = {
     pending: "Ожидает согласования", approved: "Согласована", rejected: "Отклонена",
