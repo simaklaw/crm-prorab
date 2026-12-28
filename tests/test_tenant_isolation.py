@@ -313,6 +313,217 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(status, 400, data)
         self.assertIn("самого себя", data.get("error", ""))
 
+    def test_concurrent_acceptance_cannot_exceed_task_plan(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        status, item = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/estimate/manual", {
+                "name": "Проверка конкурентной приёмки", "unit": "шт",
+                "qty": "5", "price": "100"})
+        self.assertEqual(status, 201, item)
+        status, task = self.owner2.json("POST",
+            f"/api/projects/{self.project2_id}/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+                "due_date": "2027-03-10", "plan_qty": "5"})
+        self.assertEqual(status, 200, task)
+
+        reports = []
+        for idx in (1, 2):
+            status, report = self.foreman2.json("POST", "/api/reports", {
+                "task_id": task["id"], "qty": "4",
+                "comment": f"Конкурентный отчёт {idx}",
+                "request_id": f"accept-race-{idx:02d}-001",
+            })
+            self.assertIn(status, (200, 201), report)
+            reports.append(report["id"])
+
+        cookie = self.owner2.cookie
+        def accept(report_id):
+            client = ApiClient(self.base)
+            client.cookie = cookie
+            return client.json("POST", f"/api/reports/{report_id}/decision", {
+                "action": "accept", "comment": "Параллельная приёмка"})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(accept, reports))
+        self.assertEqual(sorted(status for status, _ in results), [200, 400], results)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            accepted, total = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(accepted_milli),0) FROM reports "
+                "WHERE task_id=? AND status='accepted'", (task["id"],)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(accepted, 1)
+        self.assertEqual(total, 4000)
+        self.assertLessEqual(total, 5000)
+
+    def test_concurrent_stock_issues_and_returns_cannot_overdraw(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        status, material = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/materials", {
+                "name": "Материал для проверки гонок", "unit": "мешок"})
+        self.assertEqual(status, 201, material)
+        path = f"/api/projects/{self.project2_id}/materials/{material['id']}/moves"
+
+        status, receipt = self.owner2.json("POST", path, {
+            "request_id": "stock-race-in-0001", "move_type": "in", "qty": "10"})
+        self.assertEqual(status, 201, receipt)
+        cookie = self.owner2.cookie
+
+        def post_move(body):
+            client = ApiClient(self.base)
+            client.cookie = cookie
+            return client.json("POST", path, body)
+
+        issues = [
+            {"request_id": f"stock-race-out-{idx:04d}", "move_type": "out", "qty": "7"}
+            for idx in (1, 2)
+        ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            issue_results = list(pool.map(post_move, issues))
+        self.assertEqual(sorted(status for status, _ in issue_results), [201, 400], issue_results)
+
+        returns = [
+            {"request_id": f"stock-race-return-{idx:04d}", "move_type": "return",
+             "qty": "5", "issued_to_user_id": self.owner2_id}
+            for idx in (1, 2)
+        ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return_results = list(pool.map(post_move, returns))
+        self.assertEqual(sorted(status for status, _ in return_results), [201, 400], return_results)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            balance = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN move_type IN ('in','return') "
+                "THEN qty_milli ELSE -qty_milli END),0) FROM stock_moves WHERE material_id=?",
+                (material["id"],)).fetchone()[0]
+            outstanding = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN move_type='out' THEN qty_milli "
+                "WHEN move_type='return' THEN -qty_milli ELSE 0 END),0) "
+                "FROM stock_moves WHERE material_id=? AND issued_to_user_id=?",
+                (material["id"], self.owner2_id)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(balance, 8000)
+        self.assertEqual(outstanding, 2000)
+        self.assertGreaterEqual(balance, 0)
+        self.assertGreaterEqual(outstanding, 0)
+
+    def test_concurrent_payments_cannot_exceed_invoice_total(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        report_id = self._new_accepted_report("Проверка параллельных оплат")
+        status, batch = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/documents", {
+                "request_id": "payment-race-doc-001", "lines": [{"report_id": report_id}]})
+        self.assertEqual(status, 200, batch)
+        invoice_id = next(d["id"] for d in batch["documents"] if d["kind"] == "invoice")
+        cookie = self.owner2.cookie
+
+        def pay(idx):
+            client = ApiClient(self.base)
+            client.cookie = cookie
+            return client.json("POST", f"/api/documents/{invoice_id}/payments", {
+                "request_id": f"payment-race-{idx:04d}",
+                "amount_kop": 15000, "paid_date": "2027-01-15",
+                "method": "bank", "comment": f"Платёж {idx}",
+            })
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(pay, (1, 2)))
+        self.assertEqual(sorted(status for status, _ in results), [201, 400], results)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            count, paid = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(amount_kop),0) FROM invoice_payments "
+                "WHERE document_id=?", (invoice_id,)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)
+        self.assertEqual(paid, 15000)
+        self.assertLessEqual(paid, 20000)
+
+    def test_document_creation_rolls_back_when_audit_insert_fails(self):
+        report_id = self._new_accepted_report("Откат документа при сбое аудита")
+        request_id = "audit-fail-doc-001"
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_documents_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='documents_created' "
+                "BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json(
+                "POST", f"/api/projects/{self.project2_id}/documents", {
+                    "request_id": request_id, "lines": [{"report_id": report_id}]})
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_documents_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            batches = conn.execute(
+                "SELECT COUNT(*) FROM doc_batches WHERE request_id=?", (request_id,)).fetchone()[0]
+            docs = conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE batch_id IN "
+                "(SELECT id FROM doc_batches WHERE request_id=?)", (request_id,)).fetchone()[0]
+            invoiced = conn.execute(
+                "SELECT invoiced_milli FROM reports WHERE id=?", (report_id,)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual((batches, docs, invoiced), (0, 0, 0))
+
+    def test_payment_creation_rolls_back_when_audit_insert_fails(self):
+        report_id = self._new_accepted_report("Откат оплаты при сбое аудита")
+        status, batch = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/documents", {
+                "request_id": "audit-fail-payment-doc", "lines": [{"report_id": report_id}]})
+        self.assertEqual(status, 200, batch)
+        invoice_id = next(d["id"] for d in batch["documents"] if d["kind"] == "invoice")
+        request_id = "audit-fail-payment-01"
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_payment_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='payment_created' "
+                "BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json(
+                "POST", f"/api/documents/{invoice_id}/payments", {
+                    "request_id": request_id, "amount_kop": 5000,
+                    "paid_date": "2027-01-15", "method": "bank"})
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_payment_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            count, paid = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(amount_kop),0) FROM invoice_payments "
+                "WHERE document_id=?", (invoice_id,)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual((count, paid), (0, 0))
+
     def test_document_uses_price_frozen_at_acceptance(self):
         report_id = self._new_accepted_report("Цена должна остаться зафиксированной")
         status, changed = self.owner2.json(
