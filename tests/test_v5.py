@@ -208,7 +208,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(body, pdf)
         self.assertEqual(headers.get("Content-Type"), "application/pdf")
-        st, _ = self.foreman.raw("GET", f"/api/files/{uploaded['file_id']}")
+        st, _, _ = self.foreman.raw("GET", f"/api/files/{uploaded['file_id']}")
         self.assertEqual(st, 404)
         st, deleted = self.owner.json("DELETE", f"/api/files/{uploaded['file_id']}")
         self.assertEqual(st, 409, deleted)
