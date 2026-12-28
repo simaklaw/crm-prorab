@@ -219,11 +219,31 @@ class V5Test(unittest.TestCase):
         self.assertEqual(report["invoiced_milli"], 0)
         voided = [d for d in proj["documents"] if d["id"] in doc_ids]
         self.assertTrue(all(d["status"] == "voided" for d in voided))
+        # Аннулированные счета исключаются из всех агрегатов, а не только из списка документов.
+        self.assertEqual(proj["invoiced_total_kop"], 0)
+        self.assertEqual(proj["paid_kop"], 0)
+        self.assertEqual(proj["debt_kop"], 0)
+        st, overview = self.owner.json("GET", "/api/overview")
+        self.assertEqual(st, 200, overview)
+        overview_project = next(p for p in overview["projects"] if p["id"] == 1)
+        self.assertEqual(overview_project["invoiced_total_kop"], 0)
+        self.assertEqual(overview_project["debt_kop"], 0)
         # Повторное выставление теперь возможно новым запросом
         st, data = self.owner.json("POST", "/api/projects/1/documents", {
             "request_id": "req-void-0002",
             "lines": [{"report_id": rid, "price": "100"}]})
         self.assertEqual(st, 200, data)
+        # Новый действующий счёт снова попадает в сводки объекта и общего обзора.
+        st, reissued = self.owner.json("GET", "/api/projects/1")
+        self.assertEqual(st, 200, reissued)
+        self.assertEqual(reissued["invoiced_total_kop"], 100000)
+        self.assertEqual(reissued["paid_kop"], 0)
+        self.assertEqual(reissued["debt_kop"], 100000)
+        st, overview = self.owner.json("GET", "/api/overview")
+        self.assertEqual(st, 200, overview)
+        overview_project = next(p for p in overview["projects"] if p["id"] == 1)
+        self.assertEqual(overview_project["invoiced_total_kop"], 100000)
+        self.assertEqual(overview_project["debt_kop"], 100000)
         # Повторное аннулирование уже аннулированного — конфликт
         st, _ = self.owner.json("POST", f"/api/documents/{doc_ids[0]}/void",
                                 {"reason": "ещё раз"})
