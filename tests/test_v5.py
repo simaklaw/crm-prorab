@@ -299,6 +299,15 @@ class V5Test(unittest.TestCase):
         self.assertEqual(first_row["purchased_kop"], 20667)
         self.assertEqual(second_row["purchased_kop"], 10333)
 
+        st, supplier_history = self.owner.json(
+            "GET", f"/api/suppliers/{request['supplier_id']}/price-history")
+        self.assertEqual(st, 200, supplier_history)
+        landed = sorted(x["landed_price_kop"] for x in supplier_history["prices"]
+                        if x["purchase_request_id"] == request_id)
+        self.assertEqual(landed, [10333, 10333, 10334])
+        self.assertEqual(sum(x["transport_cost_kop"] for x in supplier_history["prices"]
+                             if x["purchase_request_id"] == request_id), 1000)
+
         db = sqlite3.connect(self.db)
         try:
             self.assertEqual(db.execute(
