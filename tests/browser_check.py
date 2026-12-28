@@ -303,8 +303,7 @@ def main():
             foreman.set_input_files("#rep-photos", {
                 "name": "progress.png", "mimeType": "image/png",
                 "buffer": base64.b64decode(
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/"
-                    "lXcAAAAASUVORK5CYII="),
+                    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO8E6DBwMDAxMDAwMDAAAAQzgFYDf6O+gAAAABJRU5ErkJggg=="),
             })
             expect(foreman.locator(".report-photo-preview-item").count() == 1,
                    "прораб видит предварительный просмотр прикреплённой фотографии")
