@@ -1305,6 +1305,10 @@ class TenantIsolationTests(unittest.TestCase):
         status, doc = self.owner2.json("GET", f"/api/documents/{invoice['id']}")
         self.assertEqual(status, 200, doc)
         self.assertEqual(doc["document"]["total_kop"], 10000)
+        status, payload = self.owner2.json("POST", f"/api/documents/{invoice['id']}/void", {
+            "reason": "Не должно аннулироваться после архивации",
+        })
+        self.assertEqual(status, 409, payload)
         status, payment = self.owner2.json("POST", f"/api/documents/{invoice['id']}/payments", {
             "amount_kop": 10000, "paid_date": "2026-12-28",
             "method": "bank", "comment": "Оплата после архивации",
