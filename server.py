@@ -350,6 +350,8 @@ _MIGRATIONS = [
     ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
     ("reports", "decided_by", "INTEGER"),
     ("reports", "accepted_price_kop", "INTEGER"),
+    ("reports", "accepted_name_snapshot", "TEXT"),
+    ("reports", "accepted_unit_snapshot", "TEXT"),
     ("reports", "request_id", "TEXT"),
     ("documents", "company_name_snapshot", "TEXT"),
     ("documents", "company_inn_snapshot", "TEXT"),
@@ -957,7 +959,8 @@ def project_detail(h, conn, pid):
                       "remaining_milli": t["plan_milli"] - sums["accepted"],
                       "progress_pct": _pct, "overdue": _ov})
     reports = [dict(r) for r in conn.execute(
-        "SELECT r.*, t.project_id, e.name item_name, e.unit, e.price_kop, u.name author_name, "
+        "SELECT r.*, t.project_id, COALESCE(r.accepted_name_snapshot, e.name) item_name, "
+        "COALESCE(r.accepted_unit_snapshot, e.unit) unit, e.price_kop, u.name author_name, "
         "dec.name decider_name "
         "FROM reports r JOIN tasks t ON t.id=r.task_id "
         "JOIN estimate_items e ON e.id=t.estimate_item_id JOIN users u ON u.id=r.author_id "
@@ -1085,11 +1088,6 @@ def import_commit(h, conn, pid):
 @route("PATCH", r"/api/estimate-items/(?P<iid>\d+)")
 def edit_item(h, conn, iid):
     user = h.require_user(conn, "owner")
-    item = conn.execute(
-        "SELECT e.* FROM estimate_items e JOIN projects p ON p.id=e.project_id "
-        "WHERE e.id=? AND p.company_id=?", (int(iid), user["company_id"])).fetchone()
-    if not item:
-        raise ApiError(404, "Позиция не найдена")
     body = h.json_body()
     fields, values = [], []
     if "price" in body:
@@ -1106,14 +1104,29 @@ def edit_item(h, conn, iid):
         fields.append("unit=?"); values.append(str(body["unit"]).strip())
     if not fields:
         raise ApiError(400, "Нечего обновлять")
-    values.append(item["id"])
-    conn.execute(f"UPDATE estimate_items SET {', '.join(fields)} WHERE id=?", values)
     changed = ", ".join(k for k in ("name", "unit", "qty", "price") if k in body)
-    log_audit(conn, user, "estimate_item_edited", "estimate_item", item["id"],
-              f"Позиция «{item['name']}»: изменены поля: {changed}", project_id=item["project_id"])
-    conn.commit()
-    h.send_json({"ok": True, "note": "Ранее выпущенные акты и счета не меняются: ставка и объём "
-                                     "зафиксированы в документе."})
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            item = conn.execute(
+                "SELECT e.* FROM estimate_items e JOIN projects p ON p.id=e.project_id "
+                "WHERE e.id=? AND p.company_id=?", (int(iid), user["company_id"])).fetchone()
+            if not item:
+                raise ApiError(404, "Позиция не найдена")
+            conn.execute(f"UPDATE estimate_items SET {', '.join(fields)} WHERE id=?",
+                         values + [item["id"]])
+            log_audit(conn, user, "estimate_item_edited", "estimate_item", item["id"],
+                      f"Позиция «{item['name']}»: изменены поля: {changed}",
+                      project_id=item["project_id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+    h.send_json({"ok": True, "note": "Ранее принятые работы и выпущенные документы сохраняют снимок "
+                                     "наименования, единицы и ставки на момент приёмки/выпуска."})
 
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/estimate/manual")
@@ -1357,7 +1370,8 @@ def create_report(h, conn):
 def my_reports(h, conn):
     user = h.require_user(conn, "foreman")
     rows = conn.execute(
-        "SELECT r.*, e.name item_name, e.unit, p.name project_name "
+        "SELECT r.*, COALESCE(r.accepted_name_snapshot, e.name) item_name, "
+        "COALESCE(r.accepted_unit_snapshot, e.unit) unit, p.name project_name "
         "FROM reports r JOIN tasks t ON t.id=r.task_id "
         "JOIN estimate_items e ON e.id=t.estimate_item_id JOIN projects p ON p.id=t.project_id "
         "WHERE r.author_id=? ORDER BY r.id DESC", (user["id"],)).fetchall()
@@ -1430,8 +1444,10 @@ def decide_report(h, conn, rid):
                         f"{fmt_qty(remaining)}. Для дополнительных работ создайте отдельную задачу."
                     )
                 conn.execute("UPDATE reports SET status='accepted', accepted_milli=?, accepted_price_kop=?,"
-                             " decision_comment=?, decided_at=?, decided_by=? WHERE id=?",
-                             (accepted, report["estimate_price_kop"], comment, now_iso(), user["id"], report["id"]))
+                             " accepted_name_snapshot=?, accepted_unit_snapshot=?, decision_comment=?,"
+                             " decided_at=?, decided_by=? WHERE id=?",
+                             (accepted, report["estimate_price_kop"], report["item_name"], report["unit"],
+                              comment, now_iso(), user["id"], report["id"]))
                 log_audit(conn, user, "report_accepted", "report", report["id"],
                           f"Принято {fmt_qty(accepted)} из {fmt_qty(report['qty_milli'])} {report['unit']}"
                           f" по «{report['item_name']}»", project_id=report["project_id"])
@@ -1507,7 +1523,8 @@ def create_documents(h, conn, pid):
                     raise ApiError(400, "Отчёт указан дважды")
                 seen.add(rid)
                 r = conn.execute(
-                    "SELECT r.*, e.name item_name, e.unit, "
+                    "SELECT r.*, COALESCE(r.accepted_name_snapshot, e.name) item_name, "
+                    "COALESCE(r.accepted_unit_snapshot, e.unit) unit, "
                     "COALESCE(r.accepted_price_kop, e.price_kop) estimate_price_kop "
                     "FROM reports r JOIN tasks t ON t.id=r.task_id "
                     "JOIN estimate_items e ON e.id=t.estimate_item_id "
