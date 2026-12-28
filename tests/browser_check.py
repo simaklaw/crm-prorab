@@ -188,6 +188,7 @@ def main():
             owner.wait_for_selector("#move-form")
             owner.fill('#move-form input[name="qty"]', "10")
             owner.click('#move-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector('button[data-move^="out:"]')
 
             owner.click(f'button[data-move="out:{material_id}"]')
@@ -195,6 +196,7 @@ def main():
             owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
             owner.fill('#move-form input[name="qty"]', "5")
             owner.click('#move-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector('button[data-move^="return:"]')
 
             owner.click(f'button[data-move="return:{material_id}"]')
