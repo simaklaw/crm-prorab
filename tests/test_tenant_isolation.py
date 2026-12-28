@@ -670,6 +670,34 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(after_reissue["billing_variance_kop"], 0)
         self.assertEqual(after_reissue["debt_kop"], 40000)
 
+        # Отрицательное отклонение тоже должно считаться и записываться точно до копейки.
+        reissued_act = next(d for d in reissued["documents"] if d["kind"] == "act")
+        status, voided_again = self.owner2.json("POST", f"/api/documents/{reissued_act['id']}/void", {
+            "reason": "Проверка отрицательного отклонения",
+        })
+        self.assertEqual(status, 200, voided_again)
+        status, discounted = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "finance-discount-batch-01",
+            "lines": [{"report_id": report_ids[0], "price": "99.75"},
+                      {"report_id": report_ids[1]}],
+        })
+        self.assertEqual(status, 200, discounted)
+        self.assertEqual(discounted["documents"][0]["total_kop"], 39950)
+        status, discounted_detail = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, discounted_detail)
+        self.assertEqual(discounted_detail["billing_variance_kop"], -50)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            discount_audit = conn.execute(
+                "SELECT details FROM audit_events WHERE action='documents_created' "
+                "AND entity_id=(SELECT id FROM doc_batches WHERE request_id=?)",
+                ("finance-discount-batch-01",)).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(discount_audit)
+        self.assertIn("−0,50", discount_audit[0])
+
     def test_document_idempotency_key_cannot_cross_project_or_tenant(self):
         request_id = "shared-batch-0001"
         report_id = self._new_accepted_report("Документ для проверки изоляции")
