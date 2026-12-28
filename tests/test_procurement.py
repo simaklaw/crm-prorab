@@ -133,9 +133,14 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(len(listing["requests"]), 1)
 
         status, decision = self.request("POST", f"/api/purchase-requests/{request_id}/decision",
-                                         {"action": "approve", "comment": "Согласовано"}, self.owner)
+                                         {"action": "approve", "comment": "Согласовано",
+                                          "items": [{"material_id": material_id, "qty": "8"}],
+                                          "need_by": "2027-01-16"}, self.owner)
         self.assertEqual(status, 200, decision)
         self.assertEqual(decision["status"], "approved")
+        self.assertEqual(decision["request"]["need_by"], "2027-01-16")
+        self.assertEqual(decision["request"]["lines"][0]["qty_milli"], 8000)
+        line_id = decision["request"]["lines"][0]["id"]
 
         status, order = self.request("PATCH", f"/api/purchase-requests/{request_id}/order", {
             "supplier": "ООО Поставщик", "order_number": "PO-2027-001",
@@ -182,7 +187,7 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(replay["stock_move_id"], receipt["stock_move_id"])
 
         status, final = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
-            "line_id": line_id, "qty": "6", "price": "130",
+            "line_id": line_id, "qty": "4", "price": "130",
             "request_id": "proc-receipt-002",
         }, self.owner)
         self.assertEqual(status, 201, final)
@@ -191,8 +196,8 @@ class ProcurementApiTest(unittest.TestCase):
         status, materials = self.request("GET", f"/api/projects/{pid}/materials", cookie=self.owner)
         self.assertEqual(status, 200)
         stock = next(x for x in materials["materials"] if x["id"] == material_id)
-        self.assertEqual(stock["balance_milli"], 10000)
-        self.assertEqual(stock["purchased_kop"], 128200)  # 4*125.50 + 6*130
+        self.assertEqual(stock["balance_milli"], 8000)
+        self.assertEqual(stock["purchased_kop"], 102200)  # 4*125.50 + 4*130
 
         status, archived = self.request("POST", f"/api/projects/{pid}/archive",
                                         {"reason": "Закупка полностью получена"}, self.owner)
