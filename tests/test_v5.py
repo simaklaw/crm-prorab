@@ -946,6 +946,17 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(raw[:2], b"PK")
 
+        # DOCX — редактируемая форма с теми же неизменяемыми снимками документа.
+        st, raw, headers = self.owner.raw("GET", f"/api/documents/{did}/export.docx")
+        self.assertEqual(st, 200)
+        self.assertEqual(raw[:2], b"PK")
+        self.assertIn("wordprocessingml.document", headers.get("Content-Type", ""))
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            document_xml = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("АКТ ВЫПОЛНЕННЫХ РАБОТ", document_xml)
+        self.assertIn("Сумма прописью", document_xml)
+        self.assertIn("ИТОГО", document_xml)
+
     def test_05_password_change_and_session_invalidation(self):
         # Отдельный пользователь, чтобы не ломать owner-сессию класса
         st, data = self.owner.json("POST", "/api/users", {
