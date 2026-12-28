@@ -226,6 +226,21 @@ class ScenarioTest(ServerTest):
         self.assertEqual(r["accepted_milli"], 42_000)  # принятые 42 отдельно
         t = detail["tasks"][0]
         self.assertEqual(t["remaining_milli"], 8_000)  # до плана осталось 8
+
+        # Суммарная приёмка по задаче не может превысить её план,
+        # даже если следующий отдельный отчёт не превышает собственный сданный объём.
+        status, extra, _ = self.req("POST", "/api/reports", {
+            "request_id": "report-over-plan-01", "task_id": self.task_id,
+            "qty": "9", "comment": "Дополнительный объём"}, cookie=self.foreman)
+        self.assertEqual(status, 200, extra)
+        status, over, _ = self.req("POST", f"/api/reports/{extra['id']}/decision",
+                                   {"action": "accept"}, cookie=self.owner)
+        self.assertEqual(status, 400)
+        self.assertIn("сверх плана задачи", over["error"])
+        self.assertIn("доступно для приёмки 8", over["error"])
+        _, detail, _ = self.req("GET", "/api/projects/1", cookie=self.owner)
+        self.assertEqual(detail["tasks"][0]["remaining_milli"], 8_000)
+
         # повторное решение запрещено
         status, _, _ = self.req("POST", f"/api/reports/{self.report_id}/decision",
                                 {"action": "accept"}, cookie=self.owner)
