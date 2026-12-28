@@ -1198,6 +1198,128 @@ class TenantIsolationTests(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_project_archive_preserves_history_and_allows_invoice_payments(self):
+        # The existing shared project has an accepted but unbilled report and must not archive.
+        status, blocked = self.owner2.json("POST", f"/api/projects/{self.project2_id}/archive", {
+            "reason": "Проверка блокирующих условий",
+        })
+        self.assertEqual(status, 409, blocked)
+        self.assertIn("unbilled_accepted", [x["code"] for x in blocked.get("blockers", [])])
+
+        status, project = self.owner2.json("POST", "/api/projects", {
+            "name": "Объект для архивации", "address": "Архивный адрес",
+        })
+        self.assertEqual(status, 201, project)
+        pid = project["id"]
+        status, item = self.owner2.json("POST", f"/api/projects/{pid}/estimate/manual", {
+            "name": "Архивная работа", "unit": "шт", "qty": "1", "price": "100",
+        })
+        self.assertEqual(status, 201, item)
+        status, task = self.owner2.json("POST", f"/api/projects/{pid}/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": self.foreman2_id,
+            "due_date": "2027-03-15", "plan_qty": "1",
+        })
+        self.assertEqual(status, 200, task)
+        status, report = self.foreman2.json("POST", "/api/reports", {
+            "task_id": task["id"], "qty": "1", "comment": "Полностью выполнено",
+        })
+        self.assertIn(status, (200, 201), report)
+        status, decision = self.owner2.json("POST", f"/api/reports/{report['id']}/decision", {
+            "action": "accept", "comment": "Принято полностью",
+        })
+        self.assertEqual(status, 200, decision)
+        status, batch = self.owner2.json("POST", f"/api/projects/{pid}/documents", {
+            "request_id": "archive_docs_0001", "lines": [{"report_id": report["id"]}],
+        })
+        self.assertEqual(status, 200, batch)
+        invoice = next(x for x in batch["documents"] if x["kind"] == "invoice")
+
+        status, archived = self.owner2.json("POST", f"/api/projects/{pid}/archive", {
+            "reason": "Работы завершены, объект закрыт",
+        })
+        self.assertEqual(status, 200, archived)
+
+        # The project remains readable, but new work mutations are rejected at the DB boundary.
+        status, detail = self.owner2.json("GET", f"/api/projects/{pid}")
+        self.assertEqual(status, 200, detail)
+        self.assertTrue(detail["project"]["archived_at"])
+        status, payload = self.owner2.json("POST", f"/api/projects/{pid}/estimate/manual", {
+            "name": "Поздняя работа", "unit": "шт", "qty": "1", "price": "50",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("POST", f"/api/projects/{pid}/materials", {
+            "name": "Поздний материал", "unit": "шт",
+        })
+        self.assertEqual(status, 409, payload)
+        status, payload = self.owner2.json("PATCH", f"/api/projects/{pid}", {
+            "name": "Переименовать архив", "address": "Новый адрес",
+        })
+        self.assertEqual(status, 409, payload)
+
+        # Existing invoice and its financial history remain available; payments are still allowed.
+        status, doc = self.owner2.json("GET", f"/api/documents/{invoice['id']}")
+        self.assertEqual(status, 200, doc)
+        self.assertEqual(doc["document"]["total_kop"], 10000)
+        status, payment = self.owner2.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "amount_kop": 10000, "paid_date": "2026-12-28",
+            "method": "bank", "comment": "Оплата после архивации",
+            "request_id": "archive_payment_01",
+        })
+        self.assertEqual(status, 201, payment)
+        self.assertEqual(payment["paid_kop"], 10000)
+
+        status, overview = self.owner2.json("GET", "/api/overview")
+        self.assertEqual(status, 200, overview)
+        self.assertNotIn(pid, [x["id"] for x in overview["projects"]])
+        self.assertIn(pid, [x["id"] for x in overview["archived_projects"]])
+
+        status, restored = self.owner2.json("POST", f"/api/projects/{pid}/restore", {})
+        self.assertEqual(status, 200, restored)
+        status, overview = self.owner2.json("GET", "/api/overview")
+        self.assertIn(pid, [x["id"] for x in overview["projects"]])
+        self.assertNotIn(pid, [x["id"] for x in overview["archived_projects"]])
+        status, item2 = self.owner2.json("POST", f"/api/projects/{pid}/estimate/manual", {
+            "name": "Работа после восстановления", "unit": "шт", "qty": "1", "price": "10",
+        })
+        self.assertEqual(status, 201, item2)
+
+    def test_project_archive_rolls_back_if_audit_insert_fails(self):
+        status, project = self.owner2.json("POST", "/api/projects", {
+            "name": "Объект с ошибкой аудита", "address": "",
+        })
+        self.assertEqual(status, 201, project)
+        pid = project["id"]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_project_archive_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='project_archived' "
+                "BEGIN SELECT RAISE(ABORT, 'injected archive audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json("POST", f"/api/projects/{pid}/archive", {
+                "reason": "Не должно сохраниться",
+            })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_project_archive_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertIsNone(conn.execute(
+                "SELECT archived_at FROM projects WHERE id=?", (pid,)).fetchone()[0])
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM audit_events WHERE action='project_archived' AND project_id=?",
+                (pid,)).fetchone()[0], 0)
+        finally:
+            conn.close()
+
     def test_project_and_company_mutations_roll_back_if_audit_insert_fails(self):
         conn = sqlite3.connect(self.db_path)
         try:
