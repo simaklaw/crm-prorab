@@ -1630,7 +1630,7 @@ def upload_report_photos(h, conn, rid):
     for item in photos:
         if not isinstance(item, dict):
             raise ApiError(400, "Некорректная запись фотографии")
-        filename = str(item.get("filename") or "photo.jpg").replace("\\\\", "/").split("/")[-1][:180]
+        filename = str(item.get("filename") or "photo.jpg").replace("\\", "/").split("/")[-1][:180]
         ext = Path(filename).suffix.lower()
         if ext not in allowed:
             raise ApiError(400, "Поддерживаются только фотографии JPG, PNG и WebP")
