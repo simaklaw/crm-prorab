@@ -1211,14 +1211,7 @@ def create_task(h, conn, pid):
     cur = conn.execute("INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date,"
                        " plan_milli, created_at, start_date, depends_on_id) VALUES (?,?,?,?,?,?,?,?)",
                        (p["id"], item["id"], foreman["id"], due, plan, now_iso(), start, dep_id))
-    member_added = conn.execute(
-        "INSERT OR IGNORE INTO project_members (company_id, project_id, user_id, assigned_by, created_at) "
-        "VALUES (?,?,?,?,?)",
-        (p["company_id"], p["id"], foreman["id"], user["id"], now_iso())
-    ).rowcount
-    if member_added:
-        log_audit(conn, user, "project_member_assigned", "project_member", foreman["id"],
-                  f"Прораб {foreman['name']} назначен на объект", project_id=p["id"])
+    _ensure_project_foreman_member(conn, user, p, foreman)
     log_audit(conn, user, "task_created", "task", cur.lastrowid,
               f"{item['name']}: план {fmt_qty(plan)} {item['unit']}, прораб {foreman['name']}, "
               f"период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ""),
@@ -2487,6 +2480,21 @@ def _shift_user(conn, company_id, uid, field="Сотрудник"):
     return u
 
 
+def _ensure_project_foreman_member(conn, actor, project, target):
+    """Фиксирует членство прораба, если его назначили на объект через рабочую операцию."""
+    if target["role"] != "foreman":
+        return False
+    added = conn.execute(
+        "INSERT OR IGNORE INTO project_members (company_id, project_id, user_id, assigned_by, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (project["company_id"], project["id"], target["id"], actor["id"], now_iso())
+    ).rowcount
+    if added:
+        log_audit(conn, actor, "project_member_assigned", "project_member", target["id"],
+                  f"Прораб {target['name']} назначен на объект", project_id=project["id"])
+    return bool(added)
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/shifts")
 def list_shifts(h, conn, pid):
     user = h.require_user(conn)
@@ -2529,6 +2537,7 @@ def create_shift(h, conn, pid):
         raise ApiError(400, "Начало и конец смены совпадают: укажите длительность смены")
     # Конец раньше начала = ночная смена через полночь (разрешено); длительность считается в ответе и списке.
     note = str(body.get("note") or "").strip()[:500]
+    _ensure_project_foreman_member(conn, user, p, target)
     cur = conn.execute(
         "INSERT INTO shifts (company_id, project_id, user_id, work_date, start_time, end_time, note, created_by, created_at)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -2597,6 +2606,7 @@ def create_time_entry(h, conn, pid):
     if kind not in ("work", "break", "travel", "other", "vacation", "sick", "dayoff"):
         raise ApiError(400, "Вид записи: работа, перерыв, дорога, прочее, отпуск, больничный или выходной")
     note = str(body.get("note") or "").strip()[:500]
+    _ensure_project_foreman_member(conn, user, p, target)
     cur = conn.execute(
         "INSERT INTO time_entries (company_id, project_id, user_id, work_date, minutes, kind, note, created_by, created_at)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
