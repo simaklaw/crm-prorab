@@ -3575,6 +3575,64 @@ def supplier_price_history(h, conn, sid):
     h.send_json({"supplier": dict(supplier), "prices": prices})
 
 
+
+@route("GET", r"/api/procurement/analytics")
+def procurement_analytics(h, conn):
+    user = h.require_user(conn, "owner")
+    rows = conn.execute(
+        "SELECT rc.id receipt_id, rc.qty_milli, rc.price_kop, rc.created_at, "
+        "COALESCE(a.transport_cost_kop,0) transport_cost_kop, "
+        "pr.supplier_id, COALESCE(s.name, pr.supplier, 'Без поставщика') supplier_name, "
+        "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
+        "FROM purchase_receipts rc JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
+        "JOIN purchase_request_lines ln ON ln.id=rc.line_id "
+        "LEFT JOIN suppliers s ON s.id=pr.supplier_id "
+        "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
+        "WHERE rc.company_id=? ORDER BY rc.id DESC LIMIT 1001",
+        (user["company_id"],)).fetchall()
+    truncated = len(rows) > 1000
+    groups = {}
+    for row in rows[:1000]:
+        qty = int(row["qty_milli"])
+        price = int(row["price_kop"])
+        transport = int(row["transport_cost_kop"])
+        goods_value = line_amount_kop(qty, price)
+        transport_per_unit = (transport * 1000 + qty // 2) // qty
+        landed_price = price + transport_per_unit
+        key = (row["material_name"].casefold(), row["material_unit"].casefold(),
+               int(row["supplier_id"]) if row["supplier_id"] is not None
+               else row["supplier_name"].casefold())
+        item = groups.get(key)
+        if item is None:
+            item = {
+                "material_name": row["material_name"], "material_unit": row["material_unit"],
+                "supplier_id": row["supplier_id"], "supplier_name": row["supplier_name"],
+                "qty_milli": 0, "goods_value_kop": 0, "transport_cost_kop": 0,
+                "receipt_count": 0, "last_received_at": row["created_at"],
+                "last_supplier_price_kop": price, "last_landed_price_kop": landed_price,
+            }
+            groups[key] = item
+        item["qty_milli"] += qty
+        item["goods_value_kop"] += goods_value
+        item["transport_cost_kop"] += transport
+        item["receipt_count"] += 1
+    result = []
+    for item in groups.values():
+        qty = item["qty_milli"]
+        landed_value = item["goods_value_kop"] + item["transport_cost_kop"]
+        item["landed_value_kop"] = landed_value
+        item["average_supplier_price_kop"] = (item["goods_value_kop"] * 1000 + qty // 2) // qty
+        item["average_landed_price_kop"] = (landed_value * 1000 + qty // 2) // qty
+        item["last_price_vs_average_kop"] = (
+            item["last_landed_price_kop"] - item["average_landed_price_kop"])
+        result.append(item)
+    result.sort(key=lambda x: (x["material_name"].casefold(),
+                               x["average_landed_price_kop"],
+                               x["supplier_name"].casefold()))
+    h.send_json({"rows": result, "truncated": truncated,
+                 "receipts_considered": min(len(rows), 1000)})
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/purchase-requests")
 def list_purchase_requests(h, conn, pid):
     user = h.require_user(conn)
