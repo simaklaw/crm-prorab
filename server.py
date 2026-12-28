@@ -403,7 +403,7 @@ CREATE TABLE IF NOT EXISTS purchase_requests (
   need_by TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '',
   decision_by INTEGER REFERENCES users(id), decided_at TEXT,
   decision_comment TEXT NOT NULL DEFAULT '',
-  supplier TEXT NOT NULL DEFAULT '', order_number TEXT NOT NULL DEFAULT '',
+  supplier TEXT NOT NULL DEFAULT '', supplier_id INTEGER REFERENCES suppliers(id), order_number TEXT NOT NULL DEFAULT '',
   expected_delivery TEXT, request_id TEXT, request_fingerprint TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
@@ -496,6 +496,7 @@ def ensure_columns(conn):
         cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
         if col not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_purchase_supplier ON purchase_requests(company_id, supplier_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_project_files_report ON project_files(report_id, id)")
     # Старые сессии без срока: выдаём им срок 7 дней от создания, а не бессрочный вход.
     try:
