@@ -1302,13 +1302,8 @@ class TenantIsolationTests(unittest.TestCase):
                 "SELECT COALESCE(SUM(amount_kop),0) FROM invoice_payments WHERE document_id=?",
                 (invoice["id"],)).fetchone()[0]
             statuses = conn.execute(
-                "SELECT kind, status FROM documents WHERE batch_id=? ORDER BY kind",
-                (batch["documents"][0].get("batch_id", 0),)).fetchall()
-            # batch_id is obtained from the document rows because the API response is intentionally compact.
-            if not statuses:
-                statuses = conn.execute(
-                    "SELECT kind, status FROM documents WHERE id IN (?,?) ORDER BY kind",
-                    (act["id"], invoice["id"])).fetchall()
+                "SELECT kind, status FROM documents WHERE id IN (?,?) ORDER BY kind",
+                (act["id"], invoice["id"])).fetchall()
         finally:
             conn.close()
         if void_result[0] == 200:
