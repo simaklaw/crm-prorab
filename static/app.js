@@ -1669,6 +1669,35 @@ async function renderForeman() {
   ]);
   state.voice = voice;
   const tasks = tasksData.tasks;
+  const projectIds = [...new Set(tasks.map(t => t.project_id))];
+  const procurementByProject = {};
+  await Promise.all(projectIds.map(async pid => {
+    try {
+      const [stock, procurement] = await Promise.all([
+        api(`/api/projects/${pid}/materials`),
+        api(`/api/projects/${pid}/purchase-requests`),
+      ]);
+      procurementByProject[pid] = { materials: stock.materials || [], requests: procurement.requests || [] };
+    } catch (err) {
+      procurementByProject[pid] = { materials: [], requests: [], error: err.message };
+    }
+  }));
+  const procurementSection = projectIds.map(pid => {
+    const projectName = (tasks.find(t => t.project_id === pid) || {}).project_name || `Объект №${pid}`;
+    const info = procurementByProject[pid] || { materials: [], requests: [] };
+    return `
+      <div class="card">
+        <div class="row-between"><b>${esc(projectName)}</b>
+          <button class="btn btn-ghost btn-sm" data-foreman-purchase-request="${pid}">Создать заявку</button></div>
+        ${info.error ? `<p class="muted small">${esc(info.error)}</p>` : ""}
+        ${info.requests.length ? info.requests.map(r => `
+          <div class="doc-row"><div>
+            <b>Заявка №${r.id}</b> · ${esc(({pending:"ожидает согласования",approved:"согласована",rejected:"отклонена",ordered:"заказана",partially_received:"принята частично",received:"получена"}[r.status] || r.status))}
+            <div class="muted small">К ${esc(r.need_by)} · ${r.lines.map(x => `${esc(x.name_snapshot)}: ${qty(x.qty_milli)} ${esc(x.unit_snapshot)} (принято ${qty(x.received_milli)})`).join("; ")}</div>
+            ${r.decision_comment ? `<div class="muted small">${esc(r.decision_comment)}</div>` : ""}
+          </div></div>`).join("") : `<p class="muted small">Заявок пока нет.</p>`}
+      </div>`;
+  }).join("");
   const taskCards = tasks.map(t => `
     <div class="card task-card">
       <div class="pc-head"><h3>${esc(t.item_name)}</h3>${taskDueBadge(t)}</div>
@@ -1731,6 +1760,9 @@ async function renderForeman() {
         <button type="submit" class="btn btn-primary btn-block" id="rep-submit">Отправить на приёмку</button>
       </form>
     </div>` : ""}
+    <h2>Снабжение объектов</h2>
+    <p class="muted small">Создавайте заявки на материалы. Владелец увидит их на согласовании и отметит фактическое поступление.</p>
+    ${procurementSection || `<div class="card empty"><p>Заявки появятся после назначения задачи на объект.</p></div>`}
     <h2>Моё время</h2>
     <div class="card">
       <p class="muted small">Отметьте отработанное время по объекту. Запись идёт только на вас и не меняет сданные объёмы работ.</p>
@@ -1740,6 +1772,11 @@ async function renderForeman() {
     <h2>История моих отчётов</h2>
     ${history || `<div class="card empty"><p>Отчётов пока нет. Сдайте первую работу — статус появится здесь.</p></div>`}`);
   bindShell();
+  app.querySelectorAll("[data-foreman-purchase-request]").forEach(button => {
+    const pid = Number(button.dataset.foremanPurchaseRequest);
+    button.onclick = () => openPurchaseRequestModal({ project: { id: pid } },
+      (procurementByProject[pid] || {}).materials || []);
+  });
 
   if (!tasks.length) return;
   const form = document.getElementById("report-form");
