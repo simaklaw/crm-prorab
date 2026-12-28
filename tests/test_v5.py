@@ -308,6 +308,19 @@ class V5Test(unittest.TestCase):
         self.assertEqual(sum(x["transport_cost_kop"] for x in supplier_history["prices"]
                              if x["purchase_request_id"] == request_id), 1000)
 
+        st, analytics = self.owner.json("GET", "/api/procurement/analytics")
+        self.assertEqual(st, 200, analytics)
+        analytics_first = next(x for x in analytics["rows"]
+                               if x["material_name"] == first["name"])
+        analytics_second = next(x for x in analytics["rows"]
+                                if x["material_name"] == second["name"])
+        self.assertEqual(analytics_first["average_supplier_price_kop"], 10000)
+        self.assertEqual(analytics_first["average_landed_price_kop"], 10334)
+        self.assertEqual(analytics_second["average_landed_price_kop"], 10333)
+        self.assertEqual(analytics_first["last_price_vs_average_kop"], -1)
+        st, _ = self.foreman.json("GET", "/api/procurement/analytics")
+        self.assertEqual(st, 403)
+
         db = sqlite3.connect(self.db)
         try:
             self.assertEqual(db.execute(
