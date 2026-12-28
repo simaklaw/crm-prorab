@@ -107,6 +107,8 @@ class ProcurementApiTest(unittest.TestCase):
         request_id = created["request"]["id"]
         self.assertEqual(created["request"]["status"], "pending")
         self.assertEqual(created["request"]["lines"][0]["qty_milli"], 10000)
+        self.assertEqual(created["request"]["history"][0]["action"], "created")
+        self.assertEqual(len(created["request"]["history"][0]["details"]["snapshot"]["lines"]), 2)
         status, replay_request = self.request("POST", f"/api/projects/{pid}/purchase-requests", {
             "request_id": "proc-request-001",
             "need_by": "2027-01-15",
@@ -145,6 +147,12 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(decision["status"], "approved")
         self.assertEqual(decision["request"]["need_by"], "2027-01-16")
         self.assertEqual(decision["request"]["lines"][0]["qty_milli"], 8000)
+        approval_history = decision["request"]["history"][-1]
+        self.assertEqual(approval_history["action"], "approve")
+        self.assertEqual(approval_history["details"]["before"]["lines"][0]["qty_milli"], 10000)
+        self.assertEqual(approval_history["details"]["after"]["lines"][0]["qty_milli"], 8000)
+        self.assertEqual(approval_history["details"]["before"]["need_by"], "2027-01-15")
+        self.assertEqual(approval_history["details"]["after"]["need_by"], "2027-01-16")
         line_id = decision["request"]["lines"][0]["id"]
         line2_id = decision["request"]["lines"][1]["id"]
         self.assertEqual(decision["request"]["lines"][1]["qty_milli"], 4000)
@@ -154,6 +162,7 @@ class ProcurementApiTest(unittest.TestCase):
             "expected_delivery": "2027-01-14",
         }, self.owner)
         self.assertEqual(status, 200, order)
+        self.assertEqual(order["request"]["history"][-1]["action"], "order_updated")
 
         line_id = created["request"]["lines"][0]["id"]
         first = {
@@ -225,6 +234,18 @@ class ProcurementApiTest(unittest.TestCase):
             "request_id": "proc-receipt-after-complete",
         }, self.owner)
         self.assertEqual(status, 409, completed_replay)
+
+        status, history_listing = self.request(
+            "GET", f"/api/projects/{pid}/purchase-requests", cookie=self.owner)
+        self.assertEqual(status, 200, history_listing)
+        history = history_listing["requests"][0]["history"]
+        actions = [entry["action"] for entry in history]
+        self.assertEqual(actions.count("created"), 1)
+        self.assertEqual(actions.count("approve"), 1)
+        self.assertEqual(actions.count("order_updated"), 1)
+        self.assertEqual(actions.count("received"), 3)
+        receipt_events = [entry for entry in history if entry["action"] == "received"]
+        self.assertEqual(sum(entry["details"]["receipt"]["qty_milli"] for entry in receipt_events), 12000)
 
         status, archived = self.request("POST", f"/api/projects/{pid}/archive",
                                         {"reason": "Закупка полностью получена"}, self.owner)
