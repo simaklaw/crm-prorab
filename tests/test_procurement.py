@@ -106,7 +106,7 @@ class ProcurementApiTest(unittest.TestCase):
                                       {"action": "approve"}, self.foreman)
         self.assertEqual(status, 403)
 
-        status, listing = self.request("GET", "/api/projects/1/purchase-requests", cookie=self.owner)
+        status, listing = self.request("GET", f"/api/projects/{pid}/purchase-requests", cookie=self.owner)
         self.assertEqual(status, 200)
         self.assertEqual(len(listing["requests"]), 1)
 
