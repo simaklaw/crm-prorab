@@ -583,3 +583,50 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(233,109,77,.
   .attention-item { padding: 10px; }
   .attention-label { font-size: 13px; }
 }
+
+
+/* Evidence photos attached to work reports */
+.report-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.report-photo-grid a,
+.report-photo-preview-item {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border, #e4e7e2);
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-muted, #f7f8f6);
+}
+.report-photo-grid img,
+.report-photo-preview-item img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+.report-photo-grid a:focus-visible {
+  outline: 3px solid var(--focus, #8ba995);
+  outline-offset: 2px;
+}
+.report-photo-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  gap: 8px;
+  margin: 8px 0 14px;
+}
+.report-photo-preview-item span {
+  display: block;
+  padding: 5px 7px;
+  overflow-wrap: anywhere;
+  color: var(--muted, #6b756d);
+  font-size: 11px;
+}
+#rep-photos { max-width: 100%; }
+@media (max-width: 480px) {
+  .report-photo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .report-photo-preview { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+}
