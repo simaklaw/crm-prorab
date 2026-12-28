@@ -2295,6 +2295,57 @@ class TenantIsolationTests(unittest.TestCase):
             })
         self.assertEqual(status, 400, invalid)
 
+    def test_procurement_price_trends_are_owner_only_and_company_scoped(self):
+        def create_receipt(owner, foreman, project_id, label):
+            status, material = owner.json("POST", f"/api/projects/{project_id}/materials", {
+                "name": label, "unit": "шт",
+            })
+            self.assertEqual(status, 201, material)
+            status, created = foreman.json("POST", f"/api/projects/{project_id}/purchase-requests", {
+                "request_id": "trend-" + str(time.time_ns()),
+                "need_by": "2027-03-20", "comment": "tenant price trend test",
+                "items": [{"material_id": material["id"], "qty": "2"}],
+            })
+            self.assertEqual(status, 201, created)
+            request_id = created["request"]["id"]
+            line_id = created["request"]["lines"][0]["id"]
+            status, approved = owner.json("POST", f"/api/purchase-requests/{request_id}/decision", {
+                "action": "approve", "comment": "approved",
+            })
+            self.assertEqual(status, 200, approved)
+            status, ordered = owner.json("PATCH", f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "Тестовый поставщик " + label,
+                "order_number": "TR-" + str(time.time_ns()),
+                "expected_delivery": "2027-03-21",
+            })
+            self.assertEqual(status, 200, ordered)
+            status, received = owner.json("POST", f"/api/purchase-requests/{request_id}/receive", {
+                "line_id": line_id, "qty": "2", "price": "150",
+                "request_id": "trend-receipt-" + str(time.time_ns()),
+            })
+            self.assertEqual(status, 201, received)
+            return material["id"]
+
+        first_material_id = create_receipt(
+            self.owner1, self.foreman1, 1, "Тренд первой компании")
+        second_material_id = create_receipt(
+            self.owner2, self.foreman2, self.project2_id, "Тренд второй компании")
+
+        status, owner_one = self.owner1.json("GET", "/api/procurement/price-trends")
+        self.assertEqual(status, 200, owner_one)
+        self.assertEqual({row["material_id"] for row in owner_one["series"]}, {first_material_id})
+        self.assertNotIn(second_material_id, {row["material_id"] for row in owner_one["series"]})
+
+        status, owner_two = self.owner2.json("GET", "/api/procurement/price-trends")
+        self.assertEqual(status, 200, owner_two)
+        self.assertEqual({row["material_id"] for row in owner_two["series"]}, {second_material_id})
+        self.assertNotIn(first_material_id, {row["material_id"] for row in owner_two["series"]})
+
+        status, denied = self.foreman1.json("GET", "/api/procurement/price-trends")
+        self.assertEqual(status, 403, denied)
+        status, denied = self.foreman2.json("GET", "/api/procurement/price-trends")
+        self.assertEqual(status, 403, denied)
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
