@@ -91,6 +91,23 @@ def main():
             expect(owner.locator(".project-card").count() == 1, "владелец видит объект «Дом»")
             expect("0 ₽" in owner.locator(".stats").inner_text(), "пустая смета: стоимость 0 ₽")
             shot(owner, "01-owner-overview-empty")
+
+            # --- клавиатурная доступность модального окна ---
+            owner.click("#change-password")
+            dialog = owner.locator('[role="dialog"]')
+            expect(dialog.get_attribute("aria-modal") == "true",
+                   "модальное окно объявлено модальным диалогом для assistive technology")
+            expect(owner.evaluate("!!document.activeElement.closest('[role=dialog]')"),
+                   "при открытии фокус переводится внутрь диалога")
+            owner.keyboard.press("Shift+Tab")
+            expect(owner.evaluate("document.activeElement.textContent.trim() === 'Сменить пароль'"),
+                   "Shift+Tab с первого поля циклически переводит фокус на последний элемент")
+            owner.keyboard.press("Escape")
+            expect(owner.locator('[role="dialog"]').count() == 0,
+                   "Escape закрывает модальное окно")
+            expect(owner.evaluate("document.activeElement.id === 'change-password'"),
+                   "после закрытия фокус возвращается к открывшей диалог кнопке")
+
             owner.click(".project-card")
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             ok("пустой экран предлагает следующий шаг (загрузить смету)")
