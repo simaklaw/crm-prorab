@@ -279,14 +279,56 @@ class ScenarioTest(ServerTest):
         self.assertEqual(len(detail["documents"]), 2)
         self.assertEqual(detail["invoiced_total_kop"], 5_040_000)
 
-    def test_12_estimate_edit_does_not_change_documents(self):
+    def test_12_estimate_edit_does_not_rewrite_accepted_work_or_documents(self):
         status, _, _ = self.req("PATCH", f"/api/estimate-items/{self.item_id}",
-                                {"price": "1500"}, cookie=self.owner)
+                                {"price": "1500", "qty": "55",
+                                 "name": "Укладка плитки — обновлённая смета",
+                                 "unit": "м.п."}, cookie=self.owner)
         self.assertEqual(status, 200)
+
+        # Уже выпущенные документы — неизменяемые снимки строк, включая описание и единицу.
         for did in self.doc_ids:
             _, full, _ = self.req("GET", f"/api/documents/{did}", cookie=self.owner)
             self.assertEqual(full["document"]["total_kop"], 5_040_000)
-            self.assertEqual(full["lines"][0]["price_kop"], 120_000)
+            self.assertEqual(
+                (full["lines"][0]["description"], full["lines"][0]["unit"],
+                 full["lines"][0]["qty_milli"], full["lines"][0]["price_kop"],
+                 full["lines"][0]["amount_kop"]),
+                ("Укладка плитки", "м²", 42_000, 120_000, 5_040_000))
+
+        # История принятого отчёта тоже показывает исходное описание, а не новую смету.
+        _, detail, _ = self.req("GET", "/api/projects/1", cookie=self.owner)
+        accepted = next(x for x in detail["reports"] if x["id"] == self.report_id)
+        self.assertEqual((accepted["item_name"], accepted["unit"]),
+                         ("Укладка плитки", "м²"))
+        self.assertEqual((accepted["accepted_price_kop"], accepted["accepted_name_snapshot"],
+                          accepted["accepted_unit_snapshot"]),
+                         (120_000, "Укладка плитки", "м²"))
+
+        # Новый отчёт, принятый после изменения сметы, получает уже новые реквизиты/ставку.
+        status, report, _ = self.req("POST", "/api/reports", {
+            "request_id": "report-after-estimate-edit",
+            "task_id": self.task_id, "qty": "5", "comment": "После изменения сметы"
+        }, cookie=self.foreman)
+        self.assertEqual(status, 200, report)
+        status, accepted_result, _ = self.req(
+            "POST", f"/api/reports/{report['id']}/decision",
+            {"action": "accept"}, cookie=self.owner)
+        self.assertEqual(status, 200, accepted_result)
+        _, detail, _ = self.req("GET", "/api/projects/1", cookie=self.owner)
+        latest = next(x for x in detail["reports"] if x["id"] == report["id"])
+        self.assertEqual((latest["item_name"], latest["unit"], latest["accepted_price_kop"]),
+                         ("Укладка плитки — обновлённая смета", "м.п.", 150_000))
+
+        status, docs, _ = self.req("POST", "/api/projects/1/documents", {
+            "request_id": str(uuid.uuid4()), "lines": [{"report_id": report["id"]}]
+        }, cookie=self.owner)
+        self.assertEqual(status, 200, docs)
+        for doc in docs["documents"]:
+            _, full, _ = self.req("GET", f"/api/documents/{doc['id']}", cookie=self.owner)
+            self.assertEqual((full["lines"][0]["description"], full["lines"][0]["unit"],
+                              full["lines"][0]["price_kop"], full["lines"][0]["amount_kop"]),
+                             ("Укладка плитки — обновлённая смета", "м.п.", 150_000, 750_000))
 
     def test_13_print_pages(self):
         for did in self.doc_ids:
