@@ -3556,13 +3556,23 @@ def supplier_price_history(h, conn, sid):
         raise ApiError(404, "Поставщик не найден")
     rows = conn.execute(
         "SELECT rc.id receipt_id, rc.qty_milli, rc.price_kop, rc.created_at, "
+        "COALESCE(a.transport_cost_kop,0) transport_cost_kop, "
         "pr.id purchase_request_id, pr.order_number, pr.project_id, p.name project_name, "
         "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
         "FROM purchase_receipts rc JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
         "JOIN purchase_request_lines ln ON ln.id=rc.line_id JOIN projects p ON p.id=pr.project_id "
+        "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
         "WHERE pr.company_id=? AND pr.supplier_id=? ORDER BY rc.id DESC LIMIT 200",
         (user["company_id"], supplier["id"])).fetchall()
-    h.send_json({"supplier": dict(supplier), "prices": [dict(x) for x in rows]})
+    prices = []
+    for row in rows:
+        item = dict(row)
+        qty_milli = int(item["qty_milli"])
+        transport_kop = int(item["transport_cost_kop"])
+        item["transport_per_unit_kop"] = (transport_kop * 1000 + qty_milli // 2) // qty_milli
+        item["landed_price_kop"] = int(item["price_kop"]) + item["transport_per_unit_kop"]
+        prices.append(item)
+    h.send_json({"supplier": dict(supplier), "prices": prices})
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/purchase-requests")
