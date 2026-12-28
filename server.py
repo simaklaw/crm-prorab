@@ -111,6 +111,12 @@ def fmt_money(kop):
     return f"{s},{k:02d}\u00a0₽"
 
 
+def fmt_signed_money(kop):
+    """Форматирует отклонение цены со знаком, корректно обрабатывая отрицательные копейки."""
+    value = int(kop)
+    return ("−" if value < 0 else "+") + fmt_money(abs(value))
+
+
 def fmt_qty(milli):
     d = (Decimal(milli) / 1000).normalize()
     s = format(d, "f")
@@ -988,7 +994,7 @@ def project_totals(conn, project_id):
     # Сравниваем действующие строки счетов с теми же объёмами по ставкам,
     # зафиксированным при приёмке. Сторнированные строки не участвуют.
     billed_lines = conn.execute(
-        "SELECT dl.qty_milli, dl.price_kop, "
+        "SELECT dl.qty_milli, dl.amount_kop, dl.price_kop, "
         "COALESCE(r.accepted_price_kop, e.price_kop) accepted_price_kop "
         "FROM document_lines dl "
         "JOIN documents d ON d.id=dl.document_id "
@@ -998,7 +1004,7 @@ def project_totals(conn, project_id):
         "WHERE d.project_id=? AND d.kind='invoice' AND d.status='issued'",
         (project_id,)).fetchall()
     billing_variance_kop = sum(
-        line_amount_kop(r["qty_milli"], r["price_kop"])
+        r["amount_kop"]
         - line_amount_kop(r["qty_milli"], r["accepted_price_kop"])
         for r in billed_lines)
     return estimate_kop, inv, accepted_kop, unbilled_kop, paid_kop, billing_variance_kop
@@ -1687,7 +1693,7 @@ def create_documents(h, conn, pid):
                 f"отчёт №{x['report']['id']}: ставка при приёмке "
                 f"{fmt_money(x['report']['estimate_price_kop'])}, ставка документа "
                 f"{fmt_money(x['price_kop'])}, отклонение "
-                f"{fmt_money(x['amount_kop'] - line_amount_kop(x['qty_milli'], x['report']['estimate_price_kop']))}"
+                f"{fmt_signed_money(x['amount_kop'] - line_amount_kop(x['qty_milli'], x['report']['estimate_price_kop']))}"
                 for x in prepared
                 if x["price_kop"] != x["report"]["estimate_price_kop"]
             ]
