@@ -1357,16 +1357,19 @@ function purchaseHistoryMarkup(history) {
 async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
-  let mats = [], requests = [], suppliers = [];
+  let mats = [], requests = [], suppliers = [], analytics = [], analyticsTruncated = false;
   try {
-    const [stock, procurement, supplierData] = await Promise.all([
+    const [stock, procurement, supplierData, analyticsData] = await Promise.all([
       api(`/api/projects/${pid}/materials`),
       api(`/api/projects/${pid}/purchase-requests`),
       isOwner ? api("/api/suppliers") : Promise.resolve({ suppliers: [] }),
+      isOwner ? api("/api/procurement/analytics") : Promise.resolve({ rows: [] }),
     ]);
     mats = stock.materials || [];
     requests = procurement.requests || [];
     suppliers = supplierData.suppliers || [];
+    analytics = analyticsData.rows || [];
+    analyticsTruncated = Boolean(analyticsData.truncated);
   } catch (err) { body.innerHTML = banner(err.message); return; }
   const statusLabels = {
     pending: "Ожидает согласования", approved: "Согласована", rejected: "Отклонена",
@@ -1394,6 +1397,15 @@ async function renderStockTab(body, data) {
         <span class="muted small">${esc(s.inn || "")}${s.phone ? " · " + esc(s.phone) : ""}</span></span>
         <span class="actions"><button class="btn btn-ghost btn-sm" data-supplier-edit="${s.id}">Изменить</button><button class="btn btn-ghost btn-sm" data-supplier-history="${s.id}">История цен</button></span></div>`).join("") : '<p class="muted small">Поставщиков пока нет. Добавьте справочник или оформите первый заказ.</p>'}
     </div>` : ""}
+    ${isOwner ? `<details class="card procurement-analytics">
+      <summary><b>Сравнение закупочных цен</b></summary>
+      <p class="muted small">Средняя цена поставщика и фактическая цена материала с учётом распределённой доставки. Данные сгруппированы по материалу и поставщику.</p>
+      ${analytics.length ? analytics.slice(0, 100).map(x => `<div class="doc-line">
+        <div><b>${esc(x.material_name)}</b><div class="muted small">${esc(x.supplier_name)} · принято ${qty(x.qty_milli)} ${esc(x.material_unit)} · приёмок: ${x.receipt_count}</div></div>
+        <div><b>${money(x.average_landed_price_kop)} / ед.</b><div class="muted small">Без доставки: ${money(x.average_supplier_price_kop)} · последняя: ${money(x.last_landed_price_kop)}</div></div>
+      </div>`).join("") : '<p class="muted small">Аналитика появится после первых приёмок закупок.</p>'}
+      ${analyticsTruncated ? '<p class="muted small">Показаны данные по последним 1 000 приёмкам.</p>' : ""}
+    </details>` : ""}
     <h3>Заявки и закупки</h3>
     ${requests.length ? requests.map(r => `
       <div class="card" style="margin-bottom:10px">
