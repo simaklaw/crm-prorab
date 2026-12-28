@@ -934,11 +934,18 @@ function renderTasksTab(body, data) {
 function openTaskDatesModal(t, data) {
   const pid = data.project.id;
   const others = data.tasks.filter(x => x.id !== t.id);
+  const item = data.estimate.find(x => x.id === t.estimate_item_id);
+  const otherAllocated = others.filter(x => x.estimate_item_id === t.estimate_item_id)
+    .reduce((sum, x) => sum + x.plan_milli, 0);
+  const maxPlan = Math.max(0, (item?.qty_milli || 0) - otherAllocated);
   const m = openModal(`
     <h2>Сроки и зависимости</h2>
     <p class="muted small">Задача: <b>${esc(t.item_name)}</b>. Предшествующая задача не может создать цикл.</p>
     <div id="td-err"></div>
     <form id="td-form">
+      <label>Плановый объём (${esc(item?.unit || "")})
+        <input name="plan" inputmode="decimal" value="${qty(t.plan_milli).replace(/\s/g, "")}" required></label>
+      <p class="muted small">Уже принято: ${qty(t.accepted_milli || 0)}. Максимум с учётом других задач по позиции: ${qty(maxPlan)}.</p>
       <label>Начало<input type="date" name="start" value="${esc(t.start_date || t.due_date)}"></label>
       <label>Срок (окончание)<input type="date" name="due" value="${esc(t.due_date)}" required></label>
       <label>После задачи
@@ -958,9 +965,10 @@ function openTaskDatesModal(t, data) {
     busy(btn, true);
     try {
       await api(`/api/tasks/${t.id}`, { method: "PATCH", body: {
+        plan_qty: f.elements.plan.value,
         start_date: f.elements.start.value, due_date: f.elements.due.value,
         depends_on_id: f.elements.dep.value || null } });
-      closeModal(); toast("Сроки задачи обновлены"); renderProject(pid);
+      closeModal(); toast("План и сроки задачи обновлены"); renderProject(pid);
     } catch (err) {
       busy(btn, false);
       setBanner(m, err.message + " Введённые поля сохранены.");
