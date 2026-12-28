@@ -309,8 +309,9 @@ def main():
             foreman.fill('#purchase-request-form input[name="comment"]', "Комплект материалов на объект")
             foreman.click('#purchase-request-form button[type="submit"]')
             foreman.wait_for_selector(".toast")
-            foreman.wait_for_function("() => document.querySelector('h1')?.textContent.includes('Мои задачи')")
-            expect("Заявка №" in foreman.locator("main").inner_text(),
+            foreman.wait_for_function("() => document.querySelector('main')?.innerText.includes('Заявка №')")
+            expect("Заявка №" in foreman.locator("main").inner_text()
+                   and "Мои задачи" in foreman.locator("h1").inner_text(),
                    "после отправки прораб возвращается в свой кабинет и видит заявку")
 
             # Владелец корректирует первую позицию, согласует заявку и оформляет заказ.
