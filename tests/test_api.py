@@ -280,6 +280,39 @@ class ScenarioTest(ServerTest):
         self.assertEqual(detail["invoiced_total_kop"], 5_040_000)
 
     def test_12_estimate_edit_does_not_rewrite_accepted_work_or_documents(self):
+        # Если аудит не записался, изменение сметы также должно откатиться.
+        conn = server.connect()
+        try:
+            before = conn.execute(
+                "SELECT price_kop, qty_milli, name, unit FROM estimate_items WHERE id=?",
+                (self.item_id,)).fetchone()
+            conn.execute(
+                "CREATE TRIGGER fail_estimate_edit_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='estimate_item_edited' "
+                "BEGIN SELECT RAISE(ABORT, 'injected estimate audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, _, _ = self.req("PATCH", f"/api/estimate-items/{self.item_id}",
+                                    {"price": "1600"}, cookie=self.owner)
+            self.assertEqual(status, 500)
+        finally:
+            conn = server.connect()
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_estimate_edit_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = server.connect()
+        try:
+            after = conn.execute(
+                "SELECT price_kop, qty_milli, name, unit FROM estimate_items WHERE id=?",
+                (self.item_id,)).fetchone()
+            self.assertEqual(tuple(after), tuple(before))
+        finally:
+            conn.close()
+
         status, _, _ = self.req("PATCH", f"/api/estimate-items/{self.item_id}",
                                 {"price": "1500", "qty": "55",
                                  "name": "Укладка плитки — обновлённая смета",
