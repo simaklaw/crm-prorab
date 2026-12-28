@@ -31,6 +31,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from db import connect as _connect_db
+from auth import hash_password, public_user, verify_password
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -428,10 +429,6 @@ def log_audit(conn, user, action, entity, entity_id=None, details="", project_id
 def connect():
     """Совместимая точка входа для API и тестов; путь остаётся управляемым server.py."""
     return _connect_db(DB_PATH)
-
-
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 120_000).hex()
 
 
 def seed(conn):
@@ -844,7 +841,7 @@ def login(h, conn):
     if _login_locked(username):
         raise ApiError(429, "Слишком много неудачных попыток входа. Подождите минуту и попробуйте снова.")
     row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-    if not row or not hmac.compare_digest(row["password_hash"], hash_password(password, row["salt"])):
+    if not row or not verify_password(password, row["salt"], row["password_hash"]):
         _login_note_fail(username)
         raise ApiError(401, "Неверный логин или пароль. Для демо: owner / owner123 или prorab / prorab123")
     if "is_active" in row.keys() and row["is_active"] == 0:
@@ -865,7 +862,7 @@ def change_password(h, conn):
     current = body.get("current_password") or ""
     new = body.get("new_password") or ""
     row = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
-    if not row or not hmac.compare_digest(row["password_hash"], hash_password(current, row["salt"])):
+    if not row or not verify_password(current, row["salt"], row["password_hash"]):
         raise ApiError(401, "Текущий пароль введён неверно")
     if len(new) < 6:
         raise ApiError(400, "Новый пароль должен быть не короче 6 символов")
@@ -887,11 +884,6 @@ def logout(h, conn):
         conn.execute("DELETE FROM sessions WHERE token=?", (m.value,))
         conn.commit()
     h.send_json({"ok": True}, headers={"Set-Cookie": "crm_session=; Path=/; HttpOnly; Max-Age=0"})
-
-
-def public_user(row):
-    return {"id": row["id"], "username": row["username"], "name": row["name"],
-            "role": row["role"], "company_id": row["company_id"]}
 
 
 @route("GET", r"/api/me")
