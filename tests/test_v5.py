@@ -144,29 +144,45 @@ class V5Test(unittest.TestCase):
         invoice = [d for d in docs if d["kind"] == "invoice"][0]
         self.assertEqual(invoice["total_kop"], 100000)  # 10 * 100 ₽
         # Частичная оплата 400 ₽
-        st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "400", "paid_date": "2027-03-02", "method": "bank"})
+        payment_body = {"request_id": "pay-request-0001", "amount": "400",
+                        "paid_date": "2027-03-02", "method": "bank"}
+        st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", payment_body)
         self.assertEqual(st, 201, data)
         self.assertEqual(data["payment_status"], "partial")
         self.assertEqual(data["debt_kop"], 60000)
+
+        # Потерянный ответ и повторная отправка с тем же ключом не создают вторую оплату.
+        st, duplicate = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", payment_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["paid_kop"], 40000)
+        self.assertEqual(duplicate["debt_kop"], 60000)
+
+        # Один request_id нельзя использовать для другой суммы.
+        conflict_body = {**payment_body, "amount": "401"}
+        st, conflict = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", conflict_body)
+        self.assertEqual(st, 409)
+        self.assertIn("request_id", conflict["error"])
+
         # Переплата запрещена
         st, _ = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "700", "paid_date": "2027-03-03"})
+            "request_id": "pay-request-0002", "amount": "700", "paid_date": "2027-03-03"})
         self.assertEqual(st, 400)
         # Доплата остатка — полностью оплачен
         st, data = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "600", "paid_date": "2027-03-04", "method": "cash"})
+            "request_id": "pay-request-0003", "amount": "600",
+            "paid_date": "2027-03-04", "method": "cash"})
         self.assertEqual(st, 201, data)
         self.assertEqual(data["payment_status"], "paid")
         self.assertEqual(data["debt_kop"], 0)
         # Прораб оплаты не вносит
         st, _ = self.foreman.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "amount": "1", "paid_date": "2027-03-04"})
+            "request_id": "pay-request-0004", "amount": "1", "paid_date": "2027-03-04"})
         self.assertEqual(st, 403)
         # Оплата по акту запрещена
         act = [d for d in docs if d["kind"] == "act"][0]
         st, _ = self.owner.json("POST", f"/api/documents/{act['id']}/payments", {
-            "amount": "1", "paid_date": "2027-03-04"})
+            "request_id": "pay-request-0005", "amount": "1", "paid_date": "2027-03-04"})
         self.assertEqual(st, 400)
         type(self).paid_invoice_id = invoice["id"]
 
@@ -208,30 +224,54 @@ class V5Test(unittest.TestCase):
         st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
             "move_type": "in", "qty": "10"})
         self.assertEqual(st, 403)
-        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "in", "qty": "20", "price": "350"})
+        inbound_body = {"request_id": "stock-in-request-01", "move_type": "in",
+                        "qty": "20", "price": "350"}
+        st, data = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", inbound_body)
         self.assertEqual(st, 201, data)
         self.assertEqual(data["balance_milli"], 20000)
-        # Прораб списывает со склада объекта
-        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "out", "qty": "7", "comment": "фундамент"})
+
+        # Повторный приход не увеличивает остаток второй раз.
+        st, duplicate = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", inbound_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["balance_milli"], 20000)
+        conflict_body = {**inbound_body, "qty": "21"}
+        st, conflict = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", conflict_body)
+        self.assertEqual(st, 409)
+        self.assertIn("request_id", conflict["error"])
+
+        # Прораб списывает со склада объекта.
+        issue_body = {"request_id": "stock-out-request-01", "move_type": "out",
+                      "qty": "7", "comment": "фундамент"}
+        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", issue_body)
         self.assertEqual(st, 201, data)
         self.assertEqual(data["balance_milli"], 13000)
+        # Повторная отправка расхода не списывает материал второй раз.
+        st, duplicate = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", issue_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["balance_milli"], 13000)
+
         # Расход больше остатка запрещён.
         st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "out", "qty": "99"})
+            "request_id": "stock-out-request-02", "move_type": "out", "qty": "99"})
         self.assertEqual(st, 400)
 
         # Возврат нельзя оформить больше ранее выданного количества.
         st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "return", "qty": "99"})
+            "request_id": "stock-return-request-01", "move_type": "return", "qty": "99"})
         self.assertEqual(st, 400)
-        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "return", "qty": "7", "comment": "Возврат остатка"})
+        return_body = {"request_id": "stock-return-request-02", "move_type": "return",
+                       "qty": "7", "comment": "Возврат остатка"}
+        st, data = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", return_body)
         self.assertEqual(st, 201, data)
         self.assertEqual(data["balance_milli"], 20000)
+        st, duplicate = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", return_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["balance_milli"], 20000)
         st, _ = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
-            "move_type": "return", "qty": "0,001"})
+            "request_id": "stock-return-request-03", "move_type": "return", "qty": "0,001"})
         self.assertEqual(st, 400)
 
         st, data = self.owner.json("GET", "/api/projects/1/materials")
