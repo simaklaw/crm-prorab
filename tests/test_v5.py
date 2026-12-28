@@ -182,6 +182,53 @@ class V5Test(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_legacy_project_files_migrate_for_report_photos_without_data_loss(self):
+        db_path = Path(self.tmp) / "legacy_project_files.sqlite3"
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.executescript(server.SCHEMA)
+            conn.execute("INSERT INTO companies (id, name) VALUES (1, 'Старая компания')")
+            conn.execute("INSERT INTO projects (id, company_id, name) VALUES (1, 1, 'Старый объект')")
+            # Восстанавливаем структуру project_files до привязки фото к отчётам.
+            conn.execute("DROP TABLE project_files")
+            conn.execute("""
+                CREATE TABLE project_files (
+                    id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
+                    company_id INTEGER NOT NULL REFERENCES companies(id),
+                    kind TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL, data BLOB NOT NULL,
+                    created_by INTEGER, created_at TEXT NOT NULL
+                )
+            """)
+            conn.execute(
+                "INSERT INTO project_files (id, project_id, company_id, kind, name, mime, "
+                "size_bytes, data, created_by, created_at) "
+                "VALUES (9, 1, 1, 'photo', 'old.jpg', 'image/jpeg', 3, ?, 1, '2026-01-01T00:00:00Z')",
+                (b"old",))
+            conn.commit()
+
+            server.ensure_columns(conn)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(project_files)")}
+            self.assertIn("report_id", columns)
+            self.assertIn("upload_request_id", columns)
+            migrated = conn.execute(
+                "SELECT id, project_id, company_id, name, size_bytes, data, report_id, upload_request_id "
+                "FROM project_files WHERE id=9").fetchone()
+            self.assertEqual(tuple(migrated[:5]), (9, 1, 1, "old.jpg", 3))
+            self.assertEqual(migrated["data"], b"old")
+            self.assertIsNone(migrated["report_id"])
+            self.assertIsNone(migrated["upload_request_id"])
+            index = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_project_files_report'"
+            ).fetchone()
+            self.assertIsNotNone(index)
+
+            server.ensure_columns(conn)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM project_files").fetchone()[0], 1)
+        finally:
+            conn.close()
+
     def test_accepted_report_keeps_estimate_snapshot_after_item_edit(self):
         st, item = self.owner.json("POST", "/api/projects/1/estimate/manual", {
             "name": "Исходная работа для снимка", "unit": "шт", "qty": "10", "price": "100"})
