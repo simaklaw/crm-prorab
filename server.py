@@ -318,7 +318,8 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   move_type TEXT NOT NULL CHECK (move_type IN ('in','out','return')),
   qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
   price_kop INTEGER NOT NULL DEFAULT 0 CHECK (price_kop >= 0),
-  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
+  request_id TEXT
 );
 CREATE TABLE IF NOT EXISTS invoice_payments (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -326,7 +327,8 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
   amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
   paid_date TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'bank'
     CHECK (method IN ('bank','cash','card')),
-  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL
+  comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
+  request_id TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS ix_reports_task ON reports(task_id, status);
@@ -358,6 +360,8 @@ _MIGRATIONS = [
     ("tasks", "start_date", "TEXT"),
     ("tasks", "depends_on_id", "INTEGER"),
     ("sessions", "expires_at", "TEXT NOT NULL DEFAULT ''"),
+    ("stock_moves", "request_id", "TEXT"),
+    ("invoice_payments", "request_id", "TEXT"),
 ]
 
 
@@ -1613,9 +1617,35 @@ def add_payment(h, conn, did):
     if method not in ("bank", "cash", "card"):
         raise ApiError(400, "Способ оплаты: банк, наличные или карта")
     comment = str(body.get("comment") or "").strip()[:300]
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторной оплаты")
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            existing = conn.execute(
+                "SELECT * FROM invoice_payments WHERE company_id=? AND request_id=?",
+                (user["company_id"], request_id)).fetchone()
+            if existing:
+                same_request = (
+                    existing["created_by"] == user["id"]
+                    and existing["document_id"] == d["id"]
+                    and existing["amount_kop"] == amount_kop
+                    and existing["paid_date"] == paid_date
+                    and existing["method"] == method
+                    and existing["comment"] == comment
+                )
+                if not same_request:
+                    raise ApiError(409, "Этот request_id уже использован для другой оплаты")
+                paid_total = conn.execute(
+                    "SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+                    (d["id"],)).fetchone()["s"]
+                conn.execute("ROLLBACK")
+                h.send_json({"id": existing["id"], "paid_kop": int(paid_total),
+                             "debt_kop": int(d["total_kop"] - paid_total),
+                             "payment_status": _payment_status(d, int(paid_total)),
+                             "idempotent": True})
+                return
             cur_d = conn.execute("SELECT status, total_kop FROM documents WHERE id=?", (d["id"],)).fetchone()
             if cur_d["status"] == "voided":
                 raise ApiError(409, "Счёт аннулирован: оплаты не принимаются")
@@ -1624,9 +1654,10 @@ def add_payment(h, conn, did):
             if already + amount_kop > cur_d["total_kop"]:
                 raise ApiError(400, "Сумма оплат превышает сумму счёта")
             cur = conn.execute(
-                "INSERT INTO invoice_payments (company_id, document_id, amount_kop, paid_date, method, comment, created_by, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (user["company_id"], d["id"], amount_kop, paid_date, method, comment, user["id"], now_iso()))
+                "INSERT INTO invoice_payments (company_id, document_id, amount_kop, paid_date, method, comment, created_by, created_at, request_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (user["company_id"], d["id"], amount_kop, paid_date, method, comment,
+                 user["id"], now_iso(), request_id))
             log_audit(conn, user, "payment_created", "document", d["id"],
                       f"{fmt_money(amount_kop)} по счёту {d['number']}", project_id=d["project_id"])
             conn.execute("COMMIT")
@@ -2691,9 +2722,31 @@ def add_stock_move(h, conn, pid, mid):
     if body.get("price") not in (None, ""):
         price_kop = price_to_kop(body["price"], "Цена закупки")
     comment = str(body.get("comment") or "").strip()[:500]
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторного движения")
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            existing = conn.execute(
+                "SELECT * FROM stock_moves WHERE company_id=? AND request_id=?",
+                (user["company_id"], request_id)).fetchone()
+            if existing:
+                same_request = (
+                    existing["created_by"] == user["id"]
+                    and existing["project_id"] == p["id"]
+                    and existing["material_id"] == m["id"]
+                    and existing["move_type"] == move_type
+                    and existing["qty_milli"] == qty
+                    and existing["price_kop"] == price_kop
+                    and existing["comment"] == comment
+                )
+                if not same_request:
+                    raise ApiError(409, "Этот request_id уже использован для другого складского движения")
+                conn.execute("ROLLBACK")
+                h.send_json({"id": existing["id"], "balance_milli": _material_balance(conn, m["id"]),
+                             "idempotent": True})
+                return
             balance = _material_balance(conn, m["id"])
             if move_type == "out" and qty > balance:
                 raise ApiError(400, f"Нельзя списать больше остатка: доступно {fmt_qty(balance)} {m['unit']}")
@@ -2706,9 +2759,10 @@ def add_stock_move(h, conn, pid, mid):
                     raise ApiError(400,
                         f"Нельзя вернуть больше выданного: не возвращено {fmt_qty(max(0, int(outstanding_issued)))} {m['unit']}")
             cur = conn.execute(
-                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment, user["id"], now_iso()))
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at, request_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment,
+                 user["id"], now_iso(), request_id))
             log_audit(conn, user, f"stock_{move_type}", "material", m["id"],
                       f"{move_type}: {fmt_qty(qty)} {m['unit']} — {m['name']}", project_id=p["id"])
             conn.execute("COMMIT")
@@ -3067,6 +3121,12 @@ def make_server(host, port, db_path):
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_reports_request_id "
             "ON reports(request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_moves_request_id "
+            "ON stock_moves(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_invoice_payments_request_id "
+            "ON invoice_payments(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
         seed(conn)
     finally:
         conn.close()
