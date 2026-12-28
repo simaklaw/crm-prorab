@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from db import connect as _connect_db
-from auth import hash_password, public_user, verify_password
+from auth import hash_password, public_user, session_is_expired, verify_password
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -682,14 +682,8 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT u.*, s.expires_at AS session_expires_at FROM sessions s "
             "JOIN users u ON u.id = s.user_id WHERE s.token=?",
             (morsel.value,)).fetchone()
-        if row and row["session_expires_at"]:
-            # ISO-строки сравниваются лексикографически; пустой срок = старая сессия без срока (до миграции)
-            if row["session_expires_at"] <= now_iso():
-                conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
-                conn.commit()
-                return None
-        elif row:
-            # Пустой срок у строки, не прошедшей ensure_columns: считаем сессию истёкшей.
+        if row and session_is_expired(row["session_expires_at"]):
+            # Поддерживаем ISO-формат и legacy datetime SQLite; некорректный срок закрывает доступ.
             conn.execute("DELETE FROM sessions WHERE token=?", (morsel.value,))
             conn.commit()
             return None
