@@ -1257,6 +1257,67 @@ class TenantIsolationTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_payment_and_paired_document_void_are_serialized(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        report_id = self._new_accepted_report("Гонка оплаты и сторно")
+        status, batch = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/documents", {
+                "request_id": "void-payment-race-01", "lines": [{"report_id": report_id}]})
+        self.assertEqual(status, 200, batch)
+        act = next(d for d in batch["documents"] if d["kind"] == "act")
+        invoice = next(d for d in batch["documents"] if d["kind"] == "invoice")
+        cookie = self.owner2.cookie
+
+        def pay():
+            client = ApiClient(self.base)
+            client.cookie = cookie
+            return client.json("POST", f"/api/documents/{invoice['id']}/payments", {
+                "request_id": "void-pay-race-001", "amount_kop": 1000,
+                "paid_date": "2027-01-16", "method": "bank",
+            })
+
+        def void_act():
+            client = ApiClient(self.base)
+            client.cookie = cookie
+            return client.json("POST", f"/api/documents/{act['id']}/void", {
+                "reason": "Параллельная проверка оплаты и аннулирования",
+            })
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            payment_future = pool.submit(pay)
+            void_future = pool.submit(void_act)
+            payment_result = payment_future.result()
+            void_result = void_future.result()
+
+        self.assertIn(payment_result[0], (201, 409), payment_result)
+        self.assertIn(void_result[0], (200, 409), void_result)
+        self.assertEqual(
+            int(payment_result[0] == 201) + int(void_result[0] == 200), 1,
+            (payment_result, void_result))
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            paid = conn.execute(
+                "SELECT COALESCE(SUM(amount_kop),0) FROM invoice_payments WHERE document_id=?",
+                (invoice["id"],)).fetchone()[0]
+            statuses = conn.execute(
+                "SELECT kind, status FROM documents WHERE batch_id=? ORDER BY kind",
+                (batch["documents"][0].get("batch_id", 0),)).fetchall()
+            # batch_id is obtained from the document rows because the API response is intentionally compact.
+            if not statuses:
+                statuses = conn.execute(
+                    "SELECT kind, status FROM documents WHERE id IN (?,?) ORDER BY kind",
+                    (act["id"], invoice["id"])).fetchall()
+        finally:
+            conn.close()
+        if void_result[0] == 200:
+            self.assertEqual(paid, 0)
+            self.assertEqual([row[1] for row in statuses], ["voided", "voided"])
+        else:
+            self.assertEqual(paid, 1000)
+            self.assertEqual([row[1] for row in statuses], ["issued", "issued"])
+
     def test_project_archive_preserves_history_and_allows_invoice_payments(self):
         # The existing shared project has an accepted but unbilled report and must not archive.
         status, blocked = self.owner2.json("POST", f"/api/projects/{self.project2_id}/archive", {
