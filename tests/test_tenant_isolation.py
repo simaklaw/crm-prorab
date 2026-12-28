@@ -2380,6 +2380,10 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(status, 200, repeated)
         self.assertTrue(repeated["already_assigned"])
 
+        guest = ApiClient(self.base)
+        status, denied = guest.json("GET", path)
+        self.assertEqual(status, 401, denied)
+
         status, denied = self.foreman2.json("GET", path)
         self.assertEqual(status, 403, denied)
         status, foreign = self.owner1.json("GET", path)
