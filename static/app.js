@@ -1389,9 +1389,10 @@ async function renderStockTab(body, data) {
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
       </div></div>`).join("")
       : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
-    ${isOwner ? `<h3>Поставщики</h3><div class="card">
-      ${suppliers.length ? suppliers.map(s => `<div class="doc-line"><span><b>${esc(s.name)}</b><span class="muted small"> · заказов: ${s.order_count || 0} · закуплено на ${money(s.received_value_kop || 0)}</span></span>
-        <button class="btn btn-ghost btn-sm" data-supplier-history="${s.id}">История цен</button></div>`).join("") : '<p class="muted small">Поставщики появятся после оформления первого заказа.</p>'}
+    ${isOwner ? `<div class="row-between"><h3>Поставщики</h3><button class="btn btn-primary btn-sm" id="supplier-add-btn">Добавить поставщика</button></div><div class="card">
+      ${suppliers.length ? suppliers.map(s => `<div class="doc-line"><span><b>${esc(s.name)}</b> ${s.is_active ? "" : '<span class="badge">Неактивен</span>'}<span class="muted small"> · заказов: ${s.order_count || 0} · закуплено на ${money(s.received_value_kop || 0)}</span>
+        <span class="muted small">${esc(s.inn || "")}${s.phone ? " · " + esc(s.phone) : ""}</span></span>
+        <span class="actions"><button class="btn btn-ghost btn-sm" data-supplier-edit="${s.id}">Изменить</button><button class="btn btn-ghost btn-sm" data-supplier-history="${s.id}">История цен</button></span></div>`).join("") : '<p class="muted small">Поставщиков пока нет. Добавьте справочник или оформите первый заказ.</p>'}
     </div>` : ""}
     <h3>Заявки и закупки</h3>
     ${requests.length ? requests.map(r => `
@@ -1429,6 +1430,12 @@ async function renderStockTab(body, data) {
   body.querySelectorAll("[data-purchase-reject]").forEach(b => b.onclick = () => openPurchaseRejectModal(pid, b.dataset.purchaseReject));
   body.querySelectorAll("[data-purchase-order]").forEach(b => b.onclick = () => openPurchaseOrderModal(pid, b.dataset.purchaseOrder, suppliers));
   body.querySelectorAll("[data-supplier-history]").forEach(b => b.onclick = () => openSupplierPriceHistory(b.dataset.supplierHistory));
+  const supplierAdd = document.getElementById("supplier-add-btn");
+  if (supplierAdd) supplierAdd.onclick = () => openSupplierModal(null, pid);
+  body.querySelectorAll("[data-supplier-edit]").forEach(b => b.onclick = () => {
+    const supplier = suppliers.find(x => x.id === Number(b.dataset.supplierEdit));
+    if (supplier) openSupplierModal(supplier, pid);
+  });
   body.querySelectorAll("[data-purchase-receive]").forEach(b => b.onclick = () => {
     const [requestId, lineId] = b.dataset.purchaseReceive.split(":");
     openPurchaseReceiveModal(pid, requestId, lineId);
@@ -1466,6 +1473,42 @@ function collectPurchaseLineEditor(container) {
   }));
 }
 
+
+
+function openSupplierModal(supplier, pid) {
+  const editing = Boolean(supplier);
+  const m = openModal(`
+    <h2>${editing ? "Карточка поставщика" : "Новый поставщик"}</h2>
+    <div id="supplier-form-error"></div>
+    <form id="supplier-form">
+      <label>Наименование<input name="name" required maxlength="200" value="${esc(supplier?.name || "")}"></label>
+      <label>ИНН<input name="inn" inputmode="numeric" maxlength="12" value="${esc(supplier?.inn || "")}"></label>
+      <label>Контактное лицо<input name="contact_name" maxlength="160" value="${esc(supplier?.contact_name || "")}"></label>
+      <label>Телефон<input name="phone" maxlength="40" value="${esc(supplier?.phone || "")}"></label>
+      <label>Электронная почта<input name="email" type="email" maxlength="160" value="${esc(supplier?.email || "")}"></label>
+      <label>Примечание<textarea name="note" rows="2" maxlength="1000">${esc(supplier?.note || "")}</textarea></label>
+      ${editing ? `<label class="check-row"><input type="checkbox" name="is_active" ${supplier.is_active ? "checked" : ""}> Активный поставщик</label>` : ""}
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="supplier-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сохранить</button></div>
+    </form>`);
+  m.querySelector("#supplier-cancel").onclick = closeModal;
+  const form = m.querySelector("#supplier-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]'); busy(btn, true);
+    const body = {
+      name: form.name.value, inn: form.inn.value, contact_name: form.contact_name.value,
+      phone: form.phone.value, email: form.email.value, note: form.note.value,
+    };
+    if (editing) body.is_active = form.is_active.checked;
+    try {
+      await api(editing ? `/api/suppliers/${supplier.id}` : "/api/suppliers",
+        { method: editing ? "PATCH" : "POST", body });
+      closeModal(); toast(editing ? "Карточка поставщика обновлена" : "Поставщик добавлен");
+      renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message); }
+  };
+}
 
 async function openSupplierPriceHistory(supplierId) {
   try {
