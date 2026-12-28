@@ -1396,11 +1396,9 @@ async function renderStockTab(body, data) {
     const mat = mats.find(x => x.id === Number(mid));
     await openStockMoveModal(data, mat, type);
   });
-  body.querySelectorAll("[data-purchase-approve]").forEach(b => b.onclick = async () => {
-    try {
-      await api(`/api/purchase-requests/${b.dataset.purchaseApprove}/decision`, { method: "POST", body: { action: "approve" } });
-      toast("Заявка согласована"); renderProject(pid);
-    } catch (err) { toast(err.message, "error"); }
+  body.querySelectorAll("[data-purchase-approve]").forEach(b => b.onclick = () => {
+    const request = requests.find(r => r.id === Number(b.dataset.purchaseApprove));
+    if (request) openPurchaseApproveModal(pid, request, mats);
   });
   body.querySelectorAll("[data-purchase-reject]").forEach(b => b.onclick = () => openPurchaseRejectModal(pid, b.dataset.purchaseReject));
   body.querySelectorAll("[data-purchase-order]").forEach(b => b.onclick = () => openPurchaseOrderModal(pid, b.dataset.purchaseOrder));
@@ -1410,33 +1408,110 @@ async function renderStockTab(body, data) {
   });
 }
 
+function addPurchaseLineEditorRow(container, mats, materialId = "", qtyValue = "") {
+  const row = document.createElement("div");
+  row.className = "card purchase-line-editor";
+  row.innerHTML = `
+    <label>Материал<select name="material_id" required>
+      ${mats.map(x => `<option value="${x.id}" ${Number(materialId) === x.id ? "selected" : ""}>${esc(x.name)} — ${esc(x.unit)}</option>`).join("")}
+    </select></label>
+    <label>Количество<input name="qty" inputmode="decimal" required placeholder="например, 25" value="${esc(qtyValue)}"></label>
+    <button type="button" class="btn btn-ghost btn-sm" data-remove-purchase-line>Убрать позицию</button>`;
+  row.querySelector("[data-remove-purchase-line]").onclick = () => {
+    row.remove();
+    syncPurchaseLineEditor(container);
+  };
+  container.appendChild(row);
+  syncPurchaseLineEditor(container);
+}
+
+function syncPurchaseLineEditor(container) {
+  const rows = [...container.querySelectorAll(".purchase-line-editor")];
+  rows.forEach(row => {
+    row.querySelector("[data-remove-purchase-line]").disabled = rows.length <= 1;
+  });
+}
+
+function collectPurchaseLineEditor(container) {
+  return [...container.querySelectorAll(".purchase-line-editor")].map(row => ({
+    material_id: Number(row.querySelector('[name="material_id"]').value),
+    qty: row.querySelector('[name="qty"]').value,
+  }));
+}
+
 function openPurchaseRequestModal(data, mats) {
   const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   if (!mats.length) { toast("Сначала добавьте материал на вкладке «Склад»", "error"); return; }
   const m = openModal(`
     <h2>Заявка на закупку</h2>
-    <p class="muted small">Заявка отправится владельцу на согласование. После согласования заказ можно будет принять прямо на склад.</p>
+    <p class="muted small">Добавьте все необходимые материалы в одну заявку. Владелец сможет согласовать или скорректировать количества.</p>
     <div id="purchase-request-error"></div>
     <form id="purchase-request-form">
-      <label>Материал<select name="material_id" required>${mats.map(x => `<option value="${x.id}">${esc(x.name)} — ${esc(x.unit)}</option>`).join("")}</select></label>
-      <label>Количество<input name="qty" inputmode="decimal" required placeholder="например, 25"></label>
+      <div id="purchase-request-lines"></div>
+      <button type="button" class="btn btn-ghost btn-sm" id="purchase-request-add-line">+ Добавить материал</button>
       <label>Требуется к дате<input name="need_by" type="date" required></label>
-      <label>Комментарий<input name="comment" maxlength="1000" placeholder="Для каких работ нужен материал"></label>
+      <label>Комментарий<input name="comment" maxlength="1000" placeholder="Для каких работ нужны материалы"></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-request-cancel">Отмена</button>
       <button type="submit" class="btn btn-primary">Отправить владельцу</button></div>
     </form>`);
   m.querySelector("#purchase-request-cancel").onclick = closeModal;
   const form = m.querySelector("#purchase-request-form");
+  const lines = m.querySelector("#purchase-request-lines");
+  addPurchaseLineEditorRow(lines, mats, mats[0].id, "");
+  m.querySelector("#purchase-request-add-line").onclick = () => {
+    if (lines.querySelectorAll(".purchase-line-editor").length >= 50) {
+      toast("В одной заявке может быть не более 50 позиций", "error"); return;
+    }
+    addPurchaseLineEditorRow(lines, mats, mats[0].id, "");
+  };
   form.onsubmit = async e => {
     e.preventDefault();
     const btn = form.querySelector("button[type=submit]"); busy(btn, true);
     try {
       await api(`/api/projects/${data.project.id}/purchase-requests`, { method: "POST", body: {
         request_id: requestId, need_by: form.need_by.value, comment: form.comment.value,
-        items: [{ material_id: Number(form.material_id.value), qty: form.qty.value }],
+        items: collectPurchaseLineEditor(lines),
       }});
       closeModal(); toast("Заявка отправлена на согласование"); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
+}
+
+function openPurchaseApproveModal(pid, request, mats) {
+  const m = openModal(`
+    <h2>Согласование заявки №${request.id}</h2>
+    <p class="muted small">Проверьте состав и количества. При необходимости измените позиции или добавьте материал до подтверждения заказа.</p>
+    <div id="purchase-approve-error"></div>
+    <form id="purchase-approve-form">
+      <div id="purchase-approve-lines"></div>
+      <button type="button" class="btn btn-ghost btn-sm" id="purchase-approve-add-line">+ Добавить материал</button>
+      <label>Новая дата необходимости<input name="need_by" type="date" required value="${esc(request.need_by)}"></label>
+      <label>Комментарий к заявке<textarea name="request_comment" rows="2" maxlength="1000">${esc(request.comment || "")}</textarea></label>
+      <label>Комментарий решения (необязательно)<textarea name="decision_comment" rows="2" maxlength="1000"></textarea></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-approve-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary">Согласовать заявку</button></div>
+    </form>`);
+  m.querySelector("#purchase-approve-cancel").onclick = closeModal;
+  const form = m.querySelector("#purchase-approve-form");
+  const lines = m.querySelector("#purchase-approve-lines");
+  request.lines.forEach(line => addPurchaseLineEditorRow(lines, mats, line.material_id, qty(line.qty_milli)));
+  m.querySelector("#purchase-approve-add-line").onclick = () => {
+    if (lines.querySelectorAll(".purchase-line-editor").length >= 50) {
+      toast("В одной заявке может быть не более 50 позиций", "error"); return;
+    }
+    addPurchaseLineEditorRow(lines, mats, mats[0].id, "");
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector("button[type=submit]"); busy(btn, true);
+    try {
+      await api(`/api/purchase-requests/${request.id}/decision`, { method: "POST", body: {
+        action: "approve", comment: form.decision_comment.value,
+        need_by: form.need_by.value, request_comment: form.request_comment.value,
+        items: collectPurchaseLineEditor(lines),
+      }});
+      closeModal(); toast("Заявка согласована"); renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Изменения сохранены в форме."); }
   };
 }
 
