@@ -678,14 +678,25 @@ class TenantIsolationTests(unittest.TestCase):
     def test_concurrent_owner_deactivation_cannot_leave_company_without_owner(self):
         from concurrent.futures import ThreadPoolExecutor
 
-        status, created = self.owner2.json("POST", "/api/users", {
-            "username": "tenant2_owner3", "name": "Владелец 3",
-            "role": "owner", "password": "owner3pass",
-        })
-        self.assertEqual(status, 201, created)
-        owner3_id = created["id"]
-        owner3 = ApiClient(self.base)
-        status, login = owner3.login("tenant2_owner3", "owner3pass")
+        # Изолированная компания с ровно двумя владельцами: другие тесты и
+        # учётные записи tenant 2 не затрагиваются.
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO companies (id, name, inn, customer_name) VALUES (3,?,?,?)",
+                ("Тест гонки владельцев", "", ""))
+            owner_a_id = self._insert_user(
+                conn, 3, "race_owner_a", "Владелец A", "owner", "racepassa")
+            owner_b_id = self._insert_user(
+                conn, 3, "race_owner_b", "Владелец B", "owner", "racepassb")
+            conn.commit()
+        finally:
+            conn.close()
+
+        owner_a, owner_b = ApiClient(self.base), ApiClient(self.base)
+        status, login = owner_a.login("race_owner_a", "racepassa")
+        self.assertEqual(status, 200, login)
+        status, login = owner_b.login("race_owner_b", "racepassb")
         self.assertEqual(status, 200, login)
 
         def deactivate(client, target_id):
@@ -694,7 +705,7 @@ class TenantIsolationTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(
                 lambda args: deactivate(*args),
-                [(self.owner2, owner3_id), (owner3, self.owner2_user_id)]
+                [(owner_a, owner_b_id), (owner_b, owner_a_id)]
             ))
 
         statuses = [status for status, _ in results]
@@ -704,7 +715,7 @@ class TenantIsolationTests(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             active_owners = conn.execute(
-                "SELECT COUNT(*) FROM users WHERE company_id=2 AND role='owner' AND is_active=1"
+                "SELECT COUNT(*) FROM users WHERE company_id=3 AND role='owner' AND is_active=1"
             ).fetchone()[0]
         finally:
             conn.close()
