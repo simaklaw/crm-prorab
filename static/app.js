@@ -1407,7 +1407,7 @@ async function renderStockTab(body, data) {
         ${r.supplier ? `<p class="small muted">Поставщик: ${esc(r.supplier)} · заказ №${esc(r.order_number)} · поставка: ${esc(r.expected_delivery || "не указана")}</p>` : ""}
         ${purchaseHistoryMarkup(r.history)}
         ${purchaseDocumentsMarkup(r.documents)}
-        ${purchaseDeliveriesMarkup(r.deliveries)}
+        ${purchaseDeliveriesMarkup(r.deliveries, isOwner)}
         <div class="actions">
           ${isOwner ? `<button class="btn btn-ghost btn-sm" data-purchase-files="${r.id}">Накладные и документы (${(r.documents || []).length})</button>` : ""}
           ${isOwner && r.status === "pending" ? `<button class="btn btn-ok btn-sm" data-purchase-approve="${r.id}">Согласовать</button><button class="btn btn-ghost btn-sm" data-purchase-reject="${r.id}">Отклонить</button>` : ""}
@@ -1455,12 +1455,12 @@ async function renderStockTab(body, data) {
 
 
 
-function purchaseDeliveriesMarkup(deliveries = []) {
+function purchaseDeliveriesMarkup(deliveries = [], isOwner = false) {
   if (!deliveries.length) return "";
   return `<div class="purchase-deliveries small"><b>Поставки и доставка</b>
     ${deliveries.map(d => `<div class="doc-line"><span>${esc(d.delivery_ref)} · приёмок: ${d.receipt_count}
       ${d.status === "allocated" ? ` · транспорт: ${money(d.transport_cost_kop)} распределён` : " · ожидает распределения"}</span>
-      ${d.status === "open" ? `<button class="btn btn-ghost btn-sm" data-delivery-allocate="${d.id}">Распределить доставку</button>` : ""}</div>`).join("")}
+      ${isOwner && d.status === "open" ? `<button class="btn btn-ghost btn-sm" data-delivery-allocate="${d.id}">Распределить доставку</button>` : ""}</div>`).join("")}
   </div>`;
 }
 
