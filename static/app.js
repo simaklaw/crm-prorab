@@ -10,6 +10,7 @@ const state = {
 
 const app = document.getElementById("app");
 const modalRoot = document.getElementById("modal-root");
+let modalReturnFocus = null;
 
 /* ---------- утилиты ---------- */
 
@@ -75,13 +76,51 @@ function setBanner(container, msg, kind = "error") {
 }
 
 function openModal(html) {
-  modalRoot.innerHTML = `<div class="overlay"><div class="modal" role="dialog">${html}</div></div>`;
+  modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modalRoot.innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true" aria-label="Диалоговое окно" tabindex="-1">${html}</div></div>`;
   const overlay = modalRoot.querySelector(".overlay");
+  const dialog = modalRoot.querySelector(".modal");
   overlay.addEventListener("click", e => { if (e.target === overlay) closeModal(); });
-  return modalRoot.querySelector(".modal");
+
+  // Модальное окно удерживает клавиатурный фокус внутри себя.
+  dialog.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeModal();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const focusable = [...dialog.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )].filter(el => el.getClientRects().length && el.getAttribute("aria-hidden") !== "true");
+    if (!focusable.length) {
+      e.preventDefault();
+      dialog.focus();
+      return;
+    }
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
+  const first = dialog.querySelector(
+    'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+  );
+  (first || dialog).focus();
+  return dialog;
 }
 
-function closeModal() { modalRoot.innerHTML = ""; }
+function closeModal() {
+  modalRoot.innerHTML = "";
+  const target = modalReturnFocus;
+  modalReturnFocus = null;
+  if (target && target.isConnected && typeof target.focus === "function") target.focus();
+}
 
 function badge(text, cls) { return `<span class="badge ${cls}">${esc(text)}</span>`; }
 
