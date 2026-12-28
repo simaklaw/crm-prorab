@@ -1364,7 +1364,8 @@ async function renderStockTab(body, data) {
       api(`/api/projects/${pid}/purchase-requests`),
       isOwner ? api("/api/suppliers") : Promise.resolve({ suppliers: [] }),
       isOwner ? api("/api/procurement/analytics") : Promise.resolve({ rows: [] }),
-      isOwner ? api(`/api/projects/${pid}/procurement/analytics`) : Promise.resolve(null),\n      isOwner ? api("/api/procurement/price-trends") : Promise.resolve({ series: [], alerts: [] }),
+      isOwner ? api(`/api/projects/${pid}/procurement/analytics`) : Promise.resolve(null),
+      isOwner ? api("/api/procurement/price-trends") : Promise.resolve({ series: [], alerts: [] }),
     ]);
     mats = stock.materials || [];
     requests = procurement.requests || [];
