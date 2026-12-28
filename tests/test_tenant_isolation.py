@@ -1012,6 +1012,192 @@ class TenantIsolationTests(unittest.TestCase):
             conn.close()
         self.assertEqual((shifts, memberships, membership_audits), (0, 0, 0))
 
+    def test_file_mutations_roll_back_if_audit_insert_fails(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_file_upload_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='file_uploaded' "
+                "BEGIN SELECT RAISE(ABORT, 'injected file upload audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json(
+                "POST", f"/api/projects/{self.project2_id}/files", {
+                    "filename": "must-rollback.txt", "mime": "text/plain",
+                    "content_b64": base64.b64encode(b"rollback").decode("ascii"),
+                })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_file_upload_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM project_files WHERE project_id=? AND name='must-rollback.txt'",
+                (self.project2_id,)).fetchone()[0], 0)
+        finally:
+            conn.close()
+
+        status, uploaded = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/files", {
+                "filename": "delete-rollback.txt", "mime": "text/plain",
+                "content_b64": base64.b64encode(b"keep").decode("ascii"),
+            })
+        self.assertEqual(status, 201, uploaded)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_file_delete_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='file_deleted' "
+                "BEGIN SELECT RAISE(ABORT, 'injected file delete audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json("DELETE", f"/api/files/{uploaded['id']}")
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_file_delete_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute("SELECT data FROM project_files WHERE id=?",
+                               (uploaded["id"],)).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], b"keep")
+        finally:
+            conn.close()
+
+    def test_snag_mutations_roll_back_if_audit_insert_fails(self):
+        status, uploaded = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/files", {
+                "filename": "snag-audit-plan.pdf", "mime": "application/pdf",
+                "content_b64": base64.b64encode(b"plan").decode("ascii"),
+            })
+        self.assertEqual(status, 201, uploaded)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_snag_create_audit BEFORE INSERT ON audit_events "
+                "WHEN NEW.action='snag_created' "
+                "BEGIN SELECT RAISE(ABORT, 'injected snag create audit failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            status, payload = self.owner2.json("POST", "/api/snags", {
+                "file_id": uploaded["id"], "x": 0.25, "y": 0.5,
+                "title": "Must not persist", "comment": "rollback",
+            })
+            self.assertEqual(status, 500, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_snag_create_audit")
+                conn.commit()
+            finally:
+                conn.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM snags WHERE file_id=?", (uploaded["id"],)
+            ).fetchone()[0], 0)
+        finally:
+            conn.close()
+
+        status, snag = self.owner2.json("POST", "/api/snags", {
+            "file_id": uploaded["id"], "x": 0.25, "y": 0.5,
+            "title": "Existing defect", "comment": "keep",
+        })
+        self.assertEqual(status, 201, snag)
+        for action, method, body, expected_title in (
+            ("snag_edited", "PATCH", {"title": "Changed"}, "Existing defect"),
+            ("snag_deleted", "DELETE", None, "Existing defect"),
+        ):
+            trigger = "fail_" + action + "_audit"
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute(
+                    f"CREATE TRIGGER {trigger} BEFORE INSERT ON audit_events "
+                    f"WHEN NEW.action='{action}' "
+                    "BEGIN SELECT RAISE(ABORT, 'injected snag audit failure'); END")
+                conn.commit()
+            finally:
+                conn.close()
+            try:
+                status, payload = self.owner2.json(method, f"/api/snags/{snag['id']}", body)
+                self.assertEqual(status, 500, payload)
+            finally:
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                    conn.commit()
+                finally:
+                    conn.close()
+            conn = sqlite3.connect(self.db_path)
+            try:
+                row = conn.execute("SELECT title FROM snags WHERE id=?",
+                                   (snag["id"],)).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row[0], expected_title)
+            finally:
+                conn.close()
+
+    def test_shift_and_time_entry_deletions_roll_back_if_audit_insert_fails(self):
+        status, shift = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/shifts", {
+                "user_id": self.foreman2_id, "work_date": "2027-03-26",
+                "start_time": "08:00", "end_time": "17:00",
+            })
+        self.assertEqual(status, 201, shift)
+        status, entry = self.owner2.json(
+            "POST", f"/api/projects/{self.project2_id}/time-entries", {
+                "user_id": self.foreman2_id, "work_date": "2027-03-26",
+                "minutes": 60, "kind": "work",
+            })
+        self.assertEqual(status, 201, entry)
+
+        for action, path, table, record_id in (
+            ("shift_deleted", f"/api/shifts/{shift['id']}", "shifts", shift["id"]),
+            ("time_entry_deleted", f"/api/time-entries/{entry['id']}", "time_entries", entry["id"]),
+        ):
+            trigger = "fail_" + action + "_audit"
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute(
+                    f"CREATE TRIGGER {trigger} BEFORE INSERT ON audit_events "
+                    f"WHEN NEW.action='{action}' "
+                    "BEGIN SELECT RAISE(ABORT, 'injected delete audit failure'); END")
+                conn.commit()
+            finally:
+                conn.close()
+            try:
+                status, payload = self.owner2.json("DELETE", path)
+                self.assertEqual(status, 500, payload)
+            finally:
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                    conn.commit()
+                finally:
+                    conn.close()
+            conn = sqlite3.connect(self.db_path)
+            try:
+                self.assertIsNotNone(conn.execute(
+                    f"SELECT id FROM {table} WHERE id=?", (record_id,)).fetchone())
+            finally:
+                conn.close()
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
