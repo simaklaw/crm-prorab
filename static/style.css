@@ -514,3 +514,29 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(233,109,77,.
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Mobile ergonomics: keep primary touch targets comfortably operable. */
+@media (max-width: 640px) {
+  .btn,
+  .tab,
+  .navlink {
+    min-height: 44px;
+  }
+
+  .btn-sm {
+    min-height: 44px;
+    padding-top: 9px;
+    padding-bottom: 9px;
+  }
+
+  .navlink,
+  .tab,
+  .sidebar-actions .btn {
+    font-size: 12px;
+  }
+
+  .sidebar-actions .btn {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+}
