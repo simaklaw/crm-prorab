@@ -418,6 +418,16 @@ class V5Test(unittest.TestCase):
             self.assertEqual(st, 201, result)
             self.assertEqual(result["balance_milli"], 0)
 
+            # Сначала назначаем прораба на объект, чтобы проверка возврата
+            # дошла до контроля получателя, а не остановилась на членстве.
+            st, item = owner.json("POST", "/api/projects/1/estimate/manual", {
+                "name": "Проверка старой выдачи", "unit": "шт", "qty": "1", "price": "1"})
+            self.assertEqual(st, 201, item)
+            st, task = owner.json("POST", "/api/projects/1/tasks", {
+                "estimate_item_id": item["id"], "assignee_id": 2,
+                "due_date": "2027-01-15", "plan_qty": "1"})
+            self.assertEqual(st, 200, task)
+
             foreman = Client(base)
             st, _ = foreman.login("prorab", "prorab123")
             self.assertEqual(st, 200)
