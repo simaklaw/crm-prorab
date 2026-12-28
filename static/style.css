@@ -461,3 +461,14 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(233,109,77,.
   .project-progress-facts div:nth-child(odd) { border-left:0; padding-left:0; }
   .project-progress-facts b { font-size:18px; }
 }
+
+
+/* Архив объектов */
+.archive-section { margin-top: 34px; }
+.archived-project-card { border-style: dashed; background: var(--surface-muted, #f8faf8); }
+.project-heading-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.project-archive-banner {
+  margin: 14px 0 20px; padding: 14px 16px; border: 1px solid #d7c9a4;
+  border-radius: 12px; background: #fbf7eb; color: #59491f; line-height: 1.55;
+}
+.project-archive-banner b { color: #453611; }
