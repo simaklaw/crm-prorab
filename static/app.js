@@ -1336,6 +1336,24 @@ function openVoidModal(data, did) {
 
 /* ---------- склад объекта (журнал движений) ---------- */
 
+function purchaseHistoryMarkup(history) {
+  if (!history || !history.length) return "";
+  const labels = {
+    created: "Заявка создана", approve: "Заявка согласована",
+    reject: "Заявка отклонена", order_updated: "Заказ оформлен или обновлён",
+    received: "Поставка оприходована",
+  };
+  return `<details class="purchase-history">
+    <summary>История действий (${history.length})</summary>
+    ${history.map(entry => `
+      <div class="muted small purchase-history-entry">
+        <b>${esc(labels[entry.action] || entry.action)}</b> · ${fmtDate(entry.created_at)}
+        · ${esc(entry.actor_name || "Пользователь")}
+        ${entry.details && entry.details.summary ? `<div>${esc(entry.details.summary)}</div>` : ""}
+      </div>`).join("")}
+  </details>`;
+}
+
 async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
@@ -1380,6 +1398,7 @@ async function renderStockTab(body, data) {
         ${r.comment ? `<p class="small">${esc(r.comment)}</p>` : ""}
         ${r.decision_comment ? `<p class="small muted">Решение: ${esc(r.decision_comment)}</p>` : ""}
         ${r.supplier ? `<p class="small muted">Поставщик: ${esc(r.supplier)} · заказ №${esc(r.order_number)} · поставка: ${esc(r.expected_delivery || "не указана")}</p>` : ""}
+        ${purchaseHistoryMarkup(r.history)}
         <div class="actions">
           ${isOwner && r.status === "pending" ? `<button class="btn btn-ok btn-sm" data-purchase-approve="${r.id}">Согласовать</button><button class="btn btn-ghost btn-sm" data-purchase-reject="${r.id}">Отклонить</button>` : ""}
           ${isOwner && r.status === "approved" ? `<button class="btn btn-primary btn-sm" data-purchase-order="${r.id}">Оформить заказ</button>` : ""}
@@ -1772,6 +1791,7 @@ async function renderForeman() {
             <b>Заявка №${r.id}</b> · ${esc(({pending:"ожидает согласования",approved:"согласована",rejected:"отклонена",ordered:"заказана",partially_received:"принята частично",received:"получена"}[r.status] || r.status))}
             <div class="muted small">К ${esc(r.need_by)} · ${r.lines.map(x => `${esc(x.name_snapshot)}: ${qty(x.qty_milli)} ${esc(x.unit_snapshot)} (принято ${qty(x.received_milli)})`).join("; ")}</div>
             ${r.decision_comment ? `<div class="muted small">${esc(r.decision_comment)}</div>` : ""}
+            ${purchaseHistoryMarkup(r.history)}
           </div></div>`).join("") : `<p class="muted small">Заявок пока нет.</p>`}
       </div>`;
   }).join("");
