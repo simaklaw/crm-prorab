@@ -345,6 +345,7 @@ def main():
             owner.wait_for_selector("#purchase-receive-form")
             owner.fill('#purchase-receive-form input[name="qty"]', "2")
             owner.fill('#purchase-receive-form input[name="price"]', "100")
+            owner.fill('#purchase-receive-form input[name="delivery_ref"]', "E2E-TRUCK-001")
             owner.click('#purchase-receive-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("""async materialId => {
@@ -357,6 +358,7 @@ def main():
             owner.wait_for_selector("#purchase-receive-form")
             owner.fill('#purchase-receive-form input[name="qty"]', "5")
             owner.fill('#purchase-receive-form input[name="price"]', "50")
+            owner.fill('#purchase-receive-form input[name="delivery_ref"]', "E2E-TRUCK-001")
             owner.click('#purchase-receive-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("""async () => {
@@ -364,6 +366,20 @@ def main():
                 return d.requests.some(r => r.status === "received");
             }""")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Поставка принята')")
+
+            # Общая стоимость доставки распределяется между двумя принятыми материалами.
+            owner.wait_for_selector("button[data-delivery-allocate]")
+            owner.click("button[data-delivery-allocate]")
+            owner.wait_for_selector("#delivery-cost-form")
+            owner.fill('#delivery-cost-form input[name="transport_cost"]', "10.00")
+            owner.click('#delivery-cost-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""async () => {
+                const d = await (await fetch('/api/projects/1/purchase-requests')).json();
+                return d.requests.some(r => r.deliveries.some(x =>
+                    x.delivery_ref === "E2E-TRUCK-001" && x.status === "allocated"
+                    && x.transport_cost_kop === 1000));
+            }""")
 
             # Владелец прикрепляет подтверждающую накладную к закупке.
             owner.wait_for_selector("button[data-purchase-files]")
@@ -386,15 +402,17 @@ def main():
             received_stock = owner.evaluate("""async () => {
                 const d = await (await fetch('/api/projects/1/materials')).json();
                 return Object.fromEntries(d.materials.map(m => [m.name, {
-                    balance: m.balance_milli, purchased: m.purchased_kop
+                    balance: m.balance_milli, purchased: m.purchased_kop, transport: m.transport_kop
                 }]));
             }""")
             expect(received_stock["Кабель для E2E"]["balance"] == 9000
-                   and received_stock["Кабель для E2E"]["purchased"] == 20000,
-                   "приёмка закупки увеличила остаток кабеля и учла фактическую стоимость")
+                   and received_stock["Кабель для E2E"]["purchased"] == 20444
+                   and received_stock["Кабель для E2E"]["transport"] == 444,
+                   "себестоимость кабеля включает его долю общей доставки до копейки")
             expect(received_stock["Крепёж для E2E"]["balance"] == 5000
-                   and received_stock["Крепёж для E2E"]["purchased"] == 25000,
-                   "вторая позиция заявки отдельно оприходована с её фактической ценой")
+                   and received_stock["Крепёж для E2E"]["purchased"] == 25556
+                   and received_stock["Крепёж для E2E"]["transport"] == 556,
+                   "себестоимость крепежа включает остаток распределения доставки")
             owner.locator(".purchase-history summary").first.click()
             history_text = owner.locator("#tab-body").inner_text()
             expect("Заявка создана" in history_text and "Заявка согласована" in history_text
