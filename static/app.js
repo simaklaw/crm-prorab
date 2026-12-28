@@ -1357,21 +1357,21 @@ function purchaseHistoryMarkup(history) {
 async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
-  let mats = [], requests = [], suppliers = [], analytics = [], analyticsTruncated = false, projectAnalytics = null;
+  let mats = [], requests = [], suppliers = [], analytics = [], analyticsTruncated = false, projectAnalytics = null, priceTrends = { series: [], alerts: [], truncated: false };
   try {
-    const [stock, procurement, supplierData, analyticsData, projectAnalyticsData] = await Promise.all([
+    const [stock, procurement, supplierData, analyticsData, projectAnalyticsData, priceTrendData] = await Promise.all([
       api(`/api/projects/${pid}/materials`),
       api(`/api/projects/${pid}/purchase-requests`),
       isOwner ? api("/api/suppliers") : Promise.resolve({ suppliers: [] }),
       isOwner ? api("/api/procurement/analytics") : Promise.resolve({ rows: [] }),
-      isOwner ? api(`/api/projects/${pid}/procurement/analytics`) : Promise.resolve(null),
+      isOwner ? api(`/api/projects/${pid}/procurement/analytics`) : Promise.resolve(null),\n      isOwner ? api("/api/procurement/price-trends") : Promise.resolve({ series: [], alerts: [] }),
     ]);
     mats = stock.materials || [];
     requests = procurement.requests || [];
     suppliers = supplierData.suppliers || [];
     analytics = analyticsData.rows || [];
     analyticsTruncated = Boolean(analyticsData.truncated);
-    projectAnalytics = projectAnalyticsData;
+    projectAnalytics = projectAnalyticsData;\n    priceTrends = priceTrendData || { series: [], alerts: [], truncated: false };
   } catch (err) { body.innerHTML = banner(err.message); return; }
   const statusLabels = {
     pending: "Ожидает согласования", approved: "Согласована", rejected: "Отклонена",
@@ -1416,6 +1416,25 @@ async function renderStockTab(body, data) {
         <span class="muted small">${esc(s.inn || "")}${s.phone ? " · " + esc(s.phone) : ""}</span></span>
         <span class="actions"><button class="btn btn-ghost btn-sm" data-supplier-edit="${s.id}">Изменить</button><button class="btn btn-ghost btn-sm" data-supplier-history="${s.id}">История цен</button></span></div>`).join("") : '<p class="muted small">Поставщиков пока нет. Добавьте справочник или оформите первый заказ.</p>'}
     </div>` : ""}
+    ${isOwner ? `<details class="card procurement-price-trends">
+      <summary><b>Динамика цен и резкое подорожание</b></summary>
+      <p class="muted small">Средневзвешенная цена по фактическим приёмкам, с распределённой доставкой. Сравнение ведётся отдельно по материалу, единице измерения и поставщику.</p>
+      ${priceTrends.alerts.length ? `<div class="card" style="margin:8px 0">
+        <b>Требуют проверки (${priceTrends.alerts.length})</b>
+        ${priceTrends.alerts.slice(0, 20).map(x => `<div class="doc-line">
+          <span><b>${esc(x.material_name)}</b> · ${esc(x.material_unit)}<div class="muted small">${esc(x.supplier_name)} · ${esc(x.from_month)} → ${esc(x.month)}</div></span>
+          <span><b>+${(x.increase_basis_points / 100).toFixed(2)}%</b><div class="muted small">${money(x.previous_price_kop)} → ${money(x.current_price_kop)} / ед.</div></span>
+        </div>`).join("")}
+      </div>` : '<p class="muted small">Подтверждённых сигналов резкого подорожания пока нет.</p>'}
+      ${priceTrends.series.length ? priceTrends.series.slice(0, 80).map(x => `<div class="doc-line">
+        <div><b>${esc(x.material_name)}</b><div class="muted small">${esc(x.material_unit)} · ${esc(x.supplier_name)}</div>
+          <div class="muted small">${x.months.map(m => `${esc(m.month)}: ${money(m.average_landed_price_kop)}`).join(" → ")}</div>
+        </div>
+        <div class="muted small">${x.months.reduce((n, m) => n + m.receipt_count, 0)} приёмок</div>
+      </div>`).join("") : '<p class="muted small">История появится после первых приёмок закупок.</p>'}
+      ${priceTrends.series.length > 80 || priceTrends.truncated ? '<p class="muted small">Показана ограниченная выборка последних 2 000 приёмок.</p>' : ""}
+      <p class="muted small">Сигнал: рост от 20% к предыдущему календарному месяцу при наличии не менее двух приёмок в каждом из сравниваемых месяцев. Это повод проверить документы и условия поставки, а не автоматическое заключение о завышении цены.</p>
+    </details>` : ""}
     ${isOwner ? `<details class="card procurement-analytics">
       <summary><b>Сравнение закупочных цен</b></summary>
       <p class="muted small">Средняя цена поставщика и фактическая цена материала с учётом распределённой доставки. Данные сгруппированы по материалу и поставщику.</p>
