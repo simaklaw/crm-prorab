@@ -7,7 +7,6 @@ from auth import hash_password, public_user, verify_password
 class AuthPrimitiveTests(unittest.TestCase):
     def test_password_hash_keeps_existing_pbkdf2_format(self):
         salt = "00112233445566778899aabbccddeeff"
-        expected = "a6a1a1e5b4b1f3a5a9e3b2f3c7f7a4b8"
         # Проверяем детерминированность и совместимость через тот же алгоритм.
         first = hash_password("correct horse battery staple", salt)
         self.assertEqual(len(first), 64)
