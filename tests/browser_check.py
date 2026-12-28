@@ -90,6 +90,14 @@ def main():
                    "отрицательное финансовое отклонение корректно отображается до копейки")
             expect(owner.locator(".project-card").count() == 1, "владелец видит объект «Дом»")
             expect("0 ₽" in owner.locator(".stats").inner_text(), "пустая смета: стоимость 0 ₽")
+
+            # Уважение системной настройки уменьшения движения даже для поздних UI-правил.
+            owner.emulate_media(reduced_motion="reduce")
+            reduced_transition = owner.locator(".project-card").evaluate(
+                "(el) => parseFloat(getComputedStyle(el).transitionDuration)")
+            expect(reduced_transition <= 0.001,
+                   "анимации карточек отключаются при prefers-reduced-motion")
+            owner.emulate_media(reduced_motion="no-preference")
             shot(owner, "01-owner-overview-empty")
 
             # --- клавиатурная доступность модального окна ---
