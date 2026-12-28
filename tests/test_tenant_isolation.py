@@ -2235,8 +2235,7 @@ class TenantIsolationTests(unittest.TestCase):
         # Минимальное корректное PNG-изображение; проверяем не только расширение,
         # но и сигнатуру фактических байтов файла.
         png = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/"
-            "lXcAAAAASUVORK5CYII=")
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO8E6DBwMDAxMDAwMDAAAAQzgFYDf6O+gAAAABJRU5ErkJggg==")
         payload = {
             "request_id": "report-photo-batch-001",
             "photos": [{
