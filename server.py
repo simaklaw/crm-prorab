@@ -3199,6 +3199,67 @@ def _ensure_project_foreman_member(conn, actor, project, target):
     return bool(added)
 
 
+@route("GET", r"/api/projects/(?P<pid>\d+)/members")
+def list_project_members(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _project_member(conn, user, pid)
+    members = conn.execute(
+        "SELECT pm.user_id, u.name, u.username, u.is_active, pm.assigned_by, "
+        "COALESCE(a.name, '') assigned_by_name, pm.created_at "
+        "FROM project_members pm JOIN users u ON u.id=pm.user_id "
+        "LEFT JOIN users a ON a.id=pm.assigned_by "
+        "WHERE pm.company_id=? AND pm.project_id=? AND u.role='foreman' "
+        "ORDER BY u.is_active DESC, u.name COLLATE NOCASE, u.id",
+        (user["company_id"], project["id"])).fetchall()
+    foremen = conn.execute(
+        "SELECT id, name, username FROM users "
+        "WHERE company_id=? AND role='foreman' AND is_active=1 "
+        "ORDER BY name COLLATE NOCASE, id",
+        (user["company_id"],)).fetchall()
+    assigned_ids = {int(row["user_id"]) for row in members}
+    available = [dict(row) for row in foremen if int(row["id"]) not in assigned_ids]
+    h.send_json({
+        "members": [dict(row) for row in members],
+        "available_foremen": available,
+    })
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/members")
+def assign_project_member(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _project_member(conn, user, pid)
+    body = h.json_body()
+    try:
+        foreman_id = int(body.get("user_id"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Выберите прораба")
+    with write_transaction(conn):
+        current_project = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (project["id"], user["company_id"])).fetchone()
+        if not current_project:
+            raise ApiError(404, "Объект не найден")
+        if current_project["archived_at"]:
+            raise ApiError(409, "Нельзя назначить сотрудника на архивный объект")
+        target = conn.execute(
+            "SELECT * FROM users WHERE id=? AND company_id=? AND is_active=1 AND role='foreman'",
+            (foreman_id, user["company_id"])).fetchone()
+        if not target:
+            raise ApiError(400, "Выберите активного прораба своей компании")
+        added = conn.execute(
+            "INSERT OR IGNORE INTO project_members "
+            "(company_id, project_id, user_id, assigned_by, created_at) VALUES (?,?,?,?,?)",
+            (user["company_id"], current_project["id"], target["id"], user["id"], now_iso())
+        ).rowcount
+        if added:
+            log_audit(conn, user, "project_member_assigned", "project_member", target["id"],
+                      f"Прораб {target['name']} назначен на объект",
+                      project_id=current_project["id"])
+    h.send_json({
+        "ok": True, "user_id": target["id"], "already_assigned": not bool(added),
+    }, status=200 if not added else 201)
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/shifts")
 def list_shifts(h, conn, pid):
     user = h.require_user(conn)
