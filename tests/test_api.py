@@ -276,8 +276,8 @@ class ScenarioTest(ServerTest):
         self.assertEqual(status, 409)
         self.assertIn("уже полностью выставлена", res3["error"])
         _, detail, _ = self.req("GET", "/api/projects/1", cookie=self.owner)
-        self.assertEqual(len(detail["documents"]), 2)
-        self.assertEqual(detail["invoiced_total_kop"], 5_040_000)
+        self.assertEqual(len(detail["documents"]), 4)  # два документа по каждому из двух выпусков
+        self.assertEqual(detail["invoiced_total_kop"], 5_790_000)  # 50 400 ₽ + 7 500 ₽
 
     def test_12_estimate_edit_does_not_rewrite_accepted_work_or_documents(self):
         # Если аудит не записался, изменение сметы также должно откатиться.
