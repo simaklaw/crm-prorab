@@ -349,6 +349,14 @@ def main():
             shot(owner, "10-partial-accept")
             owner.goto(BASE + "/#/project/1")
             owner.wait_for_selector("h1:has-text('Дом')")
+            expect(owner.locator(".project-attention").count() == 1,
+                   "карточка оперативной сводки отображается на странице объекта")
+            expect(owner.locator("[data-go-tab]").count() == 4,
+                   "оперативная сводка показывает четыре перехода к рабочим разделам")
+            owner.click('[data-go-tab="stock"]')
+            owner.wait_for_selector('.tab.active[data-tab="stock"]')
+            owner.click('[data-tab="tasks"]')
+            owner.wait_for_selector('.tab.active[data-tab="tasks"]')
             expect(owner.locator(".project-progress-value").inner_text().strip() == "84%",
                    "страница объекта показывает принятые 42 из 50 м² как 84%")
             owner.goto(BASE + "/#/overview")
