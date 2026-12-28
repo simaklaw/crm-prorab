@@ -2297,6 +2297,14 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_procurement_price_trends_are_owner_only_and_company_scoped(self):
         def create_receipt(owner, foreman, project_id, label):
+            status, profile = foreman.json("GET", "/api/me")
+            self.assertEqual(status, 200, profile)
+            status, shift = owner.json("POST", f"/api/projects/{project_id}/shifts", {
+                "user_id": profile["user"]["id"], "work_date": "2027-03-19",
+                "start_time": "08:00", "end_time": "17:00",
+                "note": "Назначение для теста закупки",
+            })
+            self.assertEqual(status, 201, shift)
             status, material = owner.json("POST", f"/api/projects/{project_id}/materials", {
                 "name": label, "unit": "шт",
             })
