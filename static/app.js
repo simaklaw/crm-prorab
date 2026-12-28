@@ -383,6 +383,12 @@ async function renderProject(pid) {
   const data = await api(`/api/projects/${pid}`);
   state.project = data;
   const p = data.project;
+  const pendingReports = data.reports.filter(r => r.status === "submitted").length;
+  const taskProgress = data.tasks.length
+    ? Math.round(data.tasks.reduce((sum, task) => sum + Math.max(0, Math.min(100, Number(task.progress_pct) || 0)), 0) / data.tasks.length)
+    : 0;
+  const overdueTasks = data.tasks.filter(task => task.overdue).length;
+  const completedTasks = data.tasks.filter(task => Number(task.progress_pct) >= 100).length;
   const tabs = [
     ["estimate", `Смета (${data.estimate.length})`],
     ["tasks", `Задачи (${data.tasks.length})`],
@@ -390,21 +396,51 @@ async function renderProject(pid) {
     ["plans", "Чертежи и дефекты"],
     ["shifts", "Смены и время"],
     ["stock", "Склад"],
-    ["reports", `Отчёты (${data.reports.filter(r => r.status === "submitted").length} на приёмку)`],
+    ["reports", `Отчёты (${pendingReports} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
   ];
   app.innerHTML = shell(`
-    <div class="crumbs"><a href="#/overview">← Объекты</a></div>
-    <h1>🏠 ${esc(p.name)}</h1>
-    <div class="muted">${esc(p.address)}</div>
-    <div class="toolbar-row"><button class="btn btn-ghost btn-sm" id="edit-project">Изменить объект</button></div>
+    <div class="crumbs"><a href="#/overview">← Все объекты</a></div>
+    <header class="project-heading">
+      <div class="project-heading-copy">
+        <div class="eyebrow">СТРОИТЕЛЬНЫЙ ОБЪЕКТ</div>
+        <h1>${esc(p.name)}</h1>
+        ${p.address ? `<div class="project-address">${esc(p.address)}</div>` : ""}
+      </div>
+      <button class="btn btn-ghost btn-sm" id="edit-project">Изменить объект</button>
+    </header>
+    <section class="project-progress card" aria-label="Сводка выполнения работ">
+      <div class="project-progress-main">
+        <div>
+          <div class="eyebrow">ХОД РАБОТ</div>
+          <div class="project-progress-value">${data.tasks.length ? taskProgress + "%" : "—"}</div>
+          <div class="muted small">${data.tasks.length ? "Средний прогресс по задачам" : "Задачи ещё не созданы"}</div>
+        </div>
+        <div class="project-progress-track" role="progressbar" aria-label="Средний прогресс задач"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="${data.tasks.length ? taskProgress : 0}">
+          <span style="width:${data.tasks.length ? taskProgress : 0}%"></span>
+        </div>
+      </div>
+      <div class="project-progress-facts">
+        <div><b>${data.tasks.length}</b><span>Всего задач</span></div>
+        <div><b>${completedTasks}</b><span>Завершено</span></div>
+        <div><b>${overdueTasks}</b><span>С просрочкой</span></div>
+        <div><b>${pendingReports}</b><span>На приёмке</span></div>
+      </div>
+    </section>
+    <div class="section-heading project-finance-heading">
+      <div><h2>Финансы объекта</h2><p class="section-subtitle">Смета, принятые работы, выставление и оплата</p></div>
+    </div>
     <div class="stats">
       <div class="stat card"><span class="muted">Стоимость сметы</span><b>${money(data.estimate_total_kop)}</b></div>
       <div class="stat card"><span class="muted">Принято работ</span><b>${money(data.accepted_total_kop || 0)}</b></div>
-      <div class="stat card"><span class="muted">Сумма выставленных счетов</span><b>${money(data.invoiced_total_kop)}</b></div>
-      <div class="stat card"><span class="muted">Принято, но ещё не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
+      <div class="stat card"><span class="muted">Выставлено по счетам</span><b>${money(data.invoiced_total_kop)}</b></div>
+      <div class="stat card"><span class="muted">Принято, но не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Долг по счетам</span><b>${money(data.debt_kop || 0)}</b></div>
+    </div>
+    <div class="section-heading project-tabs-heading">
+      <div><h2>Рабочие разделы</h2><p class="section-subtitle">Управление процессами на объекте</p></div>
     </div>
     <div class="tabs">${tabs.map(([k, label]) =>
       `<button class="tab ${state.tab === k ? "active" : ""}" data-tab="${k}">${esc(label)}</button>`).join("")}
