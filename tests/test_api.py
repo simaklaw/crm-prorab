@@ -379,8 +379,8 @@ class ScenarioTest(ServerTest):
         ScenarioTest.owner = owner
         _, detail, _ = self.req("GET", "/api/projects/1", cookie=owner)
         self.assertEqual(len(detail["estimate"]), 1)
-        self.assertEqual(len(detail["documents"]), 2)
-        self.assertEqual(detail["invoiced_total_kop"], 5_040_000)
+        self.assertEqual(len(detail["documents"]), 4  # два документа по каждому из двух выпусков)
+        self.assertEqual(detail["invoiced_total_kop"], 5_790_000  # 50 400 ₽ + 7 500 ₽)
         for did in self.doc_ids:
             status, full, _ = self.req("GET", f"/api/documents/{did}", cookie=owner)
             self.assertEqual(status, 200)
