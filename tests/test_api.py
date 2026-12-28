@@ -466,6 +466,36 @@ class ProjectMembershipSecurityTest(ServerTest):
         self.assertEqual(status, 201, item)
         _, team, _ = self.req("GET", "/api/team", cookie=self.owner)
         foreman_id = next(u["id"] for u in team["users"] if u["username"] == "prorab")
+
+        # Назначение смены само по себе также оформляет членство на объекте.
+        status, shift_project, _ = self.req("POST", "/api/projects",
+            {"name": "Объект только со сменой"}, cookie=self.owner)
+        self.assertEqual(status, 201, shift_project)
+        status, shift, _ = self.req("POST", f"/api/projects/{shift_project['id']}/shifts", {
+            "user_id": foreman_id, "work_date": "2030-01-15",
+            "start_time": "08:00", "end_time": "17:00"
+        }, cookie=self.owner)
+        self.assertEqual(status, 201, shift)
+        status, shift_list, _ = self.req("GET",
+            f"/api/projects/{shift_project['id']}/shifts", cookie=self.foreman)
+        self.assertEqual(status, 200, shift_list)
+        self.assertEqual(len(shift_list["shifts"]), 1)
+
+        # Запись табеля владельцем за прораба также назначает его на объект.
+        status, time_project, _ = self.req("POST", "/api/projects",
+            {"name": "Объект только с табелем"}, cookie=self.owner)
+        self.assertEqual(status, 201, time_project)
+        status, time_entry, _ = self.req("POST",
+            f"/api/projects/{time_project['id']}/time-entries", {
+                "user_id": foreman_id, "work_date": "2030-01-16",
+                "minutes": 480, "kind": "work"
+            }, cookie=self.owner)
+        self.assertEqual(status, 201, time_entry)
+        status, time_list, _ = self.req("GET",
+            f"/api/projects/{time_project['id']}/time-entries", cookie=self.foreman)
+        self.assertEqual(status, 200, time_list)
+        self.assertEqual(len(time_list["entries"]), 1)
+
         status, task, _ = self.req("POST", f"/api/projects/{pid}/tasks", {
             "estimate_item_id": item["id"], "assignee_id": foreman_id,
             "due_date": "2030-01-15", "plan_qty": "10"
