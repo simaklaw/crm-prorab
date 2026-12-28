@@ -324,6 +324,18 @@ async function renderOverview() {
       </div>
       <span class="btn btn-ghost btn-sm">Открыть объект →</span>
     </a>`).join("");
+  const archivedCards = (data.archived_projects || []).map(p => `
+    <a class="card project-card archived-project-card" href="#/project/${p.id}">
+      <div class="pc-head"><h3>${esc(p.name)}</h3>${badge("В архиве", "b-neutral")}</div>
+      <div class="muted small">${esc(p.address || "Адрес не указан")}</div>
+      <div class="kv">
+        <div><span class="muted">Выставлено счетов</span><b>${money(p.invoiced_total_kop)}</b></div>
+        <div><span class="muted">Долг по счетам</span><b>${money(p.debt_kop)}</b></div>
+        <div><span class="muted">Задач в истории</span><b>${p.tasks_count}</b></div>
+        <div><span class="muted">Архивирован</span><b>${fmtDate(p.archived_at)}</b></div>
+      </div>
+      <span class="btn btn-ghost btn-sm">Открыть историю →</span>
+    </a>`).join("");
   app.innerHTML = shell(`
     <section class="page-heading">
       <div><div class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</div><h1>Обзор</h1>
@@ -342,7 +354,13 @@ async function renderOverview() {
       <button class="btn btn-primary" id="new-project">+ Новый объект</button>
     </div>
     <div class="grid">${cards || `<div class="card empty"><h3>Объектов пока нет</h3>
-      <p>Следующий шаг: создайте первый объект кнопкой «Новый объект» выше.</p></div>`}</div>`);
+      <p>Следующий шаг: создайте первый объект кнопкой «Новый объект» выше.</p></div>`}</div>
+    ${archivedCards ? `<section class="archive-section">
+      <div class="section-heading"><div><div class="eyebrow">ИСТОРИЯ ПРОЕКТОВ</div><h2>Архив объектов</h2>
+        <p class="section-subtitle">Закрытые объекты доступны для просмотра документов и учёта оплат.</p></div>
+        <span class="summary-chip">${data.archived_projects.length} в архиве</span></div>
+      <div class="grid">${archivedCards}</div>
+    </section>` : ""}`);
   bindShell();
   document.getElementById("new-project").onclick = openNewProjectModal;
 }
@@ -407,8 +425,18 @@ async function renderProject(pid) {
         <h1>${esc(p.name)}</h1>
         ${p.address ? `<div class="project-address">${esc(p.address)}</div>` : ""}
       </div>
-      <button class="btn btn-ghost btn-sm" id="edit-project">Изменить объект</button>
+      ${p.archived_at
+        ? `<button class="btn btn-primary btn-sm" id="restore-project">Восстановить объект</button>`
+        : `<div class="project-heading-actions">
+            <button class="btn btn-ghost btn-sm" id="edit-project">Изменить объект</button>
+            <button class="btn btn-ghost btn-sm" id="archive-project">В архив</button>
+          </div>`}
     </header>
+    ${p.archived_at ? `<div class="project-archive-banner" role="status">
+      <b>Объект в архиве</b> · ${fmtDate(p.archived_at)}.
+      ${esc(p.archive_reason || "Рабочие операции заблокированы.")}
+      Документы и история доступны для просмотра; поступившие оплаты можно учитывать.
+    </div>` : ""}
     <section class="project-progress card" aria-label="Сводка выполнения работ">
       <div class="project-progress-main">
         <div>
@@ -447,7 +475,21 @@ async function renderProject(pid) {
     </div>
     <section id="tab-body"></section>`);
   bindShell();
-  document.getElementById("edit-project").onclick = () => openEditProjectModal(data);
+  app.dataset.projectArchived = p.archived_at ? "true" : "false";
+  const editButton = document.getElementById("edit-project");
+  if (editButton) editButton.onclick = () => openEditProjectModal(data);
+  const archiveButton = document.getElementById("archive-project");
+  if (archiveButton) archiveButton.onclick = () => openArchiveProjectModal(p);
+  const restoreButton = document.getElementById("restore-project");
+  if (restoreButton) restoreButton.onclick = async () => {
+    busy(restoreButton, true);
+    try {
+      await api(`/api/projects/${p.id}/restore`, { method: "POST", body: {} });
+      toast("Объект восстановлен"); renderProject(p.id);
+    } catch (err) {
+      busy(restoreButton, false); toast(err.message, "error");
+    }
+  };
   app.querySelectorAll(".tab").forEach(b => b.onclick = () => {
     state.tab = b.dataset.tab; renderProject(pid);
   });
@@ -460,6 +502,39 @@ async function renderProject(pid) {
   if (state.tab === "stock") renderStockTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
+}
+
+function openArchiveProjectModal(project) {
+  const m = openModal(`
+    <h2>Архивировать объект</h2>
+    <p>Объект исчезнет из активного списка. Его документы, оплаты, отчёты и история сохранятся. Новые рабочие операции будут заблокированы.</p>
+    <p class="muted small">Перед архивацией система проверит незакрытые отчёты, невыставленные принятые объёмы, дефекты и выданные материалы.</p>
+    <div id="archive-error"></div>
+    <label>Причина архивации (необязательно)
+      <textarea id="archive-reason" rows="3" maxlength="500" placeholder="Например: работы завершены, объект передан заказчику"></textarea>
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="archive-cancel">Отмена</button>
+      <button type="button" class="btn btn-primary" id="archive-confirm">Переместить в архив</button>
+    </div>`);
+  m.querySelector("#archive-cancel").onclick = closeModal;
+  m.querySelector("#archive-confirm").onclick = async () => {
+    const btn = m.querySelector("#archive-confirm");
+    busy(btn, true, "Проверяем объект…");
+    try {
+      await api(`/api/projects/${project.id}/archive`, {
+        method: "POST", body: { reason: m.querySelector("#archive-reason").value }
+      });
+      closeModal(); toast("Объект перемещён в архив"); location.hash = "#/overview"; render();
+    } catch (err) {
+      busy(btn, false);
+      const blockers = err.data?.blockers || [];
+      if (blockers.length) {
+        const list = blockers.map(x => `<li>${esc(x.label)}: <b>${x.count}</b></li>`).join("");
+        setBanner(m, `Нельзя архивировать объект. Необходимо устранить препятствия: ${blockers.map(x => `${x.label} (${x.count})`).join("; ")}.`);
+      } else setBanner(m, err.message);
+    }
+  };
 }
 
 function openEditProjectModal(data) {
