@@ -1622,9 +1622,9 @@ def upload_report_photos(h, conn, rid):
     total_bytes = 0
     digest = hashlib.sha256()
     allowed = {
-        ".jpg": ("image/jpeg", lambda b: b.startswith(b"\\xff\\xd8\\xff")),
-        ".jpeg": ("image/jpeg", lambda b: b.startswith(b"\\xff\\xd8\\xff")),
-        ".png": ("image/png", lambda b: b.startswith(b"\\x89PNG\\r\\n\\x1a\\n")),
+        ".jpg": ("image/jpeg", lambda b: b.startswith(b"\xff\xd8\xff")),
+        ".jpeg": ("image/jpeg", lambda b: b.startswith(b"\xff\xd8\xff")),
+        ".png": ("image/png", lambda b: b.startswith(b"\x89PNG\r\n\x1a\n")),
         ".webp": ("image/webp", lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WEBP"),
     }
     for item in photos:
