@@ -1458,6 +1458,10 @@ def create_documents(h, conn, pid):
             existing = conn.execute("SELECT * FROM doc_batches WHERE request_id=?",
                                     (request_id,)).fetchone()
             if existing:
+                # request_id is globally unique in the current schema. Never return
+                # another project's documents when a key is reused across tenants/projects.
+                if existing["project_id"] != p["id"]:
+                    raise ApiError(409, "Этот идентификатор запроса уже использован")
                 docs = [dict(r) for r in conn.execute(
                     "SELECT * FROM documents WHERE batch_id=? ORDER BY id", (existing["id"],))]
                 conn.execute("ROLLBACK")
