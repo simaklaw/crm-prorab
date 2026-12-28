@@ -1709,8 +1709,10 @@ def list_payments(h, conn, did):
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM invoice_payments WHERE document_id=? ORDER BY paid_date, id", (d["id"],))]
     paid = sum(r["amount_kop"] for r in rows)
-    h.send_json({"payments": rows, "paid_kop": paid,
-                 "debt_kop": int(d["total_kop"] - paid) if ("status" not in d.keys() or d["status"] != "voided") else 0,
+    debt = (int(d["total_kop"] - paid)
+            if d["kind"] == "invoice" and ("status" not in d.keys() or d["status"] != "voided")
+            else 0)
+    h.send_json({"payments": rows, "paid_kop": paid, "debt_kop": debt,
                  "payment_status": _payment_status(d, paid)})
 
 
@@ -1816,10 +1818,15 @@ def void_document(h, conn, did):
                 raise ApiError(409, "Архивный объект доступен только для просмотра истории и учёта оплат; аннулирование документов заблокировано.")
             if cur_d["status"] == "voided":
                 raise ApiError(409, "Документ уже аннулирован")
-            paid = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
-                                (cur_d["id"],)).fetchone()["s"]
-            if cur_d["kind"] == "invoice" and paid > 0:
-                raise ApiError(409, "Нельзя аннулировать счёт с внесёнными оплатами")
+            # Аннулирование затрагивает всю партию (акт и счёт), поэтому проверяем
+            # оплаты по всем счетам партии независимо от выбранного пользователем документа.
+            paid_invoice = conn.execute(
+                "SELECT COALESCE(SUM(ip.amount_kop),0) s "
+                "FROM invoice_payments ip JOIN documents invoice ON invoice.id=ip.document_id "
+                "WHERE invoice.batch_id=? AND invoice.kind='invoice'",
+                (cur_d["batch_id"],)).fetchone()["s"]
+            if paid_invoice > 0:
+                raise ApiError(409, "Нельзя аннулировать партию документов: по парному счёту уже внесены оплаты")
             conn.execute("UPDATE documents SET status='voided', void_reason=?, voided_at=?, voided_by=? WHERE id=?",
                          (reason, now_iso(), user["id"], cur_d["id"]))
             # Парный документ той же партии помечаем аннулированным той же причиной.
