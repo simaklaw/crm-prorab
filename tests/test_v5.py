@@ -234,7 +234,7 @@ class V5Test(unittest.TestCase):
             "request_id": f"purchase-freight-{suffix}",
             "need_by": "2027-02-01", "comment": "Общая доставка двух материалов",
             "items": [
-                {"material_id": first["id"], "qty": "2"},
+                {"material_id": first["id"], "qty": "3"},
                 {"material_id": second["id"], "qty": "1"},
             ]})
         self.assertEqual(st, 201, created)
@@ -280,6 +280,10 @@ class V5Test(unittest.TestCase):
         st, changed = self.owner.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
             "transport_cost": "11.00"})
         self.assertEqual(st, 409, changed)
+        st, late_receipt = self.owner.json("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": lines[0]["id"], "qty": "1", "price": "100",
+            "request_id": "freight-receipt-late", "delivery_ref": "TRUCK-SHARED-01"})
+        self.assertEqual(st, 409, late_receipt)
 
         st, materials = self.owner.json("GET", "/api/projects/1/materials")
         self.assertEqual(st, 200, materials)
