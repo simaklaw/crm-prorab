@@ -171,6 +171,28 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, decision)
         self.assertEqual(decision["request"]["lines"][0]["planned_price_kop"], 12550)
 
+        # Для старой заявки без снимка позднее добавленная расценка не становится
+        # плановой ценой задним числом при согласовании.
+        legacy_name = "Без плана " + suffix
+        st, legacy_material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": legacy_name, "unit": "шт"})
+        self.assertEqual(st, 201, legacy_material)
+        st, legacy_request = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "need_by": "2027-03-10", "comment": "legacy snapshot test",
+            "request_id": "legacy-" + suffix[-16:],
+            "items": [{"material_id": legacy_material["id"], "qty": "2"}]})
+        self.assertEqual(st, 201, legacy_request)
+        self.assertIsNone(legacy_request["request"]["lines"][0]["planned_price_kop"])
+        st, late_price = self.owner.json("POST", "/api/price-book", {
+            "name": legacy_name, "unit": "шт", "price": "99.00"})
+        self.assertEqual(st, 201, late_price)
+        st, legacy_decision = self.owner.json("POST",
+            f"/api/purchase-requests/{legacy_request['request']['id']}/decision", {
+                "action": "approve", "comment": "approved",
+                "items": [{"material_id": legacy_material["id"], "qty": "2"}]})
+        self.assertEqual(st, 200, legacy_decision)
+        self.assertIsNone(legacy_decision["request"]["lines"][0]["planned_price_kop"])
+
 
     def test_supplier_registry_is_company_scoped_and_price_history_is_empty_until_receipt(self):
         st, created = self.owner.json("POST", "/api/suppliers", {
