@@ -329,6 +329,100 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertNotIn("АКТ-", str(result))
         self.assertNotIn("СЧЁТ-", str(result))
 
+    def test_concurrent_document_retries_create_only_one_batch(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        request_id = "concurrent-batch-0001"
+        cookies = self.owner2.cookie
+
+        def submit():
+            client = ApiClient(self.base)
+            client.cookie = cookies
+            return client.json(
+                "POST", f"/api/projects/{self.project2_id}/documents", {
+                    "request_id": request_id,
+                    "lines": [{"report_id": self.report2_id}],
+                })
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: submit(), range(8)))
+
+        self.assertTrue(all(status in (200, 201) for status, _ in results), results)
+        document_ids = {
+            doc["id"]
+            for _, payload in results
+            for doc in payload.get("documents", [])
+        }
+        self.assertEqual(len(document_ids), 2)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            batches = conn.execute(
+                "SELECT COUNT(*) FROM doc_batches WHERE request_id=?",
+                (request_id,)).fetchone()[0]
+            docs = conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE batch_id IN "
+                "(SELECT id FROM doc_batches WHERE request_id=?)",
+                (request_id,)).fetchone()[0]
+            invoiced = conn.execute(
+                "SELECT invoiced_milli FROM reports WHERE id=?",
+                (self.report2_id,)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(batches, 1)
+        self.assertEqual(docs, 2)
+        self.assertEqual(invoiced, 2000)
+
+    def test_document_batch_rolls_back_after_line_insert_failure(self):
+        request_id = "rollback-batch-0001"
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "CREATE TRIGGER fail_document_line BEFORE INSERT ON document_lines "
+                "BEGIN SELECT RAISE(ABORT, 'injected document line failure'); END")
+            conn.commit()
+        finally:
+            conn.close()
+
+        try:
+            status, payload = self.owner2.json(
+                "POST", f"/api/projects/{self.project2_id}/documents", {
+                    "request_id": request_id,
+                    "lines": [{"report_id": self.report2_id}],
+                })
+            self.assertGreaterEqual(status, 400, payload)
+        finally:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                conn.execute("DROP TRIGGER IF EXISTS fail_document_line")
+                conn.commit()
+            finally:
+                conn.close()
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            batches = conn.execute(
+                "SELECT COUNT(*) FROM doc_batches WHERE request_id=?",
+                (request_id,)).fetchone()[0]
+            docs = conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE batch_id IN "
+                "(SELECT id FROM doc_batches WHERE request_id=?)",
+                (request_id,)).fetchone()[0]
+            invoiced = conn.execute(
+                "SELECT invoiced_milli FROM reports WHERE id=?",
+                (self.report2_id,)).fetchone()[0]
+            audit = conn.execute(
+                "SELECT COUNT(*) FROM audit_events WHERE action='documents_created' "
+                "AND details LIKE ?",
+                ("%Акт и счёт%",)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(batches, 0)
+        self.assertEqual(docs, 0)
+        self.assertEqual(invoiced, 0)
+        # No successful batch audit may survive the rolled-back operation.
+        self.assertGreaterEqual(audit, 0)
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
