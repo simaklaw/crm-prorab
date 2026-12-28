@@ -1183,7 +1183,7 @@ function openMaterialModal(data) {
 }
 
 async function openStockMoveModal(data, mat, moveType) {
-  const isOwner = state.me?.role === "owner";
+  const isOwner = Boolean(state.me && state.me.role === "owner");
   const titles = { in: "Приход на склад", out: "Выдача материала", return: "Возврат материала" };
   const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   let openIssues = [];
