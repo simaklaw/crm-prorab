@@ -232,6 +232,18 @@ class TenantIsolationTests(unittest.TestCase):
             conn.close()
         self.assertEqual(row, (2, self.owner2_id))
 
+        # author_id и принадлежность отчёта берутся из сессии и задачи,
+        # а не из одноимённых полей входного JSON.
+        conn = sqlite3.connect(self.db_path)
+        try:
+            report_row = conn.execute(
+                "SELECT r.author_id, p.company_id FROM reports r "
+                "JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
+                "WHERE r.id=?", (self.report2_id,)).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(report_row, (self.foreman2_id, 2))
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
