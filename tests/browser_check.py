@@ -481,6 +481,34 @@ def main():
                    "анализ меша показал треугольники/габариты")
             shot(owner, "24-mesh-viewer")
 
+            # --- архив объекта и восстановление из интерфейса ---
+            owner.goto(BASE + "/#/overview")
+            owner.wait_for_selector('.project-card[href="#/project/2"]')
+            owner.locator('.project-card[href="#/project/2"]').click()
+            owner.wait_for_selector("h1:has-text('Гараж')")
+            owner.click("#archive-project")
+            owner.wait_for_selector("#archive-reason")
+            owner.fill("#archive-reason", "Проверка UI архивации")
+            owner.click("#archive-confirm")
+            owner.wait_for_selector("#new-project")
+            owner.wait_for_selector('.archived-project-card[href="#/project/2"]')
+            expect(owner.locator('.archived-project-card[href="#/project/2"]').count() == 1,
+                   "архивный объект перемещён в отдельный список")
+            shot(owner, "25-project-archive-list")
+            owner.locator('.archived-project-card[href="#/project/2"]').click()
+            owner.wait_for_selector("#restore-project")
+            expect("Объект в архиве" in owner.locator(".project-archive-banner").inner_text(),
+                   "карточка архивного объекта показывает read-only статус")
+            owner.click('[data-tab="estimate"]')
+            owner.wait_for_selector("#manual-item-btn")
+            expect(owner.locator("#manual-item-btn").is_disabled(),
+                   "рабочие действия в архивной смете отключены")
+            owner.click("#restore-project")
+            owner.wait_for_selector("#archive-project")
+            expect(owner.locator("#manual-item-btn").is_enabled(),
+                   "после восстановления рабочие действия снова доступны")
+            shot(owner, "26-project-restored")
+
             # --- перезапуск сервера ---
             print("Перезапуск сервера…")
             srv.stop()
