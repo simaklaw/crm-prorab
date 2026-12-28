@@ -19,9 +19,12 @@ function esc(s) {
 }
 
 function money(kop) {
-  const rub = Math.floor(kop / 100), k = kop % 100;
+  const value = Math.trunc(Number(kop) || 0);
+  const sign = value < 0 ? "−" : "";
+  const absolute = Math.abs(value);
+  const rub = Math.floor(absolute / 100), k = absolute % 100;
   const s = rub.toLocaleString("ru-RU");
-  return k === 0 ? `${s} ₽` : `${s},${String(k).padStart(2, "0")} ₽`;
+  return k === 0 ? `${sign}${s} ₽` : `${sign}${s},${String(k).padStart(2, "0")} ₽`;
 }
 
 function qty(milli) {
