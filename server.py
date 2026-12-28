@@ -1348,7 +1348,8 @@ def decide_report(h, conn, rid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
     report = conn.execute(
-        "SELECT r.*, t.project_id AS project_id, e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
+        "SELECT r.*, t.project_id AS project_id, t.plan_milli AS task_plan_milli, "
+        "e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
         "FROM reports r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
         "JOIN estimate_items e ON e.id=t.estimate_item_id "
         "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
@@ -1384,6 +1385,20 @@ def decide_report(h, conn, rid):
                     raise ApiError(400, f"Нельзя принять больше сданного: сдано "
                                         f"{fmt_qty(report['qty_milli'])}, нельзя принять "
                                         f"{fmt_qty(accepted)}")
+                accepted_before = conn.execute(
+                    "SELECT COALESCE(SUM(accepted_milli),0) total FROM reports "
+                    "WHERE task_id=? AND status='accepted'", (report["task_id"],)
+                ).fetchone()["total"]
+                accepted_after = accepted_before + accepted
+                if accepted_after > report["task_plan_milli"]:
+                    remaining = max(0, report["task_plan_milli"] - accepted_before)
+                    raise ApiError(
+                        400,
+                        f"Нельзя принять объём сверх плана задачи: план "
+                        f"{fmt_qty(report['task_plan_milli'])}, уже принято "
+                        f"{fmt_qty(accepted_before)}, доступно для приёмки "
+                        f"{fmt_qty(remaining)}. Для дополнительных работ создайте отдельную задачу."
+                    )
                 conn.execute("UPDATE reports SET status='accepted', accepted_milli=?, accepted_price_kop=?,"
                              " decision_comment=?, decided_at=?, decided_by=? WHERE id=?",
                              (accepted, report["estimate_price_kop"], comment, now_iso(), user["id"], report["id"]))
