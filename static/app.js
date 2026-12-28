@@ -1773,7 +1773,7 @@ async function renderSnagsArea(area, data, plans) {
             <div class="actions">
               ${(state.me?.role === "owner" || (state.me?.role === "foreman" && s.author_id === state.me.id && s.status !== "closed"))
                 ? `<button class="btn btn-ghost btn-sm" data-snag-edit="${s.id}">Изменить</button>` : ""}
-              ${(state.me?.role === "owner" || (state.me?.role === "foreman" && s.author_id === state.me.id && s.status === "open"))
+              ${(state.me?.role === "owner" || (state.me?.role === "foreman" && s.author_id === state.me.id && s.status !== "closed"))
                 ? `<button class="btn btn-bad btn-sm" data-snag-del="${s.id}">Удалить</button>` : ""}
             </div>
           </div>`).join("") || `<p class="muted small">Отметок на этом плане пока нет.</p>`}
