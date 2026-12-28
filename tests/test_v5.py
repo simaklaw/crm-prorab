@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import server
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -370,7 +372,76 @@ class V5Test(unittest.TestCase):
         self.assertEqual(mat["balance_milli"], 20000)
         self.assertFalse(mat["low_stock"])
 
-    def test_04_exports_timesheet_registry_xlsx(self):
+    def test_04_legacy_stock_issue_migrates_to_owner_reconciliation_pool(self):
+        # Имитируем базу предыдущей версии: stock_moves уже имеет request_id,
+        # но ещё не знает получателя. Историческая выдача должна получить NULL,
+        # а не быть приписана автору операции задним числом.
+        db_path = Path(self.tmp) / "legacy-stock.sqlite3"
+        legacy_schema = server.SCHEMA.replace(
+            "request_id TEXT, issued_to_user_id INTEGER REFERENCES users(id)",
+            "request_id TEXT")
+        self.assertNotEqual(legacy_schema, server.SCHEMA)
+
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(legacy_schema)
+            server.seed(conn)
+            cur = conn.execute(
+                "INSERT INTO materials (company_id, project_id, name, unit, min_qty_milli, created_at) "
+                "VALUES (1,1,'Старый цемент','мешок',0,'2026-01-01T00:00:00Z')")
+            material_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+                "price_kop, comment, created_by, created_at, request_id) "
+                "VALUES (1,1,?,'out',2000,0,'legacy issue',1,'2026-01-02T00:00:00Z',NULL)",
+                (material_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        proc, base = start_server(db_path, 8892)
+        try:
+            owner = Client(base)
+            st, _ = owner.login("owner", "owner123")
+            self.assertEqual(st, 200)
+            st, info = owner.json("GET", f"/api/projects/1/materials/{material_id}/moves")
+            self.assertEqual(st, 200, info)
+            self.assertEqual(len(info["open_issues"]), 1)
+            self.assertTrue(info["open_issues"][0]["legacy"])
+            self.assertEqual(info["open_issues"][0]["outstanding_milli"], 2000)
+
+            # Только владелец сверяет безымянный старый остаток.
+            st, result = owner.json("POST", f"/api/projects/1/materials/{material_id}/moves", {
+                "request_id": "legacy-owner-return-01", "move_type": "return",
+                "qty": "2", "issued_to_user_id": "legacy"})
+            self.assertEqual(st, 201, result)
+            self.assertEqual(result["balance_milli"], 0)
+
+            foreman = Client(base)
+            st, _ = foreman.login("prorab", "prorab123")
+            self.assertEqual(st, 200)
+            st, denied = foreman.json("POST", f"/api/projects/1/materials/{material_id}/moves", {
+                "request_id": "legacy-foreman-01", "move_type": "return",
+                "qty": "1", "issued_to_user_id": "legacy"})
+            self.assertEqual(st, 403, denied)
+
+            # После старта новая колонка реально присутствует в старой базе.
+            check = sqlite3.connect(db_path)
+            try:
+                cols = {row[1] for row in check.execute("PRAGMA table_info(stock_moves)")}
+                self.assertIn("issued_to_user_id", cols)
+                recipient = check.execute(
+                    "SELECT issued_to_user_id FROM stock_moves WHERE material_id=? AND move_type='out'",
+                    (material_id,)).fetchone()[0]
+                self.assertIsNone(recipient)
+            finally:
+                check.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+    def test_05_exports_timesheet_registry_xlsx(self):
         st, data = self.owner.json("POST", "/api/projects/1/time-entries", {
             "user_id": 2, "work_date": "2027-03-05", "minutes": 480, "kind": "vacation"})
         self.assertEqual(st, 201, data)
