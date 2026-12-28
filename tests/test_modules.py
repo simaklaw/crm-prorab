@@ -183,13 +183,13 @@ class ModulesTest(unittest.TestCase):
         item_id = proj["estimate"][0]["id"]
         st, data = self.owner.json("POST", "/api/projects/1/tasks", {
             "estimate_item_id": item_id, "assignee_id": 2,
-            "start_date": "2027-02-01", "due_date": "2027-02-10", "plan_qty": "10"})
+            "start_date": "2027-02-01", "due_date": "2027-02-10", "plan_qty": "5"})
         self.assertEqual(st, 200, data)
         t1 = data["id"]
 
         st, data = self.owner.json("POST", "/api/projects/1/tasks", {
             "estimate_item_id": item_id, "assignee_id": 2,
-            "start_date": "2027-02-11", "due_date": "2027-02-20", "plan_qty": "10",
+            "start_date": "2027-02-11", "due_date": "2027-02-20", "plan_qty": "5",
             "depends_on_id": t1})
         self.assertEqual(st, 200, data)
         t2 = data["id"]
