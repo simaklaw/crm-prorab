@@ -3991,7 +3991,8 @@ def receive_purchase_line(h, conn, rid):
         _log_purchase_history(conn, user, request["id"], "received", {
             "summary": f"Принято {fmt_qty(qty)} {line['unit_snapshot']} «{line['name_snapshot']}» по {fmt_money(price)} за единицу",
             "receipt": {"receipt_id": receipt.lastrowid, "line_id": line["id"],
-                        "qty_milli": qty, "price_kop": price, "stock_move_id": move_id},
+                        "qty_milli": qty, "price_kop": price, "stock_move_id": move_id,
+                        "delivery_id": delivery_id, "delivery_ref": delivery_ref},
             "before": before_snapshot,
             "after": _purchase_snapshot(conn, received_row),
         })
