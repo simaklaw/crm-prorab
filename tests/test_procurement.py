@@ -91,12 +91,17 @@ class ProcurementApiTest(unittest.TestCase):
         }, self.owner)
         self.assertEqual(status, 201, material)
         material_id = material["id"]
+        status, material2 = self.request("POST", f"/api/projects/{pid}/materials", {
+            "name": "Арматура 12", "unit": "м",
+        }, self.owner)
+        self.assertEqual(status, 201, material2)
+        material2_id = material2["id"]
 
         status, created = self.request("POST", f"/api/projects/{pid}/purchase-requests", {
             "request_id": "proc-request-001",
             "need_by": "2027-01-15",
             "comment": "Нужно до заливки перекрытия",
-            "items": [{"material_id": material_id, "qty": "10"}],
+            "items": [{"material_id": material_id, "qty": "10"}, {"material_id": material2_id, "qty": "5"}],
         }, self.foreman)
         self.assertEqual(status, 201, created)
         request_id = created["request"]["id"]
@@ -106,7 +111,7 @@ class ProcurementApiTest(unittest.TestCase):
             "request_id": "proc-request-001",
             "need_by": "2027-01-15",
             "comment": "Нужно до заливки перекрытия",
-            "items": [{"material_id": material_id, "qty": "10"}],
+            "items": [{"material_id": material_id, "qty": "10"}, {"material_id": material2_id, "qty": "5"}],
         }, self.foreman)
         self.assertEqual(status, 200, replay_request)
         self.assertTrue(replay_request["idempotent"])
@@ -115,7 +120,7 @@ class ProcurementApiTest(unittest.TestCase):
             "request_id": "proc-request-001",
             "need_by": "2027-01-16",
             "comment": "Изменённый состав с тем же ключом",
-            "items": [{"material_id": material_id, "qty": "10"}],
+            "items": [{"material_id": material_id, "qty": "10"}, {"material_id": material2_id, "qty": "5"}],
         }, self.foreman)
         self.assertEqual(status, 409, changed_replay)
 
@@ -134,13 +139,15 @@ class ProcurementApiTest(unittest.TestCase):
 
         status, decision = self.request("POST", f"/api/purchase-requests/{request_id}/decision",
                                          {"action": "approve", "comment": "Согласовано",
-                                          "items": [{"material_id": material_id, "qty": "8"}],
+                                          "items": [{"material_id": material_id, "qty": "8"}, {"material_id": material2_id, "qty": "4"}],
                                           "need_by": "2027-01-16"}, self.owner)
         self.assertEqual(status, 200, decision)
         self.assertEqual(decision["status"], "approved")
         self.assertEqual(decision["request"]["need_by"], "2027-01-16")
         self.assertEqual(decision["request"]["lines"][0]["qty_milli"], 8000)
         line_id = decision["request"]["lines"][0]["id"]
+        line2_id = decision["request"]["lines"][1]["id"]
+        self.assertEqual(decision["request"]["lines"][1]["qty_milli"], 4000)
 
         status, order = self.request("PATCH", f"/api/purchase-requests/{request_id}/order", {
             "supplier": "ООО Поставщик", "order_number": "PO-2027-001",
@@ -179,6 +186,11 @@ class ProcurementApiTest(unittest.TestCase):
                                        first, self.owner)
         self.assertEqual(status, 201, receipt)
         self.assertEqual(receipt["status"], "partially_received")
+        status, too_many = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": line_id, "qty": "5", "price": "125.50",
+            "request_id": "proc-receipt-over",
+        }, self.owner)
+        self.assertEqual(status, 400, too_many)
 
         status, replay = self.request("POST", f"/api/purchase-requests/{request_id}/receive",
                                       first, self.owner)
@@ -191,24 +203,34 @@ class ProcurementApiTest(unittest.TestCase):
             "request_id": "proc-receipt-002",
         }, self.owner)
         self.assertEqual(status, 201, final)
-        self.assertEqual(final["status"], "received")
+        self.assertEqual(final["status"], "partially_received")
+        status, second_line_receipt = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": line2_id, "qty": "4", "price": "130",
+            "request_id": "proc-receipt-004",
+        }, self.owner)
+        self.assertEqual(status, 201, second_line_receipt)
+        self.assertEqual(second_line_receipt["status"], "received")
 
         status, materials = self.request("GET", f"/api/projects/{pid}/materials", cookie=self.owner)
         self.assertEqual(status, 200)
         stock = next(x for x in materials["materials"] if x["id"] == material_id)
         self.assertEqual(stock["balance_milli"], 8000)
         self.assertEqual(stock["purchased_kop"], 102200)  # 4*125.50 + 4*130
+        stock2 = next(x for x in materials["materials"] if x["id"] == material2_id)
+        self.assertEqual(stock2["balance_milli"], 4000)
+        self.assertEqual(stock2["purchased_kop"], 52000)
+
+        status, completed_replay = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": line_id, "qty": "0.001", "price": "130",
+            "request_id": "proc-receipt-after-complete",
+        }, self.owner)
+        self.assertEqual(status, 409, completed_replay)
 
         status, archived = self.request("POST", f"/api/projects/{pid}/archive",
                                         {"reason": "Закупка полностью получена"}, self.owner)
         self.assertEqual(status, 200, archived)
 
-        status, over = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
-            "line_id": line_id, "qty": "0.001", "price": "130",
-            "request_id": "proc-receipt-003",
-        }, self.owner)
-        self.assertEqual(status, 409)
-        self.assertEqual(final["status"], "received")
+        self.assertEqual(second_line_receipt["status"], "received")
 
 
 if __name__ == "__main__":
