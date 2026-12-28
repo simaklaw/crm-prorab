@@ -1394,6 +1394,31 @@ def edit_task(h, conn, tid):
             raise ApiError(404, "Задача не найдена")
         start = task["start_date"] or task["due_date"]
         due = task["due_date"]
+        plan_milli = task["plan_milli"]
+        if "plan_qty" in body:
+            plan_milli = qty_to_milli(body["plan_qty"], "План")
+            accepted_for_task = conn.execute(
+                "SELECT COALESCE(SUM(accepted_milli),0) total FROM reports "
+                "WHERE task_id=? AND status='accepted'", (task["id"],)
+            ).fetchone()["total"]
+            other_allocated = conn.execute(
+                "SELECT COALESCE(SUM(plan_milli),0) total FROM tasks "
+                "WHERE estimate_item_id=? AND id<>?",
+                (task["estimate_item_id"], task["id"])
+            ).fetchone()["total"]
+            item = conn.execute(
+                "SELECT qty_milli FROM estimate_items WHERE id=?",
+                (task["estimate_item_id"],)
+            ).fetchone()
+            available_for_task = max(0, item["qty_milli"] - other_allocated)
+            if plan_milli < accepted_for_task:
+                raise ApiError(409,
+                    f"Нельзя установить план ниже уже принятого объёма "
+                    f"{fmt_qty(accepted_for_task)}.")
+            if plan_milli > available_for_task:
+                raise ApiError(400,
+                    f"План задачи превышает свободный остаток позиции сметы: "
+                    f"доступно {fmt_qty(available_for_task)}.")
         if body.get("start_date") not in (None, ""):
             start = valid_date_str(body["start_date"], "Начало")
         if body.get("due_date") not in (None, ""):
@@ -1422,12 +1447,16 @@ def edit_task(h, conn, tid):
                 edges = {r["id"]: (dep_id if r["id"] == task["id"] else r["depends_on_id"]) for r in rows}
                 if _detect_cycles(edges):
                     raise ApiError(400, "Зависимость создаёт цикл: выберите другую предшествующую задачу")
-        conn.execute("UPDATE tasks SET start_date=?, due_date=?, depends_on_id=? WHERE id=?",
-                     (start, due, dep_id, task["id"]))
-        log_audit(conn, user, "task_edited", "task", task["id"],
-                  f"Период {start} — {due}" + (f", после задачи №{dep_id}" if dep_id else ", без предшествующей"),
+        conn.execute("UPDATE tasks SET start_date=?, due_date=?, depends_on_id=?, plan_milli=? WHERE id=?",
+                     (start, due, dep_id, plan_milli, task["id"]))
+        audit_text = f"Период {start} — {due}"
+        if plan_milli != task["plan_milli"]:
+            audit_text += f", план {fmt_qty(task['plan_milli'])} → {fmt_qty(plan_milli)}"
+        audit_text += (f", после задачи №{dep_id}" if dep_id else ", без предшествующей")
+        log_audit(conn, user, "task_edited", "task", task["id"], audit_text,
                   project_id=task["project_id"])
-    h.send_json({"ok": True, "start_date": start, "due_date": due, "depends_on_id": dep_id})
+    h.send_json({"ok": True, "start_date": start, "due_date": due,
+                 "depends_on_id": dep_id, "plan_milli": plan_milli})
 
 @route("GET", r"/api/my/tasks")
 def my_tasks(h, conn):
