@@ -59,6 +59,10 @@ function toast(msg, kind = "ok") {
   const root = document.getElementById("toast-root");
   const el = document.createElement("div");
   el.className = `toast toast-${kind}`;
+  // Уведомления о результате операции должны объявляться скринридером.
+  el.setAttribute("role", "status");
+  el.setAttribute("aria-live", "polite");
+  el.setAttribute("aria-atomic", "true");
   el.textContent = msg;
   while (root.children.length >= 3) root.firstElementChild.remove();
   root.appendChild(el);
