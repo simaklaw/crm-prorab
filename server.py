@@ -415,6 +415,7 @@ _MIGRATIONS = [
     ("stock_moves", "request_id", "TEXT"),
     ("stock_moves", "issued_to_user_id", "INTEGER REFERENCES users(id)"),
     ("invoice_payments", "request_id", "TEXT"),
+    ("doc_batches", "request_fingerprint", "TEXT"),
 ]
 
 
@@ -1720,13 +1721,20 @@ def create_documents(h, conn, pid):
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            # Сохраняем отпечаток исходного набора строк: один request_id
+            # не должен подтверждать повтор с другим составом или ставками.
+            request_fingerprint = hashlib.sha256(json.dumps(
+                lines_in, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")).hexdigest()
             existing = conn.execute("SELECT * FROM doc_batches WHERE request_id=?",
                                     (request_id,)).fetchone()
             if existing:
-                # request_id is globally unique in the current schema. Never return
-                # another project's documents when a key is reused across tenants/projects.
+                # request_id глобально уникален; чужой объект и изменённый payload — конфликт.
                 if existing["project_id"] != p["id"]:
                     raise ApiError(409, "Этот идентификатор запроса уже использован")
+                stored_fingerprint = existing["request_fingerprint"] if "request_fingerprint" in existing.keys() else None
+                if stored_fingerprint and stored_fingerprint != request_fingerprint:
+                    raise ApiError(409, "Этот request_id уже использован для другого состава документов")
                 docs = [dict(r) for r in conn.execute(
                     "SELECT * FROM documents WHERE batch_id=? ORDER BY id", (existing["id"],))]
                 conn.execute("ROLLBACK")
@@ -1761,8 +1769,8 @@ def create_documents(h, conn, pid):
                                  "amount_kop": line_amount_kop(qty, price)})
             total = sum(x["amount_kop"] for x in prepared)
             created = now_iso()
-            cur = conn.execute("INSERT INTO doc_batches (project_id, request_id, created_at) "
-                               "VALUES (?,?,?)", (p["id"], request_id, created))
+            cur = conn.execute("INSERT INTO doc_batches (project_id, request_id, created_at, request_fingerprint) "
+                               "VALUES (?,?,?,?)", (p["id"], request_id, created, request_fingerprint))
             batch_id = cur.lastrowid
             comp = conn.execute("SELECT * FROM companies WHERE id=?",
                                 (p["company_id"],)).fetchone()
