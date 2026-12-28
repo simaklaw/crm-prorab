@@ -353,12 +353,23 @@ class TenantIsolationTests(unittest.TestCase):
             f"/api/estimate-items/{item['id']}", {"qty": "4"})
         self.assertEqual(status, 409, reduced)
 
+        # План задачи можно уменьшить, но только в пределах уже принятого объёма.
+        status, resized_task = self.owner2.json(
+            "PATCH", f"/api/tasks/{task1['id']}", {"plan_qty": "4"})
+        self.assertEqual(status, 200, resized_task)
+        status, reduced = self.owner2.json(
+            "PATCH", f"/api/estimate-items/{item['id']}", {"qty": "4"})
+        self.assertEqual(status, 200, reduced)
+
         status, report1 = self.foreman2.json("POST", "/api/reports", {
             "task_id": task1["id"], "qty": "3", "comment": "Первая часть сметной позиции"})
         self.assertIn(status, (200, 201), report1)
         status, accepted1 = self.owner2.json("POST",
             f"/api/reports/{report1['id']}/decision", {"action": "accept"})
         self.assertEqual(status, 200, accepted1)
+        status, too_small = self.owner2.json(
+            "PATCH", f"/api/tasks/{task1['id']}", {"plan_qty": "2"})
+        self.assertEqual(status, 409, too_small)
 
         # Старые БД могли содержать задачи с повторно распределённым объёмом.
         conn = sqlite3.connect(self.db_path)
