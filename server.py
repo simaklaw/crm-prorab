@@ -3663,6 +3663,118 @@ def procurement_analytics(h, conn):
                  "receipts_considered": min(len(rows), 1000)})
 
 
+def _build_procurement_price_trends(rows):
+    """Месячные средневзвешенные цены по снимку материала, единице и поставщику."""
+    groups = {}
+    for row in rows:
+        month = str(row["created_at"] or "")[:7]
+        if not re.fullmatch(r"\\d{4}-\\d{2}", month):
+            continue
+        qty = int(row["qty_milli"] or 0)
+        if qty <= 0:
+            continue
+        price = int(row["price_kop"])
+        transport = int(row["transport_cost_kop"] or 0)
+        key = (str(row["material_name"]).casefold().strip(),
+               str(row["material_unit"]).casefold().strip(),
+               int(row["supplier_id"]) if row["supplier_id"] is not None
+               else str(row["supplier_name"]).casefold().strip())
+        item = groups.setdefault(key, {
+            "material_name": row["material_name"], "material_unit": row["material_unit"],
+            "supplier_id": row["supplier_id"], "supplier_name": row["supplier_name"],
+            "months": {},
+        })
+        bucket = item["months"].setdefault(month, {
+            "qty_milli": 0, "goods_value_kop": 0, "transport_cost_kop": 0,
+            "receipt_count": 0,
+        })
+        bucket["qty_milli"] += qty
+        bucket["goods_value_kop"] += line_amount_kop(qty, price)
+        bucket["transport_cost_kop"] += transport
+        bucket["receipt_count"] += 1
+
+    series, alerts = [], []
+    for item in groups.values():
+        months = []
+        previous = None
+        for month in sorted(item["months"]):
+            bucket = item["months"][month]
+            qty = bucket["qty_milli"]
+            goods = bucket["goods_value_kop"]
+            landed = goods + bucket["transport_cost_kop"]
+            point = {
+                "month": month, **bucket,
+                "average_supplier_price_kop": (goods * 1000 + qty // 2) // qty,
+                "average_landed_price_kop": (landed * 1000 + qty // 2) // qty,
+            }
+            months.append(point)
+            if previous and month == _next_calendar_month(previous["month"]):
+                # Сигнал только при наличии нескольких независимых приёмок
+                # в обоих месяцах: единичная поставка не создаёт тревогу.
+                if previous["receipt_count"] >= 2 and point["receipt_count"] >= 2:
+                    old = previous["average_landed_price_kop"]
+                    new = point["average_landed_price_kop"]
+                    if old > 0 and (new - old) * 100 >= old * 20:
+                        alerts.append({
+                            "material_name": item["material_name"],
+                            "material_unit": item["material_unit"],
+                            "supplier_id": item["supplier_id"],
+                            "supplier_name": item["supplier_name"],
+                            "from_month": previous["month"], "month": month,
+                            "previous_price_kop": old, "current_price_kop": new,
+                            "increase_kop": new - old,
+                            "increase_basis_points": ((new - old) * 10000 + old // 2) // old,
+                            "previous_receipts": previous["receipt_count"],
+                            "current_receipts": point["receipt_count"],
+                        })
+            previous = point
+        series.append({
+            "material_name": item["material_name"], "material_unit": item["material_unit"],
+            "supplier_id": item["supplier_id"], "supplier_name": item["supplier_name"],
+            "months": months,
+        })
+    series.sort(key=lambda x: (x["material_name"].casefold(),
+                               x["material_unit"].casefold(),
+                               x["supplier_name"].casefold()))
+    alerts.sort(key=lambda x: (-x["increase_basis_points"],
+                               x["material_name"].casefold(), x["supplier_name"].casefold()))
+    return series, alerts
+
+
+def _next_calendar_month(month):
+    year, number = int(month[:4]), int(month[5:7])
+    if number == 12:
+        year, number = year + 1, 1
+    else:
+        number += 1
+    return f"{year:04d}-{number:02d}"
+
+
+@route("GET", r"/api/procurement/price-trends")
+def procurement_price_trends(h, conn):
+    user = h.require_user(conn, "owner")
+    rows = conn.execute(
+        "SELECT rc.qty_milli, rc.price_kop, rc.created_at, "
+        "COALESCE(a.transport_cost_kop,0) transport_cost_kop, pr.supplier_id, "
+        "COALESCE(s.name, pr.supplier, 'Без поставщика') supplier_name, "
+        "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
+        "FROM purchase_receipts rc "
+        "JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
+        "JOIN purchase_request_lines ln ON ln.id=rc.line_id "
+        "LEFT JOIN suppliers s ON s.id=pr.supplier_id "
+        "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
+        "WHERE rc.company_id=? ORDER BY rc.created_at DESC, rc.id DESC LIMIT 2001",
+        (user["company_id"],)).fetchall()
+    truncated = len(rows) > 2000
+    series, alerts = _build_procurement_price_trends(rows[:2000])
+    h.send_json({
+        "series": series, "alerts": alerts, "truncated": truncated,
+        "receipts_considered": min(len(rows), 2000),
+        "alert_rule": {"minimum_receipts_per_month": 2, "increase_percent": 20,
+                       "comparison": "предыдущий календарный месяц, цена с доставкой"},
+    })
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/procurement/analytics")
 def project_procurement_analytics(h, conn, pid):
     user = h.require_user(conn, "owner")
