@@ -214,6 +214,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '',
+  archived_at TEXT, archived_by INTEGER REFERENCES users(id),
+  archive_reason TEXT NOT NULL DEFAULT '',
   UNIQUE (company_id, name)
 );
 CREATE TABLE IF NOT EXISTS project_members (
@@ -364,6 +366,9 @@ CREATE INDEX IF NOT EXISTS ix_time_project ON time_entries(project_id, work_date
 
 
 _MIGRATIONS = [
+    ("projects", "archived_at", "TEXT"),
+    ("projects", "archived_by", "INTEGER REFERENCES users(id)"),
+    ("projects", "archive_reason", "TEXT NOT NULL DEFAULT ''"),
     ("users", "is_active", "INTEGER NOT NULL DEFAULT 1"),
     ("reports", "decided_by", "INTEGER"),
     ("reports", "accepted_price_kop", "INTEGER"),
@@ -430,6 +435,55 @@ def ensure_columns(conn):
             conn.execute("PRAGMA foreign_keys = ON")
         except sqlite3.Error:
             pass
+    conn.commit()
+
+
+def ensure_project_archive_triggers(conn):
+    """Database-level read-only guard for archived projects, including legacy write paths."""
+    direct_tables = (
+        "project_members", "estimate_items", "imports", "tasks", "doc_batches",
+        "project_files", "snags", "shifts", "time_entries", "materials", "stock_moves",
+    )
+    for table in direct_tables:
+        for event in ("INSERT", "UPDATE", "DELETE"):
+            ref = "NEW" if event != "DELETE" else "OLD"
+            condition = f"EXISTS (SELECT 1 FROM projects WHERE id={ref}.project_id AND archived_at IS NOT NULL)"
+            if event == "UPDATE":
+                condition = (
+                    "EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id AND archived_at IS NOT NULL) "
+                    "OR EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id AND archived_at IS NOT NULL)"
+                )
+            conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS trg_archived_{table}_{event.lower()} "
+                f"BEFORE {event} ON {table} WHEN {condition} "
+                "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
+            )
+    # Reports reference tasks, while documents also carry project_id directly.
+    for event in ("INSERT", "UPDATE", "DELETE"):
+        ref = "NEW" if event != "DELETE" else "OLD"
+        if event == "UPDATE":
+            condition = (
+                "EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id "
+                "WHERE t.id=OLD.task_id AND p.archived_at IS NOT NULL) "
+                "OR EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id "
+                "WHERE t.id=NEW.task_id AND p.archived_at IS NOT NULL)"
+            )
+        else:
+            condition = (
+                f"EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id "
+                f"WHERE t.id={ref}.task_id AND p.archived_at IS NOT NULL)"
+            )
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS trg_archived_reports_{event.lower()} "
+            f"BEFORE {event} ON reports WHEN {condition} "
+            "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
+        )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_archived_documents_insert "
+        "BEFORE INSERT ON documents WHEN EXISTS "
+        "(SELECT 1 FROM projects WHERE id=NEW.project_id AND archived_at IS NOT NULL) "
+        "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
+    )
     conn.commit()
 
 
@@ -742,6 +796,12 @@ class Handler(BaseHTTPRequestHandler):
             app.dispatch(method, path, self)
         except ApiError as e:
             self.send_json({"error": e.message, **e.extra}, status=e.status)
+        except sqlite3.IntegrityError as e:
+            if "PROJECT_ARCHIVED" in str(e):
+                self.send_json({"error": "Объект находится в архиве. Восстановите его, чтобы возобновить рабочие операции."}, status=409)
+            else:
+                traceback.print_exc()
+                self.send_json({"error": "Нарушено ограничение целостности данных."}, status=409)
         except BrokenPipeError:
             pass
         except Exception as e:
@@ -931,10 +991,14 @@ def project_totals(conn, project_id):
 @route("GET", r"/api/overview")
 def overview(h, conn):
     user = h.require_user(conn, "owner")
-    projects = conn.execute("SELECT * FROM projects WHERE company_id=? ORDER BY id",
+    projects = conn.execute("SELECT * FROM projects WHERE company_id=? AND archived_at IS NULL ORDER BY id",
                             (user["company_id"],)).fetchall()
+    archived_projects = conn.execute(
+        "SELECT * FROM projects WHERE company_id=? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id",
+        (user["company_id"],)).fetchall()
     out = []
-    for p in projects:
+    archived_out = []
+    for p in [*projects, *archived_projects]:
         est_kop, inv_kop, acc_kop, unb_kop, paid_kop = project_totals(conn, p["id"])
         cnt = conn.execute(
             "SELECT (SELECT COUNT(*) FROM estimate_items WHERE project_id=?) items,"
@@ -942,12 +1006,13 @@ def overview(h, conn):
             " (SELECT COUNT(*) FROM reports r JOIN tasks t ON t.id=r.task_id"
             "  WHERE t.project_id=? AND r.status='submitted') pending",
             (p["id"], p["id"], p["id"])).fetchone()
-        out.append({**dict(p), "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
-                    "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
-                    "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
-                    "items_count": cnt["items"], "tasks_count": cnt["tasks"],
-                    "pending_reports": cnt["pending"]})
-    h.send_json({"projects": out})
+        row = {**dict(p), "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
+                "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
+                "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
+                "items_count": cnt["items"], "tasks_count": cnt["tasks"],
+                "pending_reports": cnt["pending"]}
+        (archived_out if p["archived_at"] else out).append(row)
+    h.send_json({"projects": out, "archived_projects": archived_out})
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)")
@@ -2111,6 +2176,79 @@ def health(h, conn):
     h.send_json({"ok": True, "app": "CRM Прораб", "voice_available": voice_status()["available"]})
 
 
+@route("POST", r"/api/projects/(?P<pid>\\d+)/archive")
+def archive_project(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    reason = str(body.get("reason") or "").strip()[:500]
+    with _write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            project = conn.execute(
+                "SELECT * FROM projects WHERE id=? AND company_id=?",
+                (int(pid), user["company_id"])).fetchone()
+            if not project:
+                raise ApiError(404, "Объект не найден")
+            if project["archived_at"]:
+                raise ApiError(409, "Объект уже находится в архиве")
+            pending = conn.execute(
+                "SELECT COUNT(*) n FROM reports r JOIN tasks t ON t.id=r.task_id "
+                "WHERE t.project_id=? AND r.status='submitted'", (project["id"],)).fetchone()["n"]
+            unbilled = conn.execute(
+                "SELECT COUNT(*) n FROM reports r JOIN tasks t ON t.id=r.task_id "
+                "WHERE t.project_id=? AND r.status='accepted' "
+                "AND COALESCE(r.accepted_milli,0)>r.invoiced_milli",
+                (project["id"],)).fetchone()["n"]
+            open_snags = conn.execute(
+                "SELECT COUNT(*) n FROM snags WHERE project_id=? AND status!='closed'",
+                (project["id"],)).fetchone()["n"]
+            outstanding_stock = conn.execute(
+                "SELECT COUNT(*) n FROM (SELECT material_id, issued_to_user_id, "
+                "SUM(CASE WHEN move_type='out' THEN qty_milli WHEN move_type='return' THEN -qty_milli ELSE 0 END) q "
+                "FROM stock_moves WHERE project_id=? AND move_type IN ('out','return') "
+                "GROUP BY material_id, issued_to_user_id HAVING q>0)",
+                (project["id"],)).fetchone()["n"]
+            blockers = []
+            if pending: blockers.append({"code":"pending_reports","count":int(pending),"label":"Отчёты ожидают приёмки"})
+            if unbilled: blockers.append({"code":"unbilled_accepted","count":int(unbilled),"label":"Принятые объёмы ещё не выставлены"})
+            if open_snags: blockers.append({"code":"open_snags","count":int(open_snags),"label":"Есть незакрытые дефекты"})
+            if outstanding_stock: blockers.append({"code":"outstanding_stock","count":int(outstanding_stock),"label":"Есть невозвращённые выдачи материалов"})
+            if blockers:
+                raise ApiError(409, "Нельзя архивировать объект: сначала завершите перечисленные операции.",
+                               {"blockers": blockers})
+            archived_at = now_iso()
+            conn.execute(
+                "UPDATE projects SET archived_at=?, archived_by=?, archive_reason=? WHERE id=?",
+                (archived_at, user["id"], reason, project["id"]))
+            log_audit(conn, user, "project_archived", "project", project["id"],
+                      reason or "Объект перемещён в архив", project_id=project["id"])
+            conn.execute("COMMIT")
+        except Exception:
+            try: conn.execute("ROLLBACK")
+            except sqlite3.Error: pass
+            raise
+    h.send_json({"ok": True, "archived_at": archived_at})
+
+
+@route("POST", r"/api/projects/(?P<pid>\\d+)/restore")
+def restore_project(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    with write_transaction(conn):
+        project = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (int(pid), user["company_id"])).fetchone()
+        if not project:
+            raise ApiError(404, "Объект не найден")
+        if not project["archived_at"]:
+            raise ApiError(409, "Объект уже активен")
+        conn.execute(
+            "UPDATE projects SET archived_at=NULL, archived_by=NULL, archive_reason='' WHERE id=?",
+            (project["id"],))
+        log_audit(conn, user, "project_restored", "project", project["id"],
+                  "Объект восстановлен из архива", project_id=project["id"])
+    h.send_json({"ok": True})
+
+
 @route("POST", r"/api/projects")
 def create_project(h, conn):
     user = h.require_user(conn, "owner")
@@ -2144,6 +2282,8 @@ def edit_project(h, conn, pid):
                                    (p["id"], user["company_id"])).fetchone()
             if not current:
                 raise ApiError(404, "Объект не найден")
+            if current["archived_at"]:
+                raise ApiError(409, "Архивный объект нельзя редактировать. Сначала восстановите его.")
             name = str(body.get("name", current["name"])).strip()
             address = str(body.get("address", current["address"])).strip()
             if not name:
@@ -3358,6 +3498,7 @@ def make_server(host, port, db_path):
             "JOIN users u ON u.id=t.assignee_id AND u.company_id=p.company_id AND u.role='foreman' "
             "GROUP BY p.company_id, t.project_id, t.assignee_id")
         conn.commit()
+        ensure_project_archive_triggers(conn)
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_reports_request_id "
             "ON reports(request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
