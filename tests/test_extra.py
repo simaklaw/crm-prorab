@@ -114,6 +114,9 @@ class ExtraScenarioTest(unittest.TestCase):
         st, proj = cls.owner.json("GET", f"/api/projects/{cls.project_id}")
         assert st == 200, proj
         item_id = proj["estimate"][0]["id"]
+        # Вторая задача ниже использует ещё 10 м²; смета должна покрывать 60 м².
+        st, resized = cls.owner.json("PATCH", f"/api/estimate-items/{item_id}", {"qty": "60"})
+        assert st == 200, resized
 
         st, data = cls.owner.json("POST", f"/api/projects/{cls.project_id}/tasks", {
             "estimate_item_id": item_id, "assignee_id": cls.petr_id,
