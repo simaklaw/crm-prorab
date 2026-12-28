@@ -319,7 +319,7 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
   price_kop INTEGER NOT NULL DEFAULT 0 CHECK (price_kop >= 0),
   comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
-  request_id TEXT
+  request_id TEXT, issued_to_user_id INTEGER REFERENCES users(id)
 );
 CREATE TABLE IF NOT EXISTS invoice_payments (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -361,6 +361,7 @@ _MIGRATIONS = [
     ("tasks", "depends_on_id", "INTEGER"),
     ("sessions", "expires_at", "TEXT NOT NULL DEFAULT ''"),
     ("stock_moves", "request_id", "TEXT"),
+    ("stock_moves", "issued_to_user_id", "INTEGER REFERENCES users(id)"),
     ("invoice_payments", "request_id", "TEXT"),
 ]
 
@@ -993,7 +994,8 @@ def project_detail(h, conn, pid):
                                 ("partial" if d["kind"] == "invoice" and paid > 0 else "issued")))
         docs.append(d)
     foremen = [dict(r) for r in conn.execute(
-        "SELECT id, name, username FROM users WHERE company_id=? AND role='foreman' ORDER BY id",
+        "SELECT id, name, username, is_active FROM users "
+        "WHERE company_id=? AND role='foreman' AND is_active=1 ORDER BY id",
         (user["company_id"],))]
     company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
     h.send_json({"project": dict(p), "company": dict(company),
@@ -2722,9 +2724,53 @@ def add_stock_move(h, conn, pid, mid):
     move_type = str(body.get("move_type") or "").strip()
     if move_type not in ("in", "out", "return"):
         raise ApiError(400, "Вид движения: приход, расход или возврат")
-    # Приход оформляет владелец; расход и возврат — прораб по своему объекту (и владелец тоже может).
     if move_type == "in" and user["role"] != "owner":
         raise ApiError(403, "Приход материала оформляет только владелец")
+
+    # Каждая выдача и её возвраты закрепляются за получателем.
+    # Старые операции без получателя остаются отдельным «наследным» пулом.
+    raw_recipient = body.get("issued_to_user_id")
+    issued_to_user_id = None
+    recipient = None
+    if move_type == "out":
+        if user["role"] == "foreman":
+            if raw_recipient not in (None, "") and str(raw_recipient) != str(user["id"]):
+                raise ApiError(403, "Прораб может оформлять расход только на себя")
+            recipient = user
+        else:
+            recipient_id = user["id"] if raw_recipient in (None, "") else raw_recipient
+            try:
+                recipient_id = int(recipient_id)
+            except (TypeError, ValueError):
+                raise ApiError(400, "Получатель выдачи указан неверно")
+            recipient = conn.execute(
+                "SELECT * FROM users WHERE id=? AND company_id=? AND is_active=1",
+                (recipient_id, user["company_id"])).fetchone()
+            if not recipient or recipient["role"] not in ("owner", "foreman"):
+                raise ApiError(400, "Выберите активного получателя из команды компании")
+        issued_to_user_id = recipient["id"]
+    elif move_type == "return":
+        if user["role"] == "foreman":
+            if raw_recipient not in (None, "") and str(raw_recipient) != str(user["id"]):
+                raise ApiError(403, "Прораб может возвращать только материал, выданный ему")
+            issued_to_user_id = user["id"]
+        else:
+            if raw_recipient in (None, ""):
+                raise ApiError(400, "Укажите, чью выдачу возвращаете")
+            if str(raw_recipient) == "legacy":
+                issued_to_user_id = None
+            else:
+                try:
+                    recipient_id = int(raw_recipient)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "Получатель возврата указан неверно")
+                recipient = conn.execute(
+                    "SELECT * FROM users WHERE id=? AND company_id=?",
+                    (recipient_id, user["company_id"])).fetchone()
+                if not recipient or recipient["role"] not in ("owner", "foreman"):
+                    raise ApiError(400, "Получатель возврата не найден в компании")
+                issued_to_user_id = recipient["id"]
+
     qty = qty_to_milli(body.get("qty"), "Количество")
     if qty > 10 ** 12:
         raise ApiError(400, "Количество слишком большое: проверьте ввод")
@@ -2735,6 +2781,7 @@ def add_stock_move(h, conn, pid, mid):
     request_id = str(body.get("request_id") or "").strip()
     if not re.match(r"^[A-Za-z0-9_-]{8,64}$", request_id):
         raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторного движения")
+
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -2750,31 +2797,51 @@ def add_stock_move(h, conn, pid, mid):
                     and existing["qty_milli"] == qty
                     and existing["price_kop"] == price_kop
                     and existing["comment"] == comment
+                    and existing["issued_to_user_id"] == issued_to_user_id
                 )
                 if not same_request:
                     raise ApiError(409, "Этот request_id уже использован для другого складского движения")
                 conn.execute("ROLLBACK")
                 h.send_json({"id": existing["id"], "balance_milli": _material_balance(conn, m["id"]),
-                             "idempotent": True})
+                             "issued_to_user_id": existing["issued_to_user_id"], "idempotent": True})
                 return
+
             balance = _material_balance(conn, m["id"])
             if move_type == "out" and qty > balance:
                 raise ApiError(400, f"Нельзя списать больше остатка: доступно {fmt_qty(balance)} {m['unit']}")
+
             if move_type == "return":
                 outstanding_issued = conn.execute(
                     "SELECT COALESCE(SUM(CASE WHEN move_type='out' THEN qty_milli "
                     "WHEN move_type='return' THEN -qty_milli ELSE 0 END),0) q "
-                    "FROM stock_moves WHERE material_id=?", (m["id"],)).fetchone()["q"]
-                if qty > max(0, int(outstanding_issued)):
+                    "FROM stock_moves WHERE material_id=? AND issued_to_user_id IS ? "
+                    "AND move_type IN ('out','return')",
+                    (m["id"], issued_to_user_id)).fetchone()["q"]
+                outstanding_issued = max(0, int(outstanding_issued))
+                if qty > outstanding_issued:
+                    if issued_to_user_id is None:
+                        label = "старым выдачам без указанного получателя"
+                    else:
+                        label = f"выдаче сотруднику {recipient['name']}"
                     raise ApiError(400,
-                        f"Нельзя вернуть больше выданного: не возвращено {fmt_qty(max(0, int(outstanding_issued)))} {m['unit']}")
+                        f"Нельзя вернуть больше выданного: по {label} доступно "
+                        f"{fmt_qty(outstanding_issued)} {m['unit']}")
+
+            if move_type == "out" and recipient and recipient["role"] == "foreman":
+                _ensure_project_foreman_member(conn, user, p, recipient)
+
             cur = conn.execute(
-                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at, request_id) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+                "price_kop, comment, created_by, created_at, request_id, issued_to_user_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment,
-                 user["id"], now_iso(), request_id))
+                 user["id"], now_iso(), request_id, issued_to_user_id))
+            recipient_label = (recipient["name"] if recipient else
+                               ("старый нераспределённый остаток" if move_type == "return" and issued_to_user_id is None
+                                else "не применимо"))
             log_audit(conn, user, f"stock_{move_type}", "material", m["id"],
-                      f"{move_type}: {fmt_qty(qty)} {m['unit']} — {m['name']}", project_id=p["id"])
+                      f"{move_type}: {fmt_qty(qty)} {m['unit']} — {m['name']}; получатель: {recipient_label}",
+                      project_id=p["id"])
             conn.execute("COMMIT")
         except Exception:
             try:
@@ -2782,20 +2849,44 @@ def add_stock_move(h, conn, pid, mid):
             except sqlite3.Error:
                 pass
             raise
-    h.send_json({"id": cur.lastrowid, "balance_milli": _material_balance(conn, m["id"])}, status=201)
+    h.send_json({"id": cur.lastrowid, "balance_milli": _material_balance(conn, m["id"]),
+                 "issued_to_user_id": issued_to_user_id}, status=201)
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/moves")
 def list_stock_moves(h, conn, pid, mid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
-    m = conn.execute("SELECT * FROM materials WHERE id=? AND project_id=?",
-                     (int(mid), p["id"])).fetchone()
+    m = conn.execute("SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+                     (int(mid), p["id"], user["company_id"])).fetchone()
     if not m:
         raise ApiError(404, "Материал не найден на этом объекте")
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM stock_moves WHERE material_id=? ORDER BY id DESC", (m["id"],))]
-    h.send_json({"moves": rows, "material": _material_row(conn, m)})
+        "SELECT sm.*, u.name issued_to_user_name FROM stock_moves sm "
+        "LEFT JOIN users u ON u.id=sm.issued_to_user_id "
+        "WHERE sm.material_id=? ORDER BY sm.id DESC", (m["id"],))]
+    outstanding = conn.execute(
+        "SELECT sm.issued_to_user_id, u.name recipient_name, "
+        "COALESCE(SUM(CASE WHEN sm.move_type='out' THEN sm.qty_milli "
+        "WHEN sm.move_type='return' THEN -sm.qty_milli ELSE 0 END),0) outstanding_milli "
+        "FROM stock_moves sm LEFT JOIN users u ON u.id=sm.issued_to_user_id "
+        "WHERE sm.material_id=? AND sm.move_type IN ('out','return') "
+        "GROUP BY sm.issued_to_user_id, u.name",
+        (m["id"],)).fetchall()
+    open_issues = []
+    for row in outstanding:
+        qty_left = max(0, int(row["outstanding_milli"]))
+        if qty_left <= 0:
+            continue
+        if user["role"] == "foreman" and row["issued_to_user_id"] != user["id"]:
+            continue
+        open_issues.append({
+            "issued_to_user_id": row["issued_to_user_id"],
+            "recipient_name": row["recipient_name"] or "Старые выдачи без получателя",
+            "legacy": row["issued_to_user_id"] is None,
+            "outstanding_milli": qty_left,
+        })
+    h.send_json({"moves": rows, "open_issues": open_issues, "material": _material_row(conn, m)})
 
 
 # ---------- справочник расценок, файлы объекта, дефекты ----------
@@ -3134,6 +3225,9 @@ def make_server(host, port, db_path):
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_moves_request_id "
             "ON stock_moves(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_stock_moves_recipient "
+            "ON stock_moves(material_id, issued_to_user_id, id)")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_invoice_payments_request_id "
             "ON invoice_payments(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
