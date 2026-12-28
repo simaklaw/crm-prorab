@@ -3663,7 +3663,7 @@ def procurement_analytics(h, conn):
                  "receipts_considered": min(len(rows), 1000)})
 
 
-@route("GET", r"/api/projects/(?P<pid>\\d+)/procurement/analytics")
+@route("GET", r"/api/projects/(?P<pid>\d+)/procurement/analytics")
 def project_procurement_analytics(h, conn, pid):
     user = h.require_user(conn, "owner")
     project = conn.execute(
