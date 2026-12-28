@@ -3592,7 +3592,7 @@ def procurement_analytics(h, conn):
     user = h.require_user(conn, "owner")
     rows = conn.execute(
         "SELECT rc.id receipt_id, rc.qty_milli, rc.price_kop, rc.created_at, "
-        "COALESCE(a.transport_cost_kop,0) transport_cost_kop, "
+        "ln.planned_price_kop, COALESCE(a.transport_cost_kop,0) transport_cost_kop, "
         "pr.supplier_id, COALESCE(s.name, pr.supplier, 'Без поставщика') supplier_name, "
         "ln.name_snapshot material_name, ln.unit_snapshot material_unit "
         "FROM purchase_receipts rc JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
@@ -3621,11 +3621,18 @@ def procurement_analytics(h, conn):
                 "qty_milli": 0, "goods_value_kop": 0, "transport_cost_kop": 0,
                 "receipt_count": 0, "last_received_at": row["created_at"],
                 "last_supplier_price_kop": price, "last_landed_price_kop": landed_price,
+                "planned_qty_milli": 0, "planned_value_kop": 0,
+                "planned_actual_value_kop": 0,
             }
             groups[key] = item
         item["qty_milli"] += qty
         item["goods_value_kop"] += goods_value
         item["transport_cost_kop"] += transport
+        if row["planned_price_kop"] is not None:
+            planned_price = int(row["planned_price_kop"])
+            item["planned_qty_milli"] += qty
+            item["planned_value_kop"] += line_amount_kop(qty, planned_price)
+            item["planned_actual_value_kop"] += goods_value + transport
         item["receipt_count"] += 1
     result = []
     for item in groups.values():
@@ -3636,6 +3643,18 @@ def procurement_analytics(h, conn):
         item["average_landed_price_kop"] = (landed_value * 1000 + qty // 2) // qty
         item["last_price_vs_average_kop"] = (
             item["last_landed_price_kop"] - item["average_landed_price_kop"])
+        if item["planned_qty_milli"]:
+            planned_qty = item["planned_qty_milli"]
+            planned_value = item["planned_value_kop"]
+            item["planned_average_price_kop"] = (planned_value * 1000 + planned_qty // 2) // planned_qty
+            item["variance_kop"] = item["planned_actual_value_kop"] - planned_value
+            item["variance_basis_points"] = (
+                (item["variance_kop"] * 10000 + (planned_value // 2 if item["variance_kop"] >= 0 else -(planned_value // 2)))
+                // planned_value if planned_value else None)
+        else:
+            item["planned_average_price_kop"] = None
+            item["variance_kop"] = None
+            item["variance_basis_points"] = None
         result.append(item)
     result.sort(key=lambda x: (x["material_name"].casefold(),
                                x["average_landed_price_kop"],
