@@ -30,6 +30,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from db import connect as _connect_db
+
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
@@ -424,11 +426,8 @@ def log_audit(conn, user, action, entity, entity_id=None, details="", project_id
 
 
 def connect():
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    return conn
+    """Совместимая точка входа для API и тестов; путь остаётся управляемым server.py."""
+    return _connect_db(DB_PATH)
 
 
 def hash_password(password, salt):
