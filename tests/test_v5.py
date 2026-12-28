@@ -168,6 +168,49 @@ class V5Test(unittest.TestCase):
         st, _ = self.foreman.json("GET", "/api/suppliers")
         self.assertEqual(st, 403)
 
+
+    def test_purchase_documents_are_verified_immutable_and_hidden_from_project_files(self):
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": f"Материал для накладной {time.time_ns()}", "unit": "шт"})
+        self.assertEqual(st, 201, material)
+        st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": f"purchase-doc-{time.time_ns()}",
+            "need_by": "2027-02-01", "comment": "Проверка вложений",
+            "items": [{"material_id": material["id"], "qty": "3"}]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        pdf = b"%PDF-1.4\\n1 0 obj<</Type/Catalog>>endobj\\n%%EOF"
+        st, uploaded = self.owner.json("POST", f"/api/purchase-requests/{request_id}/files", {
+            "filename": "../../накладная.pdf", "mime": "text/plain",
+            "doc_type": "waybill", "content_b64": base64.b64encode(pdf).decode("ascii")})
+        self.assertEqual(st, 201, uploaded)
+        self.assertEqual(uploaded["name"], "накладная.pdf")
+        self.assertEqual(uploaded["mime"], "application/pdf")
+
+        st, invalid = self.owner.json("POST", f"/api/purchase-requests/{request_id}/files", {
+            "filename": "fake.pdf", "content_b64": base64.b64encode(b"<html>not pdf</html>").decode("ascii")})
+        self.assertEqual(st, 400, invalid)
+        st, _ = self.foreman.json("POST", f"/api/purchase-requests/{request_id}/files", {
+            "filename": "other.pdf", "content_b64": base64.b64encode(pdf).decode("ascii")})
+        self.assertEqual(st, 403)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, listed)
+        request = next(x for x in listed["requests"] if x["id"] == request_id)
+        self.assertEqual(len(request["documents"]), 1)
+        self.assertEqual(request["documents"][0]["doc_type"], "waybill")
+        self.assertEqual(request["history"][-1]["action"], "document_attached")
+
+        st, files = self.owner.json("GET", "/api/projects/1/files")
+        self.assertEqual(st, 200, files)
+        self.assertFalse(any(x["id"] == uploaded["file_id"] for x in files["files"]))
+        st, body, headers = self.owner.raw("GET", f"/api/files/{uploaded['file_id']}")
+        self.assertEqual(st, 200)
+        self.assertEqual(body, pdf)
+        self.assertEqual(headers.get("Content-Type"), "application/pdf")
+        st, deleted = self.owner.json("DELETE", f"/api/files/{uploaded['file_id']}")
+        self.assertEqual(st, 409, deleted)
+
     def test_doc_batch_fingerprint_migration_preserves_existing_batches(self):
         # Имитируем базу предыдущей версии: doc_batches существует, но нового
         # столбца request_fingerprint ещё нет. Миграция должна сохранить строки.
