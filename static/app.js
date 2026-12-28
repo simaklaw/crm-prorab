@@ -1076,6 +1076,7 @@ function renderDocsTab(body, data) {
 
 function openPaymentModal(data, did) {
   const d = data.documents.find(x => x.id === Number(did));
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   const m = openModal(`
     <h2>Оплата по счёту ${esc(d.number)}</h2>
     <p class="muted small">Сумма счёта: <b>${money(d.total_kop)}</b> · уже оплачено: <b>${money(d.paid_kop || 0)}</b> · долг: <b>${money(d.debt_kop || 0)}</b>. Переплата запрещена.</p>
@@ -1096,7 +1097,8 @@ function openPaymentModal(data, did) {
     const btn = f.querySelector("button[type=submit]"); busy(btn, true);
     try {
       const res = await api(`/api/documents/${did}/payments`, { method: "POST", body: {
-        amount: f.amount.value, paid_date: f.paid_date.value, method: f.method.value, comment: f.comment.value } });
+        request_id: requestId, amount: f.amount.value, paid_date: f.paid_date.value,
+        method: f.method.value, comment: f.comment.value } });
       closeModal(); toast(`Оплата внесена. Долг теперь ${money(res.debt_kop)}`); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
   };
@@ -1182,6 +1184,7 @@ function openMaterialModal(data) {
 
 function openStockMoveModal(data, mat, moveType) {
   const titles = { in: "Приход на склад", out: "Расход со склада", return: "Возврат на склад" };
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   const m = openModal(`
     <h2>${titles[moveType]}: ${esc(mat.name)}</h2>
     <p class="muted small">Текущий остаток: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
@@ -1200,7 +1203,7 @@ function openStockMoveModal(data, mat, moveType) {
     const btn = f.querySelector("button[type=submit]"); busy(btn, true);
     try {
       await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`, { method: "POST", body: {
-        move_type: moveType, qty: f.qty.value,
+        request_id: requestId, move_type: moveType, qty: f.qty.value,
         price: f.price ? f.price.value : undefined, comment: f.comment.value } });
       closeModal(); toast("Движение проведено"); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
