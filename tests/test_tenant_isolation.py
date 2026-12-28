@@ -244,6 +244,63 @@ class TenantIsolationTests(unittest.TestCase):
             conn.close()
         self.assertEqual(report_row, (self.foreman2_id, 2))
 
+
+    def test_owner_cannot_change_users_of_another_tenant(self):
+        for action in ("deactivate", "activate"):
+            status, _ = self.owner1.json(
+                "POST", f"/api/users/{self.foreman2_id}/{action}")
+            self.assertEqual(status, 404, action)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            active = conn.execute(
+                "SELECT is_active FROM users WHERE id=?", (self.foreman2_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(active, 1)
+
+    def test_deactivation_revokes_sessions_and_reactivation_needs_new_login(self):
+        status, result = self.owner2.json(
+            "POST", f"/api/users/{self.foreman2_id}/deactivate")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["is_active"], 0)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            active, sessions = conn.execute(
+                "SELECT u.is_active, COUNT(s.token) FROM users u "
+                "LEFT JOIN sessions s ON s.user_id=u.id WHERE u.id=? GROUP BY u.id",
+                (self.foreman2_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(active, 0)
+        self.assertEqual(sessions, 0)
+
+        # Старый токен отозван на сервере; /api/me не восстанавливает профиль.
+        status, data = self.foreman2.json("GET", "/api/me")
+        self.assertEqual(status, 200)
+        self.assertIsNone(data.get("user"))
+
+        status, result = self.owner2.json(
+            "POST", f"/api/users/{self.foreman2_id}/activate")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["is_active"], 1)
+
+        # Активация учётной записи не должна оживлять старую сессию.
+        status, _ = self.foreman2.json("GET", "/api/overview")
+        self.assertEqual(status, 401)
+
+        status, _ = self.foreman2.login("tenant2_foreman", "foreman2pass")
+        self.assertEqual(status, 200)
+
+    def test_owner_cannot_deactivate_the_only_active_owner(self):
+        status, data = self.owner1.json(
+            "POST", "/api/users/1/deactivate")
+        self.assertEqual(status, 400, data)
+        self.assertIn("последнего активного владельца", data.get("error", ""))
+
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
         self.assertEqual(status, 200)
