@@ -1547,8 +1547,8 @@ def decide_report(h, conn, rid):
             # Estimate price and task plan may have changed since the initial
             # authorization lookup; the accepted snapshot must use this fresh state.
             report = conn.execute(
-                "SELECT r.*, t.project_id AS project_id, t.plan_milli AS task_plan_milli, "
-                "e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop, "
+                "SELECT r.*, t.project_id AS project_id, t.estimate_item_id AS estimate_item_id, "
+                "t.plan_milli AS task_plan_milli, e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop, "
                 "e.qty_milli AS estimate_qty_milli "
                 "FROM reports r JOIN tasks t ON t.id=r.task_id "
                 "JOIN projects p ON p.id=t.project_id "
