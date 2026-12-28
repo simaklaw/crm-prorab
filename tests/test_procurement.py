@@ -1,0 +1,147 @@
+"""Сквозной сценарий заявки на закупку, согласования и прихода на склад."""
+import http.client
+import json
+import shutil
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import server  # noqa: E402
+
+
+class ProcurementApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="crm_procurement_")
+        cls.db = str(Path(cls.tmp) / "procurement.sqlite3")
+        cls.srv = server.make_server("127.0.0.1", 0, cls.db)
+        cls.port = cls.srv.server_address[1]
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.owner = cls.login("owner", "owner123")
+        cls.foreman = cls.login("prorab", "prorab123")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        cls.thread.join(timeout=5)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def request(cls, method, path, body=None, cookie=None):
+        conn = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=15)
+        headers = {"Content-Type": "application/json"}
+        if cookie:
+            headers["Cookie"] = cookie
+        payload = json.dumps(body).encode() if body is not None else None
+        conn.request(method, path, body=payload, headers=headers)
+        response = conn.getresponse()
+        raw = response.read()
+        status = response.status
+        conn.close()
+        return status, json.loads(raw) if raw else {}
+
+    @classmethod
+    def login(cls, username, password):
+        status, data = cls.request("POST", "/api/login",
+                                   {"username": username, "password": password})
+        if status != 200:
+            raise AssertionError(f"Login failed: {status}, {data}")
+        # The session cookie is returned by Set-Cookie, so use a separate login
+        # helper below which retains the header.
+        return cls._cookie_for(username, password)
+
+    @classmethod
+    def _cookie_for(cls, username, password):
+        conn = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=15)
+        payload = json.dumps({"username": username, "password": password}).encode()
+        conn.request("POST", "/api/login", body=payload,
+                     headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        response.read()
+        cookie = (response.getheader("Set-Cookie") or "").split(";")[0]
+        status = response.status
+        conn.close()
+        if status != 200 or not cookie:
+            raise AssertionError("Session cookie was not issued")
+        return cookie
+
+    def test_request_approval_order_partial_and_final_receipt(self):
+        status, material = self.request("POST", "/api/projects/1/materials", {
+            "name": "Цемент М500", "unit": "мешок", "min_qty": "2",
+        }, self.owner)
+        self.assertEqual(status, 201, material)
+        material_id = material["id"]
+
+        status, created = self.request("POST", "/api/projects/1/purchase-requests", {
+            "need_by": "2027-01-15",
+            "comment": "Нужно до заливки перекрытия",
+            "items": [{"material_id": material_id, "qty": "10"}],
+        }, self.foreman)
+        self.assertEqual(status, 201, created)
+        request_id = created["request"]["id"]
+        self.assertEqual(created["request"]["status"], "pending")
+        self.assertEqual(created["request"]["lines"][0]["qty_milli"], 10000)
+
+        status, denied = self.request("POST", f"/api/purchase-requests/{request_id}/decision",
+                                      {"action": "approve"}, self.foreman)
+        self.assertEqual(status, 403)
+
+        status, listing = self.request("GET", "/api/projects/1/purchase-requests", cookie=self.owner)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(listing["requests"]), 1)
+
+        status, decision = self.request("POST", f"/api/purchase-requests/{request_id}/decision",
+                                         {"action": "approve", "comment": "Согласовано"}, self.owner)
+        self.assertEqual(status, 200, decision)
+        self.assertEqual(decision["status"], "approved")
+
+        status, order = self.request("PATCH", f"/api/purchase-requests/{request_id}/order", {
+            "supplier": "ООО Поставщик", "order_number": "PO-2027-001",
+            "expected_delivery": "2027-01-14",
+        }, self.owner)
+        self.assertEqual(status, 200, order)
+
+        line_id = created["request"]["lines"][0]["id"]
+        first = {
+            "line_id": line_id, "qty": "4", "price": "125.50",
+            "request_id": "proc-receipt-001",
+        }
+        status, receipt = self.request("POST", f"/api/purchase-requests/{request_id}/receive",
+                                       first, self.owner)
+        self.assertEqual(status, 201, receipt)
+        self.assertEqual(receipt["status"], "partially_received")
+
+        status, replay = self.request("POST", f"/api/purchase-requests/{request_id}/receive",
+                                      first, self.owner)
+        self.assertEqual(status, 200, replay)
+        self.assertTrue(replay["idempotent"])
+        self.assertEqual(replay["stock_move_id"], receipt["stock_move_id"])
+
+        status, final = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": line_id, "qty": "6", "price": "130",
+            "request_id": "proc-receipt-002",
+        }, self.owner)
+        self.assertEqual(status, 201, final)
+        self.assertEqual(final["status"], "received")
+
+        status, materials = self.request("GET", "/api/projects/1/materials", cookie=self.owner)
+        self.assertEqual(status, 200)
+        stock = next(x for x in materials["materials"] if x["id"] == material_id)
+        self.assertEqual(stock["balance_milli"], 10000)
+        self.assertEqual(stock["purchased_kop"], 128200)  # 4*125.50 + 6*130
+
+        status, over = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": line_id, "qty": "0.001", "price": "130",
+            "request_id": "proc-receipt-003",
+        }, self.owner)
+        self.assertEqual(status, 409 if status == 409 else 400)
+        self.assertEqual(final["status"], "received")
+
+
+if __name__ == "__main__":
+    unittest.main()
