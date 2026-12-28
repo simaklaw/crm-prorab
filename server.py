@@ -1343,23 +1343,30 @@ def my_reports(h, conn):
 def decide_report(h, conn, rid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
-    report = conn.execute(
-        "SELECT r.*, t.project_id AS project_id, t.plan_milli AS task_plan_milli, "
-        "e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
-        "FROM reports r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id "
-        "JOIN estimate_items e ON e.id=t.estimate_item_id "
+    report_exists = conn.execute(
+        "SELECT r.id FROM reports r JOIN tasks t ON t.id=r.task_id "
+        "JOIN projects p ON p.id=t.project_id "
         "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
-    if not report:
+    if not report_exists:
         raise ApiError(404, "Отчёт не найден")
-    if report["status"] != "submitted":
-        raise ApiError(409, "Решение по этому отчёту уже принято")
     action = body.get("action")
     comment = str(body.get("comment") or "").strip()
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            again = conn.execute("SELECT status FROM reports WHERE id=?", (report["id"],)).fetchone()
-            if again["status"] != "submitted":
+            # Re-read all decision inputs after acquiring the write reservation.
+            # Estimate price and task plan may have changed since the initial
+            # authorization lookup; the accepted snapshot must use this fresh state.
+            report = conn.execute(
+                "SELECT r.*, t.project_id AS project_id, t.plan_milli AS task_plan_milli, "
+                "e.name item_name, e.unit AS unit, e.price_kop AS estimate_price_kop "
+                "FROM reports r JOIN tasks t ON t.id=r.task_id "
+                "JOIN projects p ON p.id=t.project_id "
+                "JOIN estimate_items e ON e.id=t.estimate_item_id "
+                "WHERE r.id=? AND p.company_id=?", (int(rid), user["company_id"])).fetchone()
+            if not report:
+                raise ApiError(404, "Отчёт не найден")
+            if report["status"] != "submitted":
                 raise ApiError(409, "Решение по этому отчёту уже принято")
             if action == "return":
                 if not comment:
