@@ -226,11 +226,13 @@ class V5Test(unittest.TestCase):
 
     def test_delivery_transport_cost_is_allocated_once_and_added_to_material_cost(self):
         suffix = str(time.time_ns())
+        first_name = f"Материал А доставка {suffix}"
+        second_name = f"Материал Б доставка {suffix}"
         st, first = self.owner.json("POST", "/api/projects/1/materials", {
-            "name": f"Материал А доставка {suffix}", "unit": "шт"})
+            "name": first_name, "unit": "шт"})
         self.assertEqual(st, 201, first)
         st, second = self.owner.json("POST", "/api/projects/1/materials", {
-            "name": f"Материал Б доставка {suffix}", "unit": "шт"})
+            "name": second_name, "unit": "шт"})
         self.assertEqual(st, 201, second)
         st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
             "request_id": f"purchase-freight-{suffix}",
@@ -311,9 +313,9 @@ class V5Test(unittest.TestCase):
         st, analytics = self.owner.json("GET", "/api/procurement/analytics")
         self.assertEqual(st, 200, analytics)
         analytics_first = next(x for x in analytics["rows"]
-                               if x["material_name"] == first["name"])
+                               if x["material_name"] == first_name)
         analytics_second = next(x for x in analytics["rows"]
-                                if x["material_name"] == second["name"])
+                                if x["material_name"] == second_name)
         self.assertEqual(analytics_first["average_supplier_price_kop"], 10000)
         self.assertEqual(analytics_first["average_landed_price_kop"], 10334)
         self.assertEqual(analytics_second["average_landed_price_kop"], 10333)
