@@ -1339,6 +1339,8 @@ def create_task(h, conn, pid):
                                 (body.get("estimate_item_id"), p["id"])).fetchone()
             if not item:
                 raise ApiError(400, "Выберите позицию сметы")
+            if p["archived_at"]:
+                raise ApiError(409, "Архивный объект доступен только для чтения")
             allocated = conn.execute(
                 "SELECT COALESCE(SUM(plan_milli),0) total FROM tasks WHERE estimate_item_id=?",
                 (item["id"],)).fetchone()["total"]
@@ -1588,7 +1590,7 @@ def decide_report(h, conn, rid):
                     raise ApiError(400,
                         f"Нельзя принять объём сверх плана задачи: план "
                         f"{fmt_qty(report['task_plan_milli'])}, уже принято "
-                        f"{fmt_qty(accepted_before)}, доступно {fmt_qty(remaining)}.")
+                        f"{fmt_qty(accepted_before)}, доступно для приёмки {fmt_qty(remaining)}.")
                 item_accepted_before = conn.execute(
                     "SELECT COALESCE(SUM(r.accepted_milli),0) total FROM reports r "
                     "JOIN tasks t ON t.id=r.task_id "
