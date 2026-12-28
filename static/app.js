@@ -1411,6 +1411,7 @@ async function renderStockTab(body, data) {
 }
 
 function openPurchaseRequestModal(data, mats) {
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
   if (!mats.length) { toast("Сначала добавьте материал на вкладке «Склад»", "error"); return; }
   const m = openModal(`
     <h2>Заявка на закупку</h2>
@@ -1431,7 +1432,7 @@ function openPurchaseRequestModal(data, mats) {
     const btn = form.querySelector("button[type=submit]"); busy(btn, true);
     try {
       await api(`/api/projects/${data.project.id}/purchase-requests`, { method: "POST", body: {
-        need_by: form.need_by.value, comment: form.comment.value,
+        request_id: requestId, need_by: form.need_by.value, comment: form.comment.value,
         items: [{ material_id: Number(form.material_id.value), qty: form.qty.value }],
       }});
       closeModal(); toast("Заявка отправлена на согласование"); renderProject(data.project.id);
