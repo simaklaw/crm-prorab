@@ -93,6 +93,7 @@ class ProcurementApiTest(unittest.TestCase):
         material_id = material["id"]
 
         status, created = self.request("POST", f"/api/projects/{pid}/purchase-requests", {
+            "request_id": "proc-request-001",
             "need_by": "2027-01-15",
             "comment": "Нужно до заливки перекрытия",
             "items": [{"material_id": material_id, "qty": "10"}],
@@ -101,6 +102,15 @@ class ProcurementApiTest(unittest.TestCase):
         request_id = created["request"]["id"]
         self.assertEqual(created["request"]["status"], "pending")
         self.assertEqual(created["request"]["lines"][0]["qty_milli"], 10000)
+        status, replay_request = self.request("POST", f"/api/projects/{pid}/purchase-requests", {
+            "request_id": "proc-request-001",
+            "need_by": "2027-01-15",
+            "comment": "Нужно до заливки перекрытия",
+            "items": [{"material_id": material_id, "qty": "10"}],
+        }, self.foreman)
+        self.assertEqual(status, 200, replay_request)
+        self.assertTrue(replay_request["idempotent"])
+        self.assertEqual(replay_request["request"]["id"], request_id)
 
         status, archive = self.request("POST", f"/api/projects/{pid}/archive",
                                        {"reason": "Проверка незавершённой закупки"}, self.owner)
