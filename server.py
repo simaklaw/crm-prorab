@@ -392,7 +392,8 @@ CREATE TABLE IF NOT EXISTS purchase_requests (
   decision_by INTEGER REFERENCES users(id), decided_at TEXT,
   decision_comment TEXT NOT NULL DEFAULT '',
   supplier TEXT NOT NULL DEFAULT '', order_number TEXT NOT NULL DEFAULT '',
-  expected_delivery TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  expected_delivery TEXT, request_id TEXT, request_fingerprint TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS purchase_request_lines (
   id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
@@ -452,6 +453,8 @@ _MIGRATIONS = [
     ("stock_moves", "issued_to_user_id", "INTEGER REFERENCES users(id)"),
     ("invoice_payments", "request_id", "TEXT"),
     ("doc_batches", "request_fingerprint", "TEXT"),
+    ("purchase_requests", "request_id", "TEXT"),
+    ("purchase_requests", "request_fingerprint", "TEXT"),
 ]
 
 
@@ -3322,6 +3325,9 @@ def create_purchase_request(h, conn, pid):
     body = h.json_body()
     need_by = valid_date_str(body.get("need_by"), "Дата необходимости")
     comment = str(body.get("comment") or "").strip()[:1000]
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторной заявки")
     items = body.get("items")
     if not isinstance(items, list) or not items or len(items) > 50:
         raise ApiError(400, "Добавьте от 1 до 50 позиций материалов")
@@ -3345,16 +3351,31 @@ def create_purchase_request(h, conn, pid):
         if qty > 10 ** 12:
             raise ApiError(400, "Количество слишком большое")
         prepared.append((material, qty))
+    fingerprint = hashlib.sha256(json.dumps(
+        {"project_id": project["id"], "need_by": need_by, "comment": comment,
+         "items": [{"material_id": m["id"], "qty_milli": q} for m, q in prepared]},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     with write_transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM purchase_requests WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if (existing["requested_by"] != user["id"] or existing["project_id"] != project["id"]
+                    or existing["request_fingerprint"] != fingerprint):
+                raise ApiError(409, "Этот request_id уже использован для другой заявки")
+            conn.execute("ROLLBACK")
+            h.send_json({"request": _purchase_payload(conn, existing), "idempotent": True})
+            return
         fresh = conn.execute(
             "SELECT * FROM projects WHERE id=? AND company_id=?",
             (project["id"], user["company_id"])).fetchone()
         if not fresh or fresh["archived_at"]:
             raise ApiError(409, "Нельзя создавать заявку для архивного объекта")
         cur = conn.execute(
-            "INSERT INTO purchase_requests (company_id, project_id, requested_by, status, need_by, comment, created_at, updated_at) "
-            "VALUES (?,?,?,'pending',?,?,?,?)",
-            (user["company_id"], project["id"], user["id"], need_by, comment, now_iso(), now_iso()))
+            "INSERT INTO purchase_requests (company_id, project_id, requested_by, status, need_by, comment, request_id, request_fingerprint, created_at, updated_at) "
+            "VALUES (?,?,?,'pending',?,?,?,?,?,?)",
+            (user["company_id"], project["id"], user["id"], need_by, comment, request_id,
+             fingerprint, now_iso(), now_iso()))
         request_id = cur.lastrowid
         for material, qty in prepared:
             conn.execute(
@@ -3365,7 +3386,7 @@ def create_purchase_request(h, conn, pid):
                   f"Заявка на закупку: позиций {len(prepared)}, требуется к {need_by}",
                   project_id=project["id"])
     row = conn.execute("SELECT * FROM purchase_requests WHERE id=?", (request_id,)).fetchone()
-    h.send_json({"request": _purchase_payload(conn, row)}, status=201)
+    h.send_json({"request": _purchase_payload(conn, row), "idempotent": False}, status=201)
 
 
 @route("POST", r"/api/purchase-requests/(?P<rid>\d+)/decision")
@@ -4092,6 +4113,9 @@ def make_server(host, port, db_path):
         conn.execute(
             "CREATE INDEX IF NOT EXISTS ix_stock_moves_recipient "
             "ON stock_moves(material_id, issued_to_user_id, id)")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_purchase_requests_request_id "
+            "ON purchase_requests(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_invoice_payments_request_id "
             "ON invoice_payments(company_id, request_id) WHERE request_id IS NOT NULL AND request_id <> ''")
