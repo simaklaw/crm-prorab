@@ -146,6 +146,16 @@ class MeshTimeTest(unittest.TestCase):
         self.assertEqual(st, 401)
 
     def test_03_shifts_and_time(self):
+        # Смены и табель доступны прорабу только после назначения на объект.
+        st, estimate = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Подготовительные работы", "unit": "смена",
+            "qty": "10", "price": "1000"})
+        self.assertEqual(st, 201, estimate)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": estimate["id"], "assignee_id": 2,
+            "due_date": "2027-02-10", "plan_qty": "10"})
+        self.assertEqual(st, 200, task)
+
         st, data = self.owner.json("POST", "/api/projects/1/shifts", {
             "user_id": 2, "work_date": "2027-02-01",
             "start_time": "08:00", "end_time": "17:00", "note": "Бригада А"})
