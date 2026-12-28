@@ -441,6 +441,16 @@ CREATE TABLE IF NOT EXISTS suppliers (
   UNIQUE(company_id, name_key)
 );
 CREATE INDEX IF NOT EXISTS ix_suppliers_company ON suppliers(company_id, is_active, name);
+CREATE TABLE IF NOT EXISTS purchase_documents (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  purchase_request_id INTEGER NOT NULL REFERENCES purchase_requests(id),
+  purchase_receipt_id INTEGER REFERENCES purchase_receipts(id),
+  file_id INTEGER NOT NULL UNIQUE REFERENCES project_files(id),
+  doc_type TEXT NOT NULL CHECK (doc_type IN ('invoice','waybill','act','other')),
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_purchase_documents_request
+  ON purchase_documents(purchase_request_id, id);
 CREATE INDEX IF NOT EXISTS ix_purchase_request_history
   ON purchase_request_history(purchase_request_id, id);
 CREATE INDEX IF NOT EXISTS ix_tasks_project ON tasks(project_id);
@@ -579,10 +589,10 @@ def ensure_project_archive_triggers(conn):
             "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
         )
     # Дочерние строки снабжения наследуют архивный запрет от заявки.
-    for table in ("purchase_request_lines", "purchase_receipts"):
+    for table in ("purchase_request_lines", "purchase_receipts", "purchase_documents"):
         for event in ("INSERT", "UPDATE", "DELETE"):
             ref = "NEW" if event != "DELETE" else "OLD"
-            fk_column = "purchase_request_id" if table == "purchase_receipts" else "request_id"
+            fk_column = "request_id" if table == "purchase_request_lines" else "purchase_request_id"
             if event == "UPDATE":
                 condition = (
                     "EXISTS (SELECT 1 FROM purchase_requests pr JOIN projects p ON p.id=pr.project_id "
@@ -3387,6 +3397,11 @@ def _purchase_payload(conn, request_row):
             entry["details"] = {}
         history.append(entry)
     request["history"] = history
+    request["documents"] = [dict(row) for row in conn.execute(
+        "SELECT pd.id, pd.doc_type, pd.purchase_receipt_id, pd.created_at, "
+        "f.id file_id, f.name, f.mime, f.size_bytes "
+        "FROM purchase_documents pd JOIN project_files f ON f.id=pd.file_id "
+        "WHERE pd.purchase_request_id=? ORDER BY pd.id", (request["id"],)).fetchall()]
     return request
 
 
@@ -3678,6 +3693,76 @@ def decide_purchase_request(h, conn, rid):
         })
         response_request = _purchase_payload(conn, approved_row)
     h.send_json({"ok": True, "status": status, "request": response_request})
+
+
+
+@route("POST", r"/api/purchase-requests/(?P<rid>\d+)/files")
+def upload_purchase_document(h, conn, rid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    filename = str(body.get("filename") or "").replace("\\", "/").split("/")[-1].strip()[:200]
+    ext = Path(filename).suffix.lower()
+    doc_type = str(body.get("doc_type") or "other")
+    if doc_type not in ("invoice", "waybill", "act", "other"):
+        raise ApiError(400, "Неизвестный тип документа")
+    if ext not in (".pdf", ".jpg", ".jpeg", ".png", ".webp"):
+        raise ApiError(400, "Допустимы только PDF, JPG, PNG и WebP")
+    try:
+        data = base64.b64decode(body.get("content_b64") or "", validate=True)
+    except Exception:
+        raise ApiError(400, "Не удалось прочитать содержимое файла")
+    if not data:
+        raise ApiError(400, "Файл пуст")
+    if len(data) > 25 * 1024 * 1024:
+        raise ApiError(400, "Файл больше 25 МБ")
+    signatures = {
+        ".pdf": ("application/pdf", data.startswith(b"%PDF-")),
+        ".jpg": ("image/jpeg", data.startswith(b"\xff\xd8\xff")),
+        ".jpeg": ("image/jpeg", data.startswith(b"\xff\xd8\xff")),
+        ".png": ("image/png", data.startswith(b"\x89PNG\r\n\x1a\n")),
+        ".webp": ("image/webp", len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"),
+    }
+    mime, signature_ok = signatures[ext]
+    if not signature_ok:
+        raise ApiError(400, "Содержимое файла не соответствует его расширению")
+    try:
+        receipt_id = int(body["receipt_id"]) if body.get("receipt_id") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ApiError(400, "Некорректная ссылка на приёмку")
+    with write_transaction(conn):
+        request = conn.execute(
+            "SELECT pr.*, p.archived_at FROM purchase_requests pr "
+            "JOIN projects p ON p.id=pr.project_id "
+            "WHERE pr.id=? AND pr.company_id=?",
+            (int(rid), user["company_id"])).fetchone()
+        if not request:
+            raise ApiError(404, "Заявка на закупку не найдена")
+        if request["archived_at"]:
+            raise ApiError(409, "Нельзя прикреплять документы к архивному объекту")
+        if receipt_id is not None:
+            receipt = conn.execute(
+                "SELECT id FROM purchase_receipts WHERE id=? AND purchase_request_id=? AND company_id=?",
+                (receipt_id, request["id"], user["company_id"])).fetchone()
+            if not receipt:
+                raise ApiError(404, "Приёмка не найдена в этой заявке")
+        cur = conn.execute(
+            "INSERT INTO project_files (project_id, company_id, kind, name, mime, size_bytes, data, created_by, created_at) "
+            "VALUES (?,?, 'doc', ?, ?, ?, ?, ?, ?)",
+            (request["project_id"], user["company_id"], filename, mime, len(data), data, user["id"], now_iso()))
+        file_id = cur.lastrowid
+        doc = conn.execute(
+            "INSERT INTO purchase_documents (company_id, purchase_request_id, purchase_receipt_id, file_id, doc_type, created_by, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (user["company_id"], request["id"], receipt_id, file_id, doc_type, user["id"], now_iso()))
+        log_audit(conn, user, "purchase_document_uploaded", "purchase_request", request["id"],
+                  f"Прикреплён документ {filename} ({doc_type})", project_id=request["project_id"])
+        _log_purchase_history(conn, user, request["id"], "document_attached", {
+            "summary": f"Прикреплён документ: {filename}",
+            "document": {"id": doc.lastrowid, "file_id": file_id, "name": filename,
+                         "doc_type": doc_type, "receipt_id": receipt_id},
+        })
+    h.send_json({"id": doc.lastrowid, "file_id": file_id, "name": filename,
+                 "mime": mime, "doc_type": doc_type}, status=201)
 
 
 @route("PATCH", r"/api/purchase-requests/(?P<rid>\d+)/order")
@@ -4166,7 +4251,9 @@ def project_files(h, conn, pid):
         " u.name created_by_name,"
         " (SELECT COUNT(*) FROM snags s WHERE s.file_id=f.id AND s.status='open') open_snags"
         " FROM project_files f LEFT JOIN users u ON u.id=f.created_by"
-        " WHERE f.project_id=? AND f.report_id IS NULL ORDER BY f.id DESC", (p["id"],)).fetchall()
+        " WHERE f.project_id=? AND f.report_id IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM purchase_documents pd WHERE pd.file_id=f.id) "
+        "ORDER BY f.id DESC", (p["id"],)).fetchall()
     h.send_json({"files": [dict(r) for r in rows]})
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/files")
@@ -4240,6 +4327,8 @@ def delete_project_file(h, conn, fid):
         current = _get_file_checked(conn, user, fid)
         if current["report_id"] is not None:
             raise ApiError(409, "Фотографии отчёта являются частью истории приёмки и не удаляются отдельно")
+        if conn.execute("SELECT 1 FROM purchase_documents WHERE file_id=?", (current["id"],)).fetchone():
+            raise ApiError(409, "Документы закупки являются частью истории поставки и отдельно не удаляются")
         n = conn.execute("SELECT COUNT(*) c FROM snags WHERE file_id=?",
                          (current["id"],)).fetchone()["c"]
         if n:
