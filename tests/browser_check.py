@@ -173,6 +173,7 @@ def main():
             expect("50 м²" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "задача с планом 50 м² создана")
             owner.click('[data-tab="estimate"]')
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('В задачах: 50')")
             expect("В задачах: 50" in owner.locator("#tab-body").inner_text(),
                    "смета показывает распределённый план позиции")
             owner.click('[data-tab="tasks"]')
