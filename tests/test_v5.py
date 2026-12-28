@@ -182,6 +182,42 @@ class V5Test(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_accepted_report_keeps_estimate_snapshot_after_item_edit(self):
+        st, item = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Исходная работа для снимка", "unit": "шт", "qty": "10", "price": "100"})
+        self.assertEqual(st, 201, item)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": 2,
+            "due_date": "2027-03-01", "plan_qty": "10"})
+        self.assertEqual(st, 200, task)
+        st, report = self.foreman.json("POST", "/api/reports", {
+            "task_id": task["id"], "qty": "5", "comment": "Выполнено"})
+        self.assertEqual(st, 201, report)
+        st, decision = self.owner.json("POST", f"/api/reports/{report['id']}/decision", {
+            "action": "accept", "comment": "Принято"})
+        self.assertEqual(st, 200, decision)
+
+        # Текущая смета меняется, но уже принятая работа должна остаться
+        # с историческими реквизитами и ставкой на дату приёмки.
+        st, edited = self.owner.json("PATCH", f"/api/estimate-items/{item['id']}", {
+            "name": "Новое наименование", "unit": "м2", "price": "200"})
+        self.assertEqual(st, 200, edited)
+        st, batch = self.owner.json("POST", "/api/projects/1/documents", {
+            "request_id": "snapshot-docs-0001",
+            "lines": [{"report_id": report["id"]}]})
+        self.assertEqual(st, 200, batch)
+        invoice = next(d for d in batch["documents"] if d["kind"] == "invoice")
+        self.assertEqual(invoice["total_kop"], 50000)
+        st, payload = self.owner.json("GET", f"/api/documents/{invoice['id']}")
+        self.assertEqual(st, 200, payload)
+        self.assertEqual(len(payload["lines"]), 1)
+        line = payload["lines"][0]
+        self.assertEqual(line["description"], "Исходная работа для снимка")
+        self.assertEqual(line["unit"], "шт")
+        self.assertEqual(line["price_kop"], 10000)
+        self.assertEqual(line["qty_milli"], 5000)
+        self.assertEqual(line["amount_kop"], 50000)
+
     def test_document_batch_idempotency_rejects_changed_payload(self):
         rid, doc_ids, docs = self._accepted_report_and_docs("idemdoc")
         original = {"request_id": "req- idemdoc-0001".replace(" ", ""),
