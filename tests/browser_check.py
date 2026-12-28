@@ -379,6 +379,7 @@ def main():
                 const d = await (await fetch('/api/projects/1/purchase-requests')).json();
                 return d.requests.some(r => r.documents.some(f => f.name === "waybill-e2e.pdf"));
             }""")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('waybill-e2e.pdf')")
             expect("waybill-e2e.pdf" in owner.locator("#tab-body").inner_text(),
                    "накладная прикреплена к карточке закупки и отображается в интерфейсе")
 
