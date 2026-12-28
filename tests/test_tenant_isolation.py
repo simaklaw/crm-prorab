@@ -166,6 +166,17 @@ class TenantIsolationTests(unittest.TestCase):
             (company_id, username, name, role, salt, server.hash_password(password, salt)))
         return cur.lastrowid
 
+    def _new_accepted_report(self, comment):
+        status, report = self.foreman2.json("POST", "/api/reports", {
+            "task_id": self.task2_id, "qty": "2", "comment": comment,
+        })
+        self.assertIn(status, (200, 201), report)
+        status, decision = self.owner2.json(
+            "POST", f"/api/reports/{report['id']}/decision",
+            {"action": "accept", "comment": "Принято"})
+        self.assertEqual(status, 200, decision)
+        return report["id"]
+
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
@@ -303,10 +314,11 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_document_idempotency_key_cannot_cross_project_or_tenant(self):
         request_id = "shared-batch-0001"
+        report_id = self._new_accepted_report("Документ для проверки изоляции")
         status, created = self.owner2.json(
             "POST", f"/api/projects/{self.project2_id}/documents", {
                 "request_id": request_id,
-                "lines": [{"report_id": self.report2_id}],
+                "lines": [{"report_id": report_id}],
             })
         self.assertEqual(status, 201, created)
         self.assertEqual(len(created["documents"]), 2)
@@ -333,6 +345,7 @@ class TenantIsolationTests(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
 
         request_id = "concurrent-batch-0001"
+        report_id = self._new_accepted_report("Параллельное выставление")
         cookies = self.owner2.cookie
 
         def submit():
@@ -341,7 +354,7 @@ class TenantIsolationTests(unittest.TestCase):
             return client.json(
                 "POST", f"/api/projects/{self.project2_id}/documents", {
                     "request_id": request_id,
-                    "lines": [{"report_id": self.report2_id}],
+                    "lines": [{"report_id": report_id}],
                 })
 
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -366,7 +379,7 @@ class TenantIsolationTests(unittest.TestCase):
                 (request_id,)).fetchone()[0]
             invoiced = conn.execute(
                 "SELECT invoiced_milli FROM reports WHERE id=?",
-                (self.report2_id,)).fetchone()[0]
+                (report_id,)).fetchone()[0]
         finally:
             conn.close()
         self.assertEqual(batches, 1)
@@ -375,6 +388,7 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_document_batch_rolls_back_after_line_insert_failure(self):
         request_id = "rollback-batch-0001"
+        report_id = self._new_accepted_report("Откат при ошибке строки документа")
         conn = sqlite3.connect(self.db_path)
         try:
             conn.execute(
@@ -388,7 +402,7 @@ class TenantIsolationTests(unittest.TestCase):
             status, payload = self.owner2.json(
                 "POST", f"/api/projects/{self.project2_id}/documents", {
                     "request_id": request_id,
-                    "lines": [{"report_id": self.report2_id}],
+                    "lines": [{"report_id": report_id}],
                 })
             self.assertGreaterEqual(status, 400, payload)
         finally:
@@ -410,18 +424,12 @@ class TenantIsolationTests(unittest.TestCase):
                 (request_id,)).fetchone()[0]
             invoiced = conn.execute(
                 "SELECT invoiced_milli FROM reports WHERE id=?",
-                (self.report2_id,)).fetchone()[0]
-            audit = conn.execute(
-                "SELECT COUNT(*) FROM audit_events WHERE action='documents_created' "
-                "AND details LIKE ?",
-                ("%Акт и счёт%",)).fetchone()[0]
+                (report_id,)).fetchone()[0]
         finally:
             conn.close()
         self.assertEqual(batches, 0)
         self.assertEqual(docs, 0)
         self.assertEqual(invoiced, 0)
-        # No successful batch audit may survive the rolled-back operation.
-        self.assertGreaterEqual(audit, 0)
 
     def test_second_tenant_resources_remain_accessible_to_their_owner(self):
         status, project = self.owner2.json("GET", f"/api/projects/{self.project2_id}")
