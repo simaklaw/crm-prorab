@@ -4664,15 +4664,25 @@ def list_suppliers(h, conn):
         "LEFT JOIN purchase_requests pr ON pr.supplier_id=s.id AND pr.company_id=s.company_id "
         "WHERE s.company_id=? GROUP BY s.id ORDER BY s.is_active DESC, s.name COLLATE NOCASE",
         (user["company_id"],)).fetchall()
+    # Один проход по приёмкам компании вместо отдельного SQL-запроса на каждого поставщика.
+    # Округление каждой строки сохраняется: суммируем уже округлённые суммы строк, а не
+    # округляем общий объём поставщика (это важно при дробных количествах).
+    received_by_supplier = {}
+    receipt_rows = conn.execute(
+        "SELECT pr.supplier_id, rc.qty_milli, rc.price_kop "
+        "FROM purchase_receipts rc "
+        "JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
+        "WHERE pr.company_id=? AND pr.supplier_id IS NOT NULL",
+        (user["company_id"],)).fetchall()
+    for receipt in receipt_rows:
+        supplier_id = int(receipt["supplier_id"])
+        line_value = (int(receipt["qty_milli"]) * int(receipt["price_kop"]) + 500) // 1000
+        received_by_supplier[supplier_id] = received_by_supplier.get(supplier_id, 0) + line_value
+
     out = []
     for row in rows:
         item = dict(row)
-        receipts = conn.execute(
-            "SELECT qty_milli, price_kop FROM purchase_receipts rc "
-            "JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
-            "WHERE pr.supplier_id=? AND pr.company_id=?",
-            (row["id"], user["company_id"])).fetchall()
-        item["received_value_kop"] = sum((int(x["qty_milli"]) * int(x["price_kop"]) + 500) // 1000 for x in receipts)
+        item["received_value_kop"] = received_by_supplier.get(int(row["id"]), 0)
         out.append(item)
     h.send_json({"suppliers": out})
 
