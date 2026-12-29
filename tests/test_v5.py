@@ -412,6 +412,43 @@ class V5Test(unittest.TestCase):
         finally:
             db.close()
 
+    def test_versioned_schema_migration_journal_is_created_once_and_rejects_future_version(self):
+        db_path = Path(self.tmp) / "schema_migration_journal.sqlite3"
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            # Старый формат: актуальные на тот момент таблицы, но журнала версий ещё нет.
+            conn.executescript(server.SCHEMA)
+            server.ensure_columns(conn)
+            self.assertIsNone(conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+            ).fetchone())
+
+            server.apply_schema_migrations(conn)
+            rows = conn.execute(
+                "SELECT version, name FROM schema_migrations ORDER BY version").fetchall()
+            self.assertEqual([(row["version"], row["name"]) for row in rows],
+                             [(1, "legacy_schema_baseline")])
+
+            # Повторный запуск не добавляет повторную запись и не меняет дату применения.
+            applied_at = conn.execute(
+                "SELECT applied_at FROM schema_migrations WHERE version=1").fetchone()[0]
+            server.apply_schema_migrations(conn)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 1)
+            self.assertEqual(conn.execute(
+                "SELECT applied_at FROM schema_migrations WHERE version=1").fetchone()[0],
+                applied_at)
+
+            # Нельзя молча открыть базу, мигрированную более новой версией приложения.
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (99,'future','2026-12-29')")
+            conn.commit()
+            with self.assertRaises(RuntimeError):
+                server.apply_schema_migrations(conn)
+        finally:
+            conn.close()
+
     def test_doc_batch_fingerprint_migration_preserves_existing_batches(self):
         # Имитируем базу предыдущей версии: doc_batches существует, но нового
         # столбца request_fingerprint ещё нет. Миграция должна сохранить строки.
