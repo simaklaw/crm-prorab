@@ -767,7 +767,8 @@ class V5Test(unittest.TestCase):
                               (3, "customer_advance_ledger"),
                               (4, "customer_advance_allocation_reversals"),
                               (5, "session_token_hash"), (6, "stock_cost_events"),
-                              (7, "stock_inventory_adjustments"),\n                              (8, "executive_documents")])
+                              (7, "stock_inventory_adjustments"),
+                              (8, "executive_documents")
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
