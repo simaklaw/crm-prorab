@@ -270,5 +270,45 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(second_line_receipt["status"], "received")
 
 
+    def test_supplier_active_flag_requires_json_boolean(self):
+        status, created = self.request("POST", "/api/suppliers", {
+            "name": "ООО Поставщик для проверки",
+            "inn": "1234567890",
+            "contact_name": "Иван",
+            "phone": "+7 900 000-00-00",
+        }, self.owner)
+        self.assertEqual(status, 201, created)
+        supplier_id = created["supplier"]["id"]
+        self.assertEqual(created["supplier"]["is_active"], 1)
+
+        status, denied = self.request("GET", "/api/suppliers", cookie=self.foreman)
+        self.assertEqual(status, 403, denied)
+
+        status, deactivated = self.request(
+            "PATCH", f"/api/suppliers/{supplier_id}", {"is_active": False}, self.owner)
+        self.assertEqual(status, 200, deactivated)
+        self.assertEqual(deactivated["supplier"]["is_active"], 0)
+
+        for invalid_value in ("false", "true", 0, 1, None):
+            with self.subTest(invalid_value=invalid_value):
+                status, error = self.request(
+                    "PATCH", f"/api/suppliers/{supplier_id}",
+                    {"is_active": invalid_value}, self.owner)
+                self.assertEqual(status, 400, error)
+                self.assertIn("is_active", error.get("error", ""))
+
+        status, still_inactive = self.request(
+            "GET", "/api/suppliers", cookie=self.owner)
+        self.assertEqual(status, 200, still_inactive)
+        supplier = next(x for x in still_inactive["suppliers"] if x["id"] == supplier_id)
+        self.assertEqual(supplier["is_active"], 0)
+
+        status, activated = self.request(
+            "PATCH", f"/api/suppliers/{supplier_id}", {"is_active": True}, self.owner)
+        self.assertEqual(status, 200, activated)
+        self.assertEqual(activated["supplier"]["is_active"], 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
