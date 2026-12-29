@@ -123,6 +123,7 @@ def main():
 
             owner.click(".project-card")
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
+            current_project_id = owner.evaluate("state.project.project.id")
             destination_project = owner.evaluate("""async () => {
                 const response = await fetch('/api/projects', { method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -303,10 +304,10 @@ def main():
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("""() => document.querySelector('.stock-transfer-panel')
                 ?.innerText.includes('В пути')""")
-            source_balance = owner.evaluate("""async mid => {
-                const data = await fetch('/api/projects/1/materials').then(r => r.json());
-                return data.materials.find(m => m.id === mid)?.balance_milli;
-            }""", material_id)
+            source_balance = owner.evaluate("""async args => {
+                const data = await fetch('/api/projects/' + args.pid + '/materials').then(r => r.json());
+                return data.materials.find(m => m.id === args.mid)?.balance_milli;
+            }""", {"pid": current_project_id, "mid": material_id})
             expect(source_balance == 8000, "отправка уменьшила остаток источника на количество перемещения")
             owner.once("dialog", lambda dialog: dialog.accept())
             owner.locator("button[data-transfer-receive]").first.click()
