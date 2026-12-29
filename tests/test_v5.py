@@ -120,6 +120,72 @@ class V5Test(unittest.TestCase):
         cls.proc.terminate()
         cls.proc.wait(timeout=10)
 
+    def test_aosr_draft_creation_idempotency_access_and_docx_export(self):
+        suffix = str(time.time_ns())[-10:]
+        payload = {
+            "doc_type": "AOSR", "request_id": "aosr-" + suffix,
+            "doc_number": "АОСР-" + suffix,
+            "document_date": "2026-12-29", "inspection_date": "2026-12-29",
+            "work_name": "Гидроизоляция фундаментной плиты",
+            "work_location": "Оси 1–4 / А–В, отметка -3.200",
+            "project_document": "РД-АР-12, лист 8, редакция 2",
+            "materials_description": "Мембрана полимерная, партия 17",
+            "quality_documents": "Паспорт качества № 17 от 2026-12-10",
+            "inspection_result": "Результат подлежит заполнению комиссией после осмотра.",
+            "subsequent_work": "Устройство защитного слоя после фактического освидетельствования.",
+            "participants": [{
+                "name": "Иванов Иван Иванович", "role": "Представитель подрядчика",
+                "organization": "ООО Подрядчик", "authority": "Приказ № 5",
+            }],
+        }
+        st, created = self.owner.json(
+            "POST", "/api/projects/1/executive-documents", payload)
+        self.assertEqual(st, 201, created)
+        document = created["document"]
+        self.assertEqual(document["status"], "draft")
+        self.assertEqual(document["participants"][0]["name"], "Иванов Иван Иванович")
+
+        st, duplicate = self.owner.json(
+            "POST", "/api/projects/1/executive-documents", payload)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        changed = {**payload, "work_name": "Иное содержание"}
+        st, error = self.owner.json(
+            "POST", "/api/projects/1/executive-documents", changed)
+        self.assertEqual(st, 409, error)
+
+        st, _ = self.foreman.json(
+            "POST", "/api/projects/1/executive-documents", {
+                **payload, "request_id": "aosr-foreman-" + suffix})
+        self.assertEqual(st, 403)
+
+        st, listing = self.owner.json("GET", "/api/projects/1/executive-documents")
+        self.assertEqual(st, 200, listing)
+        self.assertTrue(any(x["id"] == document["id"] for x in listing["documents"]))
+
+        st, raw, headers = self.owner.raw(
+            "GET", f"/api/executive-documents/{document['id']}/aosr.docx")
+        self.assertEqual(st, 200)
+        self.assertEqual(raw[:2], b"PK")
+        self.assertIn("wordprocessingml.document", headers.get("Content-Type", ""))
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            xml = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("ПРОЕКТ. НЕ ПОДТВЕРЖДАЕТ ФАКТИЧЕСКОЕ ОСВИДЕТЕЛЬСТВОВАНИЕ", xml)
+        self.assertIn("Гидроизоляция фундаментной плиты", xml)
+        self.assertIn("Иванов Иван Иванович", xml)
+        self.assertIn("Подписи проставляются участниками", xml)
+
+        st, _, _ = self.foreman.raw(
+            "GET", f"/api/executive-documents/{document['id']}/aosr.docx")
+        self.assertEqual(st, 403)
+
+        invalid = {**payload, "request_id": "aosr-invalid-" + suffix,
+                   "work_location": ""}
+        st, error = self.owner.json(
+            "POST", "/api/projects/1/executive-documents", invalid)
+        self.assertEqual(st, 400, error)
+
+
     def _accepted_report_and_docs(self, suffix, period_start=None, period_end=None):
         """Создаёт позицию сметы, задачу, отчёт 10 шт по 100 ₽ и принимает; возвращает (report_id, doc_ids)."""
         st, data = self.owner.json("POST", "/api/projects/1/estimate/manual", {
