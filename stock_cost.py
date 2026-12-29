@@ -169,7 +169,7 @@ def replay_cost_events(events) -> dict:
             raise ValueError("unknown quantity delta cannot exceed total quantity delta")
         if qty_delta == 0 and unknown_delta != 0:
             raise ValueError("unknown quantity cannot change without physical quantity")
-        if qty_delta and ((qty_delta > 0) != (unknown_delta >= 0)):
+        if (qty_delta > 0 and unknown_delta < 0) or (qty_delta < 0 and unknown_delta > 0):
             raise ValueError("unknown and total quantity deltas must have the same direction")
         if cost_delta is None and known_delta != 0:
             raise ValueError("unknown cost event cannot also change known quantity")
