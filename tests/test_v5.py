@@ -730,6 +730,15 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(all(line.startswith("2027-03-10;") for line in
                             filtered_csv.decode("utf-8-sig").splitlines()[1:]))
+        st, typed_csv, _ = self.owner.raw(
+            "GET", "/api/projects/1/payment-ledger/export.csv?type=advance_allocation")
+        self.assertEqual(st, 200)
+        typed_rows = typed_csv.decode("utf-8-sig").splitlines()[1:]
+        self.assertTrue(typed_rows)
+        self.assertTrue(all(line.split(";")[2] == "advance_allocation" for line in typed_rows))
+        st, invalid_type, _ = self.owner.raw(
+            "GET", "/api/projects/1/payment-ledger/export.csv?type=unknown")
+        self.assertEqual(st, 400, invalid_type.decode("utf-8", errors="replace"))
         st, invalid_csv, _ = self.owner.raw(
             "GET", "/api/projects/1/payment-ledger/export.csv?from=2027-03-11&to=2027-03-10")
         self.assertEqual(st, 400, invalid_csv.decode("utf-8", errors="replace"))
