@@ -6463,6 +6463,43 @@ def list_stock_moves(h, conn, pid, mid):
 
 
 
+@route("GET", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/cost-ledger")
+def get_stock_cost_ledger(h, conn, pid, mid):
+    user = h.require_user(conn, "owner")
+    project = conn.execute(
+        "SELECT * FROM projects WHERE id=? AND company_id=?",
+        (int(pid), user["company_id"])).fetchone()
+    material = conn.execute(
+        "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+        (int(mid), int(pid), user["company_id"])).fetchone()
+    if not project or not material:
+        raise ApiError(404, "Объект или материал не найден")
+    state = _stock_cost_state(conn, user["company_id"], material["id"])
+    physical_balance = _material_balance(conn, material["id"])
+    rows = conn.execute(
+        "SELECT id, event_type, qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop, "
+        "effective_at, recorded_at, source_type, source_id, related_event_id, "
+        "actor_name_snapshot, comment FROM stock_cost_events "
+        "WHERE company_id=? AND project_id=? AND material_id=? ORDER BY id DESC LIMIT 200",
+        (user["company_id"], project["id"], material["id"])).fetchall()
+    known_qty = int(state["known_qty_milli"])
+    known_cost = int(state["known_cost_kop"])
+    h.send_json({
+        "material_id": material["id"],
+        "physical_balance_milli": physical_balance,
+        "ledger_balance_milli": int(state["total_qty_milli"]),
+        "reconciliation_delta_milli": physical_balance - int(state["total_qty_milli"]),
+        "is_reconciled": physical_balance == int(state["total_qty_milli"]),
+        "known_qty_milli": known_qty,
+        "unknown_qty_milli": int(state["unknown_qty_milli"]),
+        "known_cost_kop": known_cost,
+        "known_average_price_kop": (
+            (known_cost * 1000 + known_qty // 2) // known_qty if known_qty > 0 else None),
+        "events": [dict(row) for row in rows],
+        "events_truncated": len(rows) == 200,
+    })
+
+
 @route("POST", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/inventory-adjustments")
 def create_stock_inventory_adjustment(h, conn, pid, mid):
     user = h.require_user(conn, "owner")
