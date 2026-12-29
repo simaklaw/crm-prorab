@@ -2714,6 +2714,7 @@ async function openStockMoveModal(data, mat, moveType) {
         ${openIssues.map(issue => `<option value="${issue.issue_move_id}">
           Выдача №${issue.issue_move_id} · ${esc(issue.recipient_name)} · доступно
           ${qty(issue.outstanding_milli)} из ${qty(issue.qty_milli)} ${esc(mat.unit)}
+          ${issue.outstanding_cost_kop != null ? " · стоимость остатка " + money(issue.outstanding_cost_kop) : " · себестоимость не определена"}
           · ${fmtDate(issue.issued_at)}${issue.comment ? " · " + esc(issue.comment) : ""}
         </option>`).join("")}
       </select>
