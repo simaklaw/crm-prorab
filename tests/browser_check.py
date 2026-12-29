@@ -207,6 +207,27 @@ def main():
                    "АООК сохраняет историю редакций")
             owner.keyboard.press("Escape")
 
+            # --- общий журнал работ: рабочая карточка и запись о фактически выполненной работе ---
+            owner.click("#create-construction-journal")
+            owner.wait_for_selector("#construction-journal-form")
+            owner.fill('#construction-journal-form input[name="journal_number"]', "ОЖР-E2E-01")
+            owner.select_option('#construction-journal-form select[name="construction_type"]', "construction")
+            owner.fill('#construction-journal-form input[name="start_date"]', "2026-12-01")
+            owner.fill('#construction-journal-form input[name="developer_org"]', "ООО Заказчик E2E")
+            owner.fill('#construction-journal-form input[name="builder_org"]', "ООО Подрядчик E2E")
+            owner.click('#construction-journal-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('ОЖР-E2E-01')")
+            journal_card = owner.locator("#construction-journal-list .document-card").filter(has_text="ОЖР-E2E-01")
+            journal_card.locator('[data-journal-entry="3"]').click()
+            owner.wait_for_selector("#construction-journal-entry-form")
+            owner.fill('#construction-journal-entry-form input[name="entry_date"]', "2026-12-20")
+            owner.fill('#construction-journal-entry-form textarea[name="work_name"]', "Армирование фундаментной плиты")
+            owner.fill('#construction-journal-entry-form textarea[name="work_location"]', "Оси 1–4, отметка -3.200")
+            owner.click('#construction-journal-entry-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('Армирование фундаментной плиты')")
+
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             destination_project = owner.evaluate("""async () => {
