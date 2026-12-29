@@ -250,6 +250,13 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, versions)
         self.assertEqual([v["version"] for v in versions["versions"]], [2, 1])
         self.assertEqual(versions["versions"][0]["snapshot"]["work_name"], edit_payload["work_name"])
+        st, _ = self.foreman.json(
+            "PUT", f"/api/executive-documents/{document['id']}",
+            {**edit_payload, "request_id": "aosr-foreman-edit-" + suffix})
+        self.assertEqual(st, 403)
+        st, _ = self.foreman.json(
+            "GET", f"/api/executive-documents/{document['id']}/versions")
+        self.assertEqual(st, 403)
         stale = {**edit_payload, "request_id": "aosr-stale-" + suffix,
                  "expected_version": 1, "work_name": "Перезапись старой версии"}
         st, conflict = self.owner.json(
