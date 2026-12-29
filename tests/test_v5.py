@@ -207,12 +207,12 @@ class V5Test(unittest.TestCase):
         self.assertIn("оплаты, авансы и задолженность", sheet["A2"].value)
         self.assertEqual(sheet["B7"].value, "2026-12-01")
         self.assertEqual(sheet["E7"].value, "2026-12-29")
-        self.assertEqual(sheet["D12"].value, 20)
-        self.assertEqual(sheet["E12"].value, 20)
+        self.assertEqual(sheet["D13"].value, 20)
+        self.assertEqual(sheet["E13"].value, 20)
         source = workbook["Источник данных"]
         self.assertEqual(source["B2"].value, act["id"])
         self.assertEqual(source["B3"].value, next(d["id"] for d in second_docs if d["kind"] == "act"))
-        self.assertEqual(source["B6"].value, "Да")
+        self.assertEqual(source["B5"].value, "Да")
 
         invoice = next(d for d in first_docs if d["kind"] == "invoice")
         status, error = self.owner.json("GET", f"/api/documents/{invoice['id']}/ks3.xlsx")
@@ -239,7 +239,7 @@ class V5Test(unittest.TestCase):
         self.assertIsNone(sheet["D12"].value)
         self.assertEqual(sheet["E12"].value, 10)
         source = workbook["Источник данных"]
-        self.assertEqual(source["B6"].value, "Нет")
+        self.assertEqual(source["B5"].value, "Нет")
 
     def test_m11_export_uses_issue_snapshots_and_is_scoped_to_recipient(self):
         import openpyxl
