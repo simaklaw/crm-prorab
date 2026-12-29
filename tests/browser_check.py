@@ -163,7 +163,8 @@ def main():
             owner.click('#project-expense-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector('[data-expense-void]')
-            expect("1 250,50 ₽" in owner.locator("#tab-body").inner_text()
+            expected_expense_money = owner.evaluate("money(125050)")
+            expect(expected_expense_money in owner.locator("#tab-body").inner_text()
                    and "ООО E2E Аренда" in owner.locator("#tab-body").inner_text(),
                    "прямой расход отображается в реестре с суммой и контрагентом")
             expense_finance = owner.evaluate("""async pid => {
