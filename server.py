@@ -4003,6 +4003,189 @@ def _build_ks2_working_xlsx(data):
 
 
 
+
+
+def _build_ks3_working_xlsx(data, act_rows, history_complete):
+    """Build a working KS-3 summary from issued act snapshots only."""
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    d, project, company = data["document"], data["project"], data["company"]
+    period_start, period_end = d.get("period_start"), d.get("period_end")
+    year_start = str(period_end)[:4] + "-01-01"
+    current = {}
+    ytd = {}
+
+    def add(target, line):
+        key = (str(line.get("description") or ""), str(line.get("unit") or ""))
+        if key not in target:
+            target[key] = 0
+        target[key] += int(line.get("amount_kop") or 0)
+
+    current_docs = []
+    ytd_docs = []
+    for act in act_rows:
+        start, end = act["period_start"], act["period_end"]
+        if not start or not end:
+            continue
+        if start >= period_start and end <= period_end:
+            current_docs.append(act)
+            for line in act["lines"]:
+                add(current, line)
+        if start >= year_start and end <= period_end:
+            ytd_docs.append(act)
+            for line in act["lines"]:
+                add(ytd, line)
+
+    # Keep a stable order: first occurrence in issued acts, then append any
+    # period-specific lines that are not in the YTD map.
+    keys = list(ytd.keys())
+    keys.extend(key for key in current if key not in ytd)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "КС-3"
+    ws.sheet_view.showGridLines = False
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.freeze_panes = "A11"
+
+    dark = "244B38"
+    copper = "7E4920"
+    thin = Side(style="thin", color="9A9A9A")
+    medium = Side(style="medium", color=dark)
+
+    def safe_text(value):
+        value = str(value or "")
+        return "'" + value if value[:1] in ("=", "+", "-", "@") else value
+
+    ws.merge_cells("A1:E1")
+    ws["A1"] = "СПРАВКА О СТОИМОСТИ ВЫПОЛНЕННЫХ РАБОТ — РАБОЧАЯ ФОРМА КС-3"
+    ws["A1"].font = Font(name="Arial", size=13, bold=True, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", fgColor=dark)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 30
+
+    warning = ("Рабочая форма. Суммы рассчитаны только по выпущенным актам; "
+               "оплаты, авансы и задолженность в стоимость работ не включаются.")
+    if not history_complete:
+        warning += (" ВНИМАНИЕ: в истории есть акты без отчётного периода; "
+                    "показанные суммы могут быть неполными.")
+    ws.merge_cells("A2:E2")
+    ws["A2"] = warning
+    ws["A2"].font = Font(name="Arial", size=9, italic=True, color=copper)
+    ws["A2"].fill = PatternFill("solid", fgColor="F7EBDD")
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[2].height = 38 if not history_complete else 30
+
+    metadata = [
+        ("Исполнитель", company.get("name", ""), "ИНН", company.get("inn", "")),
+        ("Заказчик", company.get("customer_name", ""), "Объект", project.get("name", "")),
+        ("Адрес объекта", project.get("address", ""), "Справка по акту", d.get("number", "")),
+        ("Отчётный период с", period_start, "по", period_end),
+        ("Документов за период", len(current_docs), "Документов с начала года", len(ytd_docs)),
+    ]
+    row = 4
+    for left_label, left_value, right_label, right_value in metadata:
+        ws.cell(row, 1, left_label).font = Font(bold=True, color=dark)
+        ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=3)
+        ws.cell(row, 2, safe_text(left_value))
+        ws.cell(row, 4, right_label).font = Font(bold=True, color=dark)
+        ws.cell(row, 5, safe_text(right_value))
+        for col in range(1, 6):
+            ws.cell(row, col).alignment = Alignment(vertical="center", wrap_text=True)
+        row += 1
+
+    headers = ["№", "Наименование работ и затрат", "Ед. изм.",
+               "С начала года, ₽", "За отчётный период, ₽"]
+    header_row = 10
+    for col, value in enumerate(headers, 1):
+        cell = ws.cell(header_row, col, value)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = Border(top=medium, bottom=medium, left=thin, right=thin)
+    ws.row_dimensions[header_row].height = 34
+
+    for index, key in enumerate(keys, 1):
+        row = header_row + index
+        values = [index, safe_text(key[0]), safe_text(key[1]),
+                  (ytd.get(key, 0) / 100) if history_complete else None,
+                  current.get(key, 0) / 100]
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row, col, value)
+            cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            cell.alignment = Alignment(vertical="top", wrap_text=(col in (2, 3)))
+            if col in (4, 5) and value is not None:
+                cell.number_format = '#,##0.00'
+                cell.alignment = Alignment(horizontal="right", vertical="top")
+        if index % 2 == 0:
+            for col in range(1, 6):
+                ws.cell(row, col).fill = PatternFill("solid", fgColor="F8F7F2")
+
+    total_row = header_row + len(keys) + 1
+    ws.merge_cells(start_row=total_row, start_column=1, end_row=total_row, end_column=3)
+    ws.cell(total_row, 1, "ИТОГО")
+    ws.cell(total_row, 1).font = Font(bold=True, color="FFFFFF")
+    ws.cell(total_row, 1).fill = PatternFill("solid", fgColor=dark)
+    ws.cell(total_row, 4, sum(ytd.values()) / 100 if history_complete else None)
+    ws.cell(total_row, 5, sum(current.values()) / 100)
+    for col in (4, 5):
+        cell = ws.cell(total_row, col)
+        if cell.value is not None:
+            cell.number_format = '#,##0.00'
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+    for col in range(1, 6):
+        ws.cell(total_row, col).border = Border(top=medium, bottom=medium)
+
+    sign_row = total_row + 3
+    ws.merge_cells(start_row=sign_row, start_column=1, end_row=sign_row, end_column=2)
+    ws.cell(sign_row, 1, "Исполнитель: представитель")
+    ws.merge_cells(start_row=sign_row, start_column=4, end_row=sign_row, end_column=5)
+    ws.cell(sign_row, 4, "Заказчик: представитель")
+    for col in (1, 4):
+        ws.cell(sign_row, col).font = Font(bold=True, color=dark)
+    for line_row in (sign_row + 2, sign_row + 4):
+        ws.merge_cells(start_row=line_row, start_column=1, end_row=line_row, end_column=2)
+        ws.merge_cells(start_row=line_row, start_column=4, end_row=line_row, end_column=5)
+        for col in (1, 4):
+            ws.cell(line_row, col, " ")
+            ws.cell(line_row, col).border = Border(bottom=thin)
+    ws.merge_cells(start_row=sign_row + 3, start_column=1, end_row=sign_row + 3, end_column=2)
+    ws.merge_cells(start_row=sign_row + 3, start_column=4, end_row=sign_row + 3, end_column=5)
+    ws.cell(sign_row + 3, 1, "ФИО, должность")
+    ws.cell(sign_row + 3, 4, "ФИО, должность")
+
+    widths = {1: 6, 2: 48, 3: 13, 4: 22, 5: 24}
+    for col, width in widths.items():
+        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.print_title_rows = f"1:{header_row}"
+    ws.print_area = f"A1:E{sign_row + 4}"
+
+    source = wb.create_sheet("Источник данных")
+    source.append(["CRM document ID", "Номер акта", "Период с", "Период по", "Сумма, коп.", "Статус"])
+    for act in act_rows:
+        source.append([act["id"], safe_text(act["number"]), act["period_start"],
+                       act["period_end"], int(act["total_kop"]), safe_text(act["status"])])
+    source.append([])
+    source.append(["История полная по периодам", "Да" if history_complete else "Нет"])
+    source.append(["Документов за период", len(current_docs)])
+    source.append(["Документов с начала года", len(ytd_docs)])
+    for cell in source[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+    for col, width in {"A": 22, "B": 20, "C": 16, "D": 16, "E": 18, "F": 16}.items():
+        source.column_dimensions[col].width = width
+
+    output = io.BytesIO()
+    wb.save(output)
+    return output.getvalue()
+
+
 def _build_document_docx(data):
     """Формирует редактируемую локальную DOCX-форму из неизменяемого снимка документа."""
     from docx import Document
@@ -4146,6 +4329,49 @@ def export_document_ks2_xlsx(h, conn, did):
     h.send_response(200)
     h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     h.send_header("Content-Disposition", f'attachment; filename="KS-2-working-{d["id"]}.xlsx"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
+
+
+@route("GET", r"/api/documents/(?P<did>\d+)/ks3\.xlsx")
+def export_document_ks3_xlsx(h, conn, did):
+    user = h.require_user(conn, "owner")
+    data = document_payload(conn, did, user)
+    document = data["document"]
+    if document["kind"] != "act":
+        raise ApiError(400, "Форма КС-3 формируется только из документа-акта")
+    if document["status"] != "issued":
+        raise ApiError(409, "Нельзя сформировать КС-3 по аннулированному акту")
+    period_start, period_end = document.get("period_start"), document.get("period_end")
+    if not period_start or not period_end:
+        raise ApiError(409, "Для КС-3 укажите отчётный период в исходном акте")
+    if period_start[:4] != period_end[:4]:
+        raise ApiError(409, "Рабочая форма КС-3 пока поддерживает период внутри одного календарного года")
+
+    rows = conn.execute(
+        "SELECT id, number, total_kop, status, period_start, period_end FROM documents "
+        "WHERE company_id=? AND project_id=? AND kind='act' AND status='issued' ORDER BY id",
+        (document["company_id"], document["project_id"])).fetchall()
+    acts = []
+    history_complete = True
+    for row in rows:
+        act = dict(row)
+        if not act["period_start"] or not act["period_end"]:
+            history_complete = False
+        elif act["period_start"][:4] != act["period_end"][:4]:
+            history_complete = False
+        act["lines"] = [dict(line) for line in conn.execute(
+            "SELECT description, unit, amount_kop FROM document_lines "
+            "WHERE document_id=? ORDER BY id", (act["id"],))]
+        acts.append(act)
+
+    payload = _build_ks3_working_xlsx(data, acts, history_complete)
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    h.send_header("Content-Disposition", f'attachment; filename="KS-3-working-{document["id"]}.xlsx"')
     h.send_header("Content-Length", str(len(payload)))
     h.send_header("Cache-Control", "no-store")
     h.send_header("X-Content-Type-Options", "nosniff")
