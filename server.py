@@ -3115,7 +3115,7 @@ def export_project_payment_ledger(h, conn, pid):
             if (not date_from or row["event_date"] >= date_from)
             and (not date_to or row["event_date"] <= date_to)]
     buf = io.StringIO(newline="")
-    writer = csv.writer(buf, delimiter=";", lineterminator="\\r\\n")
+    writer = csv.writer(buf, delimiter=";", lineterminator="\r\n")
     writer.writerow([
         "Дата", "Операция", "Тип события", "Документ", "Аванс №",
         "Денежное движение", "Способ оплаты", "Сумма, ₽",
