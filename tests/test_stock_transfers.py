@@ -1,0 +1,197 @@
+"""Интеграционные тесты межобъектных перемещений склада."""
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Client:
+    def __init__(self, base):
+        self.base, self.cookie = base, ""
+
+    def json(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as response:
+                if response.headers.get("Set-Cookie"):
+                    self.cookie = response.headers["Set-Cookie"].split(";")[0]
+                raw = response.read().decode()
+                return response.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as error:
+            raw = error.read().decode()
+            return error.code, json.loads(raw) if raw else {}
+
+
+class StockTransferTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="crm_stock_transfers_")
+        cls.db = Path(cls.tmp) / "transfers.sqlite3"
+        cls.proc = subprocess.Popen(
+            [sys.executable, "-B", "server.py", "--host", "127.0.0.1",
+             "--port", "8898", "--db", str(cls.db)],
+            cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.base = "http://127.0.0.1:8898"
+        for _ in range(120):
+            try:
+                with urllib.request.urlopen(cls.base + "/api/health", timeout=1):
+                    break
+            except Exception:
+                time.sleep(0.1)
+        else:
+            cls.proc.kill()
+            raise RuntimeError("сервер не поднялся")
+        cls.owner = Client(cls.base)
+        cls.foreman = Client(cls.base)
+        assert cls.owner.json("POST", "/api/login", {"username": "owner", "password": "owner123"})[0] == 200
+        assert cls.foreman.json("POST", "/api/login", {"username": "prorab", "password": "prorab123"})[0] == 200
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(timeout=10)
+
+    def setUp(self):
+        suffix = self._testMethodName.replace("test_", "").replace("_", "-")
+        status, source = self.owner.json("POST", "/api/projects", {
+            "name": "Источник " + suffix, "address": "Адрес источника",
+        })
+        self.assertIn(status, (200, 201), source)
+        self.source_id = source["id"]
+        status, destination = self.owner.json("POST", "/api/projects", {
+            "name": "Получатель " + suffix, "address": "Адрес получателя",
+        })
+        self.assertIn(status, (200, 201), destination)
+        self.destination_id = destination["id"]
+        status, material = self.owner.json("POST", f"/api/projects/{self.source_id}/materials", {
+            "name": "Цемент М500", "unit": "меш",
+        })
+        self.assertEqual(status, 201, material)
+        self.material_id = material["id"]
+        status, receipt = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "in", "qty": "10", "price": "100",
+                "request_id": "initial-stock-" + suffix[:32],
+            })
+        self.assertEqual(status, 201, receipt)
+        self.request_id = "transfer-" + suffix[:40]
+
+    def dispatch(self, qty="4", request_id=None):
+        return self.owner.json("POST", f"/api/projects/{self.source_id}/stock-transfers", {
+            "destination_project_id": self.destination_id,
+            "material_id": self.material_id, "qty": qty,
+            "request_id": request_id or self.request_id,
+            "comment": "Переброска остатка между объектами",
+        })
+
+    def materials(self, project_id):
+        return self.owner.json("GET", f"/api/projects/{project_id}/materials")[1]["materials"]
+
+    def test_dispatch_and_receipt_move_stock_without_double_counting_purchases(self):
+        status, result = self.dispatch("4")
+        self.assertEqual(status, 201, result)
+        self.assertEqual(result["status"], "in_transit")
+        source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        destination = next(m for m in self.materials(self.destination_id) if m["name"] == "Цемент М500")
+        self.assertEqual(source["balance_milli"], 6000)
+        self.assertEqual(destination["balance_milli"], 0)
+        self.assertEqual(source["transferred_out_kop"], 40000)
+        self.assertEqual(destination["transferred_in_kop"], 0)
+        self.assertEqual(destination["purchased_kop"], 0)
+        incoming = self.owner.json("GET", f"/api/projects/{self.destination_id}/stock-transfers")
+        self.assertEqual(incoming[0], 200)
+        transfer = next(t for t in incoming[1]["transfers"] if t["id"] == result["id"])
+        self.assertEqual(transfer["status"], "in_transit")
+        self.assertEqual(transfer["history"][0]["event"], "dispatched")
+        self.assertEqual(transfer["history"][0]["actor_name"], "Анна Смирнова")
+        received = self.owner.json("POST", f"/api/stock-transfers/{result['id']}/receive")
+        self.assertEqual(received[0], 200, received)
+        self.assertEqual(received[1]["status"], "received")
+        destination = next(m for m in self.materials(self.destination_id) if m["name"] == "Цемент М500")
+        self.assertEqual(destination["balance_milli"], 4000)
+        self.assertEqual(destination["transferred_in_kop"], 40000)
+        self.assertEqual(destination["purchased_kop"], 0)
+        source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(source["balance_milli"], 6000)
+        self.assertEqual(source["transferred_out_kop"], 40000)
+        self.assertEqual(self.owner.json("POST", f"/api/stock-transfers/{result['id']}/receive")[0], 409)
+        history = self.owner.json("GET", f"/api/projects/{self.source_id}/stock-transfers")[1]["transfers"]
+        row = next(t for t in history if t["id"] == result["id"])
+        self.assertEqual([x["event"] for x in row["history"]], ["dispatched", "received"])
+
+    def test_dispatch_is_idempotent_and_payload_conflict_is_rejected(self):
+        first = self.dispatch("3")
+        second = self.dispatch("3")
+        self.assertEqual(first[0], 201, first)
+        self.assertEqual(second[0], 200, second)
+        self.assertTrue(second[1]["duplicate"])
+        self.assertEqual(first[1]["id"], second[1]["id"])
+        self.assertEqual(self.dispatch("2")[0], 409)
+
+    def test_cannot_transfer_more_than_available_stock(self):
+        status, result = self.dispatch("10.001")
+        self.assertEqual(status, 400, result)
+        source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(source["balance_milli"], 10000)
+        self.assertEqual(self.owner.json("GET", f"/api/projects/{self.destination_id}/materials")[1]["materials"], [])
+
+    def test_in_transit_transfer_blocks_archiving_both_objects(self):
+        status, transfer = self.dispatch("2")
+        self.assertEqual(status, 201, transfer)
+        for project_id in (self.source_id, self.destination_id):
+            status, result = self.owner.json("POST", f"/api/projects/{project_id}/archive", {
+                "reason": "Проверка перемещения",
+            })
+            self.assertEqual(status, 409, result)
+            self.assertIn("in_transit_transfers", [x["code"] for x in result.get("blockers", [])])
+
+    def test_audit_failure_rolls_back_transfer_and_destination_material_creation(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("""
+                CREATE TRIGGER fail_stock_transfer_audit
+                BEFORE INSERT ON audit_events
+                WHEN NEW.action='stock_transfer_dispatched'
+                BEGIN SELECT RAISE(ABORT, 'forced transfer audit failure'); END
+            """)
+            conn.commit()
+        finally:
+            conn.close()
+        status, result = self.dispatch("4")
+        self.assertEqual(status, 500, result)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("DROP TRIGGER fail_stock_transfer_audit")
+            conn.commit()
+        finally:
+            conn.close()
+        source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(source["balance_milli"], 10000)
+        self.assertEqual(self.owner.json("GET", f"/api/projects/{self.destination_id}/materials")[1]["materials"], [])
+        self.assertEqual(self.owner.json("GET", f"/api/projects/{self.source_id}/stock-transfers")[1]["transfers"], [])
+
+    def test_foreman_cannot_dispatch_or_receive_company_stock(self):
+        body = {"destination_project_id": self.destination_id, "material_id": self.material_id,
+                "qty": "1", "request_id": self.request_id}
+        self.assertEqual(self.foreman.json("POST",
+            f"/api/projects/{self.source_id}/stock-transfers", body)[0], 403)
+        status, transfer = self.dispatch("1")
+        self.assertEqual(status, 201, transfer)
+        self.assertEqual(self.foreman.json("POST",
+            f"/api/stock-transfers/{transfer['id']}/receive")[0], 403)
+
+
+if __name__ == "__main__":
+    unittest.main()
