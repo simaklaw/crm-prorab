@@ -229,6 +229,33 @@ class V5Test(unittest.TestCase):
         st, _ = self.owner.json("DELETE", f"/api/files/{attachment['file_id']}")
         self.assertEqual(st, 409)
 
+        edit_payload = {
+            "expected_version": 1, "request_id": "aosr-edit-" + suffix,
+            "change_summary": "Уточнено место выполнения",
+            "work_name": "Гидроизоляция фундаментной плиты — участок 2",
+            "participants": payload["participants"],
+        }
+        st, edited = self.owner.json(
+            "PUT", f"/api/executive-documents/{document['id']}", edit_payload)
+        self.assertEqual(st, 200, edited)
+        self.assertEqual(edited["document"]["version"], 2)
+        self.assertEqual(edited["document"]["work_name"], edit_payload["work_name"])
+        self.assertEqual(len(edited["document"]["attachments"]), 1)
+        st, duplicate_edit = self.owner.json(
+            "PUT", f"/api/executive-documents/{document['id']}", edit_payload)
+        self.assertEqual(st, 200, duplicate_edit)
+        self.assertTrue(duplicate_edit["idempotent"])
+        st, versions = self.owner.json(
+            "GET", f"/api/executive-documents/{document['id']}/versions")
+        self.assertEqual(st, 200, versions)
+        self.assertEqual([v["version"] for v in versions["versions"]], [2, 1])
+        self.assertEqual(versions["versions"][0]["snapshot"]["work_name"], edit_payload["work_name"])
+        stale = {**edit_payload, "request_id": "aosr-stale-" + suffix,
+                 "expected_version": 1, "work_name": "Перезапись старой версии"}
+        st, conflict = self.owner.json(
+            "PUT", f"/api/executive-documents/{document['id']}", stale)
+        self.assertEqual(st, 409, conflict)
+
         bad_date = {**attachment_payload, "request_id": "aosr-file-bad-" + suffix,
                     "doc_date": "2026-99-99"}
         st, error = self.owner.json("POST", url, bad_date)
@@ -821,14 +848,14 @@ class V5Test(unittest.TestCase):
                               (4, "customer_advance_allocation_reversals"),
                               (5, "session_token_hash"), (6, "stock_cost_events"),
                               (7, "stock_inventory_adjustments"),
-                              (8, "executive_documents")])
+                              (8, "executive_documents"), (9, "executive_document_versions")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
             for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds",
                           "customer_advance_allocation_reversals", "stock_cost_events",
                           "stock_inventory_adjustments", "executive_documents",
-                          "executive_document_events"):
+                          "executive_document_events", "executive_document_versions"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
