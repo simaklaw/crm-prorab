@@ -171,6 +171,79 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(tuple(outgoing), (-2000, -2000, 0))
         self.assertEqual(tuple(incoming), (2000, 2000, 0))
 
+    def test_inventory_adjustments_preserve_unknown_cost_and_reconcile_physical_balance(self):
+        status, surplus = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/inventory-adjustments", {
+                "counted_qty": "12", "reason": "Излишек при пересчёте",
+                "comment": "Обнаружены две дополнительные единицы",
+                "request_id": "inventory-surplus-001",
+            })
+        self.assertEqual(status, 201, surplus)
+        self.assertEqual(surplus["balance_before_milli"], 10000)
+        self.assertEqual(surplus["balance_milli"], 12000)
+        self.assertEqual(surplus["qty_delta_milli"], 2000)
+        self.assertEqual(surplus["unknown_qty_delta_milli"], 2000)
+        self.assertIsNone(surplus["known_cost_delta_kop"])
+
+        # При недостаче сначала уменьшается неизвестный остаток; только остаток
+        # корректировки снимается с известного пула по его текущей себестоимости.
+        status, shortage = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/inventory-adjustments", {
+                "counted_qty": "9", "reason": "Недостача при пересчёте",
+                "request_id": "inventory-shortage-001",
+            })
+        self.assertEqual(status, 201, shortage)
+        self.assertEqual(shortage["balance_before_milli"], 12000)
+        self.assertEqual(shortage["balance_milli"], 9000)
+        self.assertEqual(shortage["qty_delta_milli"], -3000)
+        self.assertEqual(shortage["unknown_qty_delta_milli"], -2000)
+        self.assertEqual(shortage["known_cost_delta_kop"], -10000)
+
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            events = db.execute(
+                "SELECT event_type, qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "FROM stock_cost_events WHERE source_type='stock_inventory_adjustment' "
+                "ORDER BY id").fetchall()
+            adjustments = db.execute(
+                "SELECT COUNT(*) FROM stock_inventory_adjustments WHERE material_id=?",
+                (self.material_id,)).fetchone()[0]
+        self.assertEqual(
+            [(x["event_type"], x["qty_delta_milli"], x["unknown_qty_delta_milli"], x["cost_delta_kop"])
+             for x in events],
+            [("inventory_adjustment", 2000, 2000, None),
+             ("inventory_adjustment", -3000, -2000, -10000)])
+        self.assertEqual(adjustments, 2)
+
+        status, history = self.owner.json(
+            "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/inventory-adjustments")
+        self.assertEqual(status, 200, history)
+        self.assertEqual(len(history["adjustments"]), 2)
+        self.assertEqual(history["balance_milli"], 9000)
+
+        duplicate_status, duplicate = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/inventory-adjustments", {
+                "counted_qty": "9", "reason": "Недостача при пересчёте",
+                "request_id": "inventory-shortage-001",
+            })
+        self.assertEqual(duplicate_status, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(self.materials(self.source_id)[0]["balance_milli"], 9000)
+
+    def test_inventory_adjustment_cannot_reduce_below_reserved_stock(self):
+        status, reservation = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
+                "qty": "8", "request_id": "inventory-reserve-001",
+            })
+        self.assertEqual(status, 201, reservation)
+        status, response = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/inventory-adjustments", {
+                "counted_qty": "7", "reason": "Проверка резерва",
+                "request_id": "inventory-reserved-short-01",
+            })
+        self.assertEqual(status, 409, response)
+        self.assertEqual(self.materials(self.source_id)[0]["balance_milli"], 10000)
+
     def test_issue_cost_is_frozen_and_partial_returns_restore_exact_original_cost(self):
         with sqlite3.connect(self.db) as db:
             db.row_factory = sqlite3.Row
