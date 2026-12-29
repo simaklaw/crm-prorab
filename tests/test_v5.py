@@ -998,7 +998,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 9)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 10)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
