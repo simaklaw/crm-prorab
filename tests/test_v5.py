@@ -482,12 +482,14 @@ class V5Test(unittest.TestCase):
                              [(1, "legacy_schema_baseline"), (2, "project_expenses_ledger"),
                               (3, "customer_advance_ledger"),
                               (4, "customer_advance_allocation_reversals"),
-                              (5, "session_token_hash"), (6, "stock_cost_events")])
+                              (5, "session_token_hash"), (6, "stock_cost_events"),
+                              (7, "stock_inventory_adjustments")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
             for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds",
-                          "customer_advance_allocation_reversals", "stock_cost_events"):
+                          "customer_advance_allocation_reversals", "stock_cost_events",
+                          "stock_inventory_adjustments"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
@@ -525,7 +527,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 6)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 7)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
