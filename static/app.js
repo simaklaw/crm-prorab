@@ -1627,6 +1627,11 @@ function renderDocsTab(body, data) {
             </div>
           </div>` : ""}
         ${d.status === "voided" ? `<div class="document-void-reason">Причина аннулирования: ${esc(d.void_reason || "не указана")}</div>` : ""}
+        ${isInvoice && d.status !== "voided" ? `
+          <div class="document-history-wrap">
+            <button class="btn btn-ghost btn-sm" type="button" data-payment-history="${d.id}" aria-expanded="false" aria-controls="payment-history-${d.id}">История оплат и зачётов</button>
+            <div class="document-payment-history" id="payment-history-${d.id}" hidden></div>
+          </div>` : ""}
       </div>
       <div class="actions doc-actions" aria-label="Действия с документом">
         <a class="btn btn-ghost btn-sm" href="/documents/${d.id}/print" target="_blank" rel="noopener">Печать</a>
@@ -1661,6 +1666,59 @@ function renderDocsTab(body, data) {
   document.getElementById("doc-btn").onclick = () => openDocumentsModal(data, billable);
   body.querySelectorAll("[data-pay]").forEach(b => b.onclick = () => openPaymentModal(data, b.dataset.pay));
   body.querySelectorAll("[data-void]").forEach(b => b.onclick = () => openVoidModal(data, b.dataset.void));
+  body.querySelectorAll("[data-payment-history]").forEach(button => {
+    let historyLoaded = false;
+    button.onclick = async () => {
+      const panel = body.querySelector(`#payment-history-${button.dataset.paymentHistory}`);
+      const expanded = button.getAttribute("aria-expanded") === "true";
+      if (expanded) {
+        button.setAttribute("aria-expanded", "false");
+        panel.hidden = true;
+        return;
+      }
+      button.setAttribute("aria-expanded", "true");
+      panel.hidden = false;
+      if (historyLoaded) return;
+      button.disabled = true;
+      panel.innerHTML = '<p class="muted small">Загружаем историю…</p>';
+      try {
+        const history = await api(`/api/documents/${button.dataset.paymentHistory}/payments`);
+        panel.innerHTML = paymentHistoryMarkup(history);
+        historyLoaded = true;
+      } catch (error) {
+        panel.innerHTML = `<p class="form-error" role="alert">Не удалось загрузить историю: ${esc(error.message)}. Закройте и откройте раздел повторно.</p>`;
+        button.setAttribute("aria-expanded", "false");
+        panel.hidden = true;
+      } finally {
+        button.disabled = false;
+      }
+    };
+  });
+}
+
+function paymentHistoryMarkup(history) {
+  const methods = { bank: "Банк", cash: "Наличные", card: "Карта" };
+  const direct = (history.payments || []).map(payment => `
+    <article class="payment-history-entry">
+      <div><b>${money(payment.amount_kop)}</b><span class="muted small"> · ${fmtDate(payment.paid_date)} · ${esc(methods[payment.method] || payment.method)}</span></div>
+      ${payment.comment ? `<div class="muted small">${esc(payment.comment)}</div>` : ""}
+    </article>`).join("");
+  const allocations = (history.advance_allocations || []).map(allocation => `
+    <article class="payment-history-entry">
+      <div><b>${money(allocation.net_amount_kop)}</b><span class="muted small"> · Аванс №${Number(allocation.advance_id)} · поступил ${fmtDate(allocation.receipt_date)} · зачтён ${fmtDate(allocation.allocated_date)}</span></div>
+      ${allocation.comment ? `<div class="muted small">${esc(allocation.comment)}</div>` : ""}
+      ${Number(allocation.reversed_kop) > 0 ? `<div class="payment-history-reversal">Сторно зачёта: ${money(allocation.reversed_kop)}</div>` : ""}
+    </article>`).join("");
+  return `
+    <div class="payment-history-summary">
+      <span>Прямые оплаты: <b>${money(history.direct_paid_kop || 0)}</b></span>
+      <span>Зачтено авансов: <b>${money(history.advance_allocated_kop || 0)}</b></span>
+      <span>Погашено всего: <b>${money(history.paid_kop || 0)}</b></span>
+      <span>Остаток долга: <b>${money(history.debt_kop || 0)}</b></span>
+    </div>
+    <section><h4>Прямые платежи</h4>${direct || '<p class="muted small">Прямых оплат пока нет.</p>'}</section>
+    <section><h4>Зачёты авансов</h4>${allocations || '<p class="muted small">Зачётов авансов пока нет.</p>'}</section>
+  `;
 }
 
 function openPaymentModal(data, did) {
