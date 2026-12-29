@@ -172,6 +172,41 @@ def main():
             owner.keyboard.press("Escape")
             shot(owner, "aosr-version-history")
 
+            # --- отдельный рабочий сценарий АООК по рекомендуемому образцу приложения № 4 ---
+            owner.click("#create-aook")
+            owner.wait_for_selector("#aook-draft-form")
+            owner.fill('#aook-draft-form input[name="doc_number"]', "АООК-E2E-01")
+            owner.fill('#aook-draft-form input[name="work_name"]', "Монолитная плита E2E")
+            owner.fill('#aook-draft-form input[name="work_location"]', "Оси 1–2, отметка -3.200")
+            owner.fill('#aook-draft-form input[name="project_document"]', "КЖ-E2E, лист 4")
+            owner.fill('#aook-draft-form textarea[name="construction_description"]', "Железобетонная фундаментная плита")
+            owner.fill('#aook-draft-form textarea[name="project_designers"]', "ООО Проект, ГИП Иванов")
+            owner.fill('#aook-draft-form textarea[name="hidden_works_refs"]', "АОСР-E2E-01 от 2026-12-20")
+            owner.fill('#aook-draft-form input[name="start_date"]', "2026-12-01")
+            owner.fill('#aook-draft-form input[name="end_date"]', "2026-12-20")
+            owner.check('#aook-draft-form input[name="use_as_intended"]')
+            owner.fill('#aook-draft-form textarea[name="participants"]',
+                       "builder | Иванов Иван Иванович | Начальник участка | ООО E2E | Приказ № 1")
+            owner.click('#aook-draft-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('АООК-E2E-01')")
+            expect(owner.locator('a[href$="/aook.docx"]').count() == 1,
+                   "для АООК доступен отдельный экспорт DOCX")
+            aook_card = owner.locator(".document-card").filter(has_text="АООК-E2E-01")
+            aook_card.locator("button[data-aosr-edit]").click()
+            owner.wait_for_selector("#aook-draft-form")
+            owner.fill('#aook-draft-form textarea[name="construction_description"]', "Уточнённая характеристика плиты")
+            owner.fill('#aook-draft-form input[name="change_summary"]', "Уточнена характеристика")
+            owner.click('#aook-draft-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('АООК-E2E-01')")
+            aook_card = owner.locator(".document-card").filter(has_text="АООК-E2E-01")
+            aook_card.locator("button[data-aosr-history]").click()
+            owner.wait_for_selector("text=История редакций АООК")
+            expect(owner.locator(".version-history-list article").count() == 2,
+                   "АООК сохраняет историю редакций")
+            owner.keyboard.press("Escape")
+
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             destination_project = owner.evaluate("""async () => {
