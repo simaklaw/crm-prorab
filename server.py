@@ -2967,7 +2967,7 @@ def _advance_available_kop(conn, advance_id):
     return int(row["available"] or 0)
 
 
-@route("GET", r"/api/projects/(?P<pid>\\d+)/payment-ledger")
+@route("GET", r"/api/projects/(?P<pid>\d+)/payment-ledger")
 def project_payment_ledger(h, conn, pid):
     user = h.require_user(conn, "owner")
     project = _customer_advance_project(conn, user, pid, allow_archived=True)
