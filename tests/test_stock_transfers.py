@@ -131,6 +131,27 @@ class StockTransferTests(unittest.TestCase):
         row = next(t for t in history if t["id"] == result["id"])
         self.assertEqual([x["event"] for x in row["history"]], ["dispatched", "received"])
 
+    def test_purchased_total_is_historical_and_not_current_stock_valuation(self):
+        # purchased_kop — накопленная стоимость приходов, а не стоимость остатка.
+        issue_status, issue = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "out", "qty": "4", "issued_to_user_id": 1,
+                "request_id": "valuation-issue-0001",
+            })
+        self.assertEqual(issue_status, 201, issue)
+        return_status, returned = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "return", "qty": "1",
+                "return_of_move_id": issue["id"],
+                "request_id": "valuation-return-01",
+            })
+        self.assertEqual(return_status, 201, returned)
+
+        material = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(material["balance_milli"], 7000)
+        self.assertEqual(material["purchased_kop"], 100000)
+        self.assertEqual(material["transport_kop"], 0)
+
     def test_dispatch_is_idempotent_and_payload_conflict_is_rejected(self):
         first = self.dispatch("3")
         second = self.dispatch("3")
