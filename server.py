@@ -1024,6 +1024,46 @@ def _migration_008_executive_documents(conn):
     """)
 
 
+def _migration_009_executive_document_versions(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(executive_documents)").fetchall()}
+    if "version" not in columns:
+        conn.execute("ALTER TABLE executive_documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS executive_document_versions (
+            id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL REFERENCES executive_documents(id),
+            version INTEGER NOT NULL, snapshot_json TEXT NOT NULL, change_summary TEXT NOT NULL DEFAULT '',
+            request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+            actor_id INTEGER REFERENCES users(id), actor_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, UNIQUE(document_id, version), UNIQUE(company_id, request_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_executive_document_versions_doc ON executive_document_versions(company_id, document_id, version)")
+    for row in conn.execute("SELECT * FROM executive_documents").fetchall():
+        snapshot = {key: row[key] for key in (
+            "doc_type", "doc_number", "document_date", "inspection_date", "work_name",
+            "work_location", "project_document", "materials_description", "quality_documents",
+            "inspection_result", "subsequent_work", "participants_json", "attachments_json",
+            "status", "void_reason")}
+        request_id = "migration-v1-" + str(row["id"])
+        fingerprint = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+        conn.execute(
+            "INSERT OR IGNORE INTO executive_document_versions "
+            "(company_id, project_id, document_id, version, snapshot_json, change_summary, "
+            "request_id, request_fingerprint, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,?,?,'Исходная редакция до включения версионирования',?,?,?,?,?)",
+            (row["company_id"], row["project_id"], row["id"], 1,
+             json.dumps(snapshot, ensure_ascii=False), request_id, fingerprint,
+             row["created_by"], row["created_by_name"], row["created_at"]))
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_executive_document_version_no_update
+        BEFORE UPDATE ON executive_document_versions
+        BEGIN SELECT RAISE(ABORT, 'EXECUTIVE_VERSION_IMMUTABLE'); END""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_executive_document_version_no_delete
+        BEFORE DELETE ON executive_document_versions
+        BEGIN SELECT RAISE(ABORT, 'EXECUTIVE_VERSION_IMMUTABLE'); END""")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1033,6 +1073,7 @@ SCHEMA_MIGRATIONS = [
     (6, "stock_cost_events", _migration_006_stock_cost_events),
     (7, "stock_inventory_adjustments", _migration_007_stock_inventory_adjustments),
     (8, "executive_documents", _migration_008_executive_documents),
+    (9, "executive_document_versions", _migration_009_executive_document_versions),
 ]
 
 
@@ -2992,11 +3033,22 @@ def _executive_document_completeness(data):
     }
 
 
+def _executive_document_versions(conn, user, did):
+    rows = conn.execute(
+        "SELECT version, snapshot_json, change_summary, actor_name, created_at "
+        "FROM executive_document_versions WHERE company_id=? AND document_id=? ORDER BY version DESC",
+        (user["company_id"], int(did))).fetchall()
+    return [{"version": row["version"], "snapshot": json.loads(row["snapshot_json"]),
+             "change_summary": row["change_summary"], "actor_name": row["actor_name"],
+             "created_at": row["created_at"]} for row in rows]
+
+
 def _executive_document_payload(row):
     data = dict(row)
     data["participants"] = json.loads(data.pop("participants_json") or "[]")
     data["attachments"] = json.loads(data.pop("attachments_json") or "[]")
     data["completeness"] = _executive_document_completeness(data)
+    data["version"] = int(data.get("version") or 1)
     return data
 
 
@@ -3103,6 +3155,116 @@ def create_executive_document(h, conn, pid):
                   "Создан черновик АОСР: " + fields["work_name"], project_id=project["id"])
     row = conn.execute("SELECT * FROM executive_documents WHERE id=?", (did,)).fetchone()
     h.send_json({"document": _executive_document_payload(row), "idempotent": False}, status=201)
+
+
+@route("GET", r"/api/executive-documents/(?P<did>\\d+)/versions")
+def list_executive_document_versions(h, conn, did):
+    user = h.require_user(conn, "owner")
+    row = _executive_document_row(conn, user, did)
+    h.send_json({"versions": _executive_document_versions(conn, user, row["id"])})
+
+
+@route("PUT", r"/api/executive-documents/(?P<did>\\d+)")
+def update_executive_document(h, conn, did):
+    user = h.require_user(conn, "owner")
+    row = _executive_document_row(conn, user, did)
+    if row["doc_type"] != "AOSR" or row["status"] != "draft":
+        raise ApiError(409, "Изменять можно только черновик АОСР")
+    project = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+        (row["project_id"], user["company_id"])).fetchone()
+    if not project or project["archived_at"]:
+        raise ApiError(409, "Объект отсутствует или находится в архиве")
+    body = h.json_body()
+    try:
+        expected_version = int(body.get("expected_version"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Укажите версию черновика")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fields = {}
+    for key in ("doc_number", "document_date", "inspection_date", "work_name", "work_location",
+                "project_document", "materials_description", "quality_documents",
+                "inspection_result", "subsequent_work"):
+        fields[key] = str(body.get(key, row[key]) or "").strip()
+        if len(fields[key]) > 4000:
+            raise ApiError(400, "Одно из текстовых полей превышает 4000 символов")
+    for key, label in (("work_name", "Наименование скрытых работ"),
+                       ("work_location", "Место выполнения работ"),
+                       ("project_document", "Проектная/рабочая документация")):
+        if not fields[key]:
+            raise ApiError(400, f"Заполните поле «{label}»")
+    for key in ("document_date", "inspection_date"):
+        if fields[key]:
+            try:
+                if not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", fields[key]):
+                    raise ValueError("format")
+                datetime.strptime(fields[key], "%Y-%m-%d")
+            except ValueError:
+                raise ApiError(400, "Укажите существующую календарную дату в формате ГГГГ-ММ-ДД")
+    participants = body.get("participants")
+    if participants is None:
+        clean_participants = json.loads(row["participants_json"] or "[]")
+    else:
+        if not isinstance(participants, list) or len(participants) > 30:
+            raise ApiError(400, "Список участников должен содержать не более 30 записей")
+        clean_participants = []
+        for item in participants:
+            if not isinstance(item, dict):
+                raise ApiError(400, "Некорректная запись участника комиссии")
+            person = {"name": str(item.get("name") or "").strip()[:200],
+                      "role": str(item.get("role") or "").strip()[:200],
+                      "organization": str(item.get("organization") or "").strip()[:200],
+                      "authority": str(item.get("authority") or "").strip()[:500]}
+            if not person["name"] or not person["role"]:
+                raise ApiError(400, "Для каждого участника укажите ФИО и роль")
+            clean_participants.append(person)
+    snapshot = {"doc_type": row["doc_type"], **fields,
+        "participants_json": json.dumps(clean_participants, ensure_ascii=False),
+        "attachments_json": row["attachments_json"], "status": row["status"],
+        "void_reason": row["void_reason"]}
+    fingerprint = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        duplicate = conn.execute("SELECT * FROM executive_document_versions WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if duplicate:
+            if duplicate["request_fingerprint"] != fingerprint or duplicate["document_id"] != int(did):
+                raise ApiError(409, "Этот request_id уже использован для другой редакции")
+            current = _executive_document_row(conn, user, did)
+            h.send_json({"document": _executive_document_payload(current), "idempotent": True})
+            return
+        current = _executive_document_row(conn, user, did)
+        if int(current["version"] or 1) != expected_version:
+            raise ApiError(409, "Черновик уже изменён. Обновите карточку и повторите редактирование")
+        next_version = expected_version + 1
+        now = now_iso()
+        conn.execute(
+            "UPDATE executive_documents SET doc_number=?, document_date=?, inspection_date=?, work_name=?, "
+            "work_location=?, project_document=?, materials_description=?, quality_documents=?, "
+            "inspection_result=?, subsequent_work=?, participants_json=?, version=? "
+            "WHERE id=? AND company_id=?",
+            (fields["doc_number"], fields["document_date"], fields["inspection_date"], fields["work_name"],
+             fields["work_location"], fields["project_document"], fields["materials_description"],
+             fields["quality_documents"], fields["inspection_result"], fields["subsequent_work"],
+             snapshot["participants_json"], next_version, int(did), user["company_id"]))
+        conn.execute(
+            "INSERT INTO executive_document_versions (company_id, project_id, document_id, version, "
+            "snapshot_json, change_summary, request_id, request_fingerprint, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], row["project_id"], int(did), next_version, json.dumps(snapshot, ensure_ascii=False),
+             str(body.get("change_summary") or "Редактирование черновика АОСР")[:500],
+             request_id, fingerprint, user["id"], str(user.get("name") or ""), now))
+        conn.execute(
+            "INSERT INTO executive_document_events (company_id, project_id, document_id, event, details, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,'edited',?,?,?,?)",
+            (user["company_id"], row["project_id"], int(did),
+             f"Создана редакция {next_version}: {str(body.get('change_summary') or 'Изменение черновика')[:400]}",
+             user["id"], str(user.get("name") or ""), now))
+        log_audit(conn, user, "executive_document_edited", "executive_document", int(did),
+                  f"Редакция {next_version}", project_id=row["project_id"])
+    updated = _executive_document_row(conn, user, did)
+    h.send_json({"document": _executive_document_payload(updated), "idempotent": False})
 
 
 @route("POST", r"/api/executive-documents/(?P<did>\d+)/attachments")
