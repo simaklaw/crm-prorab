@@ -463,30 +463,6 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
   comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
   request_id TEXT
 );
-CREATE TABLE IF NOT EXISTS project_expenses (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
-  project_id INTEGER NOT NULL REFERENCES projects(id),
-  expense_date TEXT NOT NULL, category TEXT NOT NULL,
-  payee TEXT NOT NULL DEFAULT '',
-  amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
-  method TEXT NOT NULL DEFAULT 'bank' CHECK (method IN ('bank','cash','card','other')),
-  comment TEXT NOT NULL DEFAULT '',
-  created_by INTEGER NOT NULL REFERENCES users(id),
-  created_by_name TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','voided')),
-  void_reason TEXT NOT NULL DEFAULT '', voided_at TEXT,
-  voided_by INTEGER REFERENCES users(id),
-  UNIQUE (company_id, request_id)
-);
-CREATE INDEX IF NOT EXISTS ix_project_expenses_project
-  ON project_expenses(company_id, project_id, expense_date, id);
-CREATE INDEX IF NOT EXISTS ix_project_expenses_status
-  ON project_expenses(company_id, project_id, status);
-CREATE TRIGGER IF NOT EXISTS trg_project_expenses_no_delete
-  BEFORE DELETE ON project_expenses
-  BEGIN SELECT RAISE(ABORT, 'PROJECT_EXPENSE_IMMUTABLE'); END;
 CREATE TABLE IF NOT EXISTS purchase_requests (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -671,10 +647,44 @@ def ensure_columns(conn):
 
 
 # Versioned migrations are applied after the one-time legacy compatibility bootstrap.
-# Version 1 marks databases whose historic column/table repairs have completed.
-# New structural changes must be added as version 2+ functions, not appended blindly to _MIGRATIONS.
+# Version 1 marks completion of historic column/table repairs.
+# Version 2 creates the direct-expense ledger; future structural changes use version 3+.
+def _migration_002_project_expenses(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS project_expenses (
+            id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            expense_date TEXT NOT NULL, category TEXT NOT NULL,
+            payee TEXT NOT NULL DEFAULT '',
+            amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
+            method TEXT NOT NULL DEFAULT 'bank' CHECK (method IN ('bank','cash','card','other')),
+            comment TEXT NOT NULL DEFAULT '',
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','voided')),
+            void_reason TEXT NOT NULL DEFAULT '', voided_at TEXT,
+            voided_by INTEGER REFERENCES users(id),
+            UNIQUE (company_id, request_id)
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_project_expenses_project "
+        "ON project_expenses(company_id, project_id, expense_date, id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_project_expenses_status "
+        "ON project_expenses(company_id, project_id, status)")
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_project_expenses_no_delete
+        BEFORE DELETE ON project_expenses
+        BEGIN SELECT RAISE(ABORT, 'PROJECT_EXPENSE_IMMUTABLE'); END
+    """)
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
+    (2, "project_expenses_ledger", _migration_002_project_expenses),
 ]
 
 
