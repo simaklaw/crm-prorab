@@ -1595,6 +1595,10 @@ function renderDocsTab(body, data) {
     r.status === "accepted" && r.accepted_milli > r.invoiced_milli);
   const acts = data.documents.filter(d => d.kind === "act");
   const invoices = data.documents.filter(d => d.kind === "invoice");
+  const activeInvoices = invoices.filter(d => d.status !== "voided");
+  const invoiceTotal = activeInvoices.reduce((sum, d) => sum + Number(d.total_kop || 0), 0);
+  const paidTotal = activeInvoices.reduce((sum, d) => sum + Number(d.paid_kop || 0), 0);
+  const debtTotal = activeInvoices.reduce((sum, d) => sum + Number(d.debt_kop || 0), 0);
   const payBadge = d => {
     if (d.status === "voided") return badge("Аннулирован", "b-bad");
     if (d.kind !== "invoice") return badge("Выставлен", "b-ok");
@@ -1602,24 +1606,45 @@ function renderDocsTab(body, data) {
     if (d.payment_status === "partial") return badge(`Частично: долг ${money(d.debt_kop || 0)}`, "b-part");
     return badge("Не оплачен", "b-wait");
   };
-  const docRow = d => `
-    <div class="card doc-row">
-      <div>
-        <b>${esc(d.number)}</b> ${badge(d.kind === "act" ? "Акт" : "Счёт", d.kind === "act" ? "b-ok" : "b-part")} ${payBadge(d)}
-        <div class="muted small">${fmtDate(d.created_at)} · ${money(d.total_kop)}
-          ${d.kind === "invoice" && d.status !== "voided" ? `· оплачено ${money(d.paid_kop || 0)} · долг ${money(d.debt_kop || 0)}` : ""}
-          ${d.status === "voided" ? `· причина: ${esc(d.void_reason || "—")}` : ""}</div>
+  const docRow = d => {
+    const isInvoice = d.kind === "invoice";
+    const paidPct = isInvoice && Number(d.total_kop || 0) > 0
+      ? Math.max(0, Math.min(100, Number(d.paid_kop || 0) * 100 / Number(d.total_kop))) : 0;
+    return `
+    <article class="card doc-row document-card">
+      <div class="document-main">
+        <div class="document-title-line">
+          <b class="document-number">${esc(d.number)}</b>
+          ${badge(isInvoice ? "Счёт" : "Акт", isInvoice ? "b-part" : "b-ok")}
+          ${payBadge(d)}
+        </div>
+        <div class="document-meta">${fmtDate(d.created_at)} · ${isInvoice ? "К оплате по счёту" : "Стоимость акта"}: <b>${money(d.total_kop)}</b></div>
+        ${isInvoice && d.status !== "voided" ? `
+          <div class="document-payment">
+            <div class="document-payment-labels"><span>Оплачено: <b>${money(d.paid_kop || 0)}</b></span><span>Остаток: <b>${money(d.debt_kop || 0)}</b></span></div>
+            <div class="document-payment-track" role="progressbar" aria-label="Оплата счёта ${esc(d.number)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(paidPct)}">
+              <span style="width:${paidPct.toFixed(2)}%"></span>
+            </div>
+          </div>` : ""}
+        ${d.status === "voided" ? `<div class="document-void-reason">Причина аннулирования: ${esc(d.void_reason || "не указана")}</div>` : ""}
       </div>
-      <div class="actions doc-actions">
+      <div class="actions doc-actions" aria-label="Действия с документом">
         <a class="btn btn-ghost btn-sm" href="/documents/${d.id}/print" target="_blank" rel="noopener">Печать</a>
         <a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/export.xlsx">XLSX</a>
         <a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/export.docx">DOCX</a>
-        ${d.kind === "invoice" && d.status !== "voided" ? `<button class="btn btn-primary btn-sm" data-pay="${d.id}">Внести оплату</button>` : ""}
+        ${isInvoice && d.status !== "voided" && Number(d.debt_kop || 0) > 0 ? `<button class="btn btn-primary btn-sm" data-pay="${d.id}">Внести оплату</button>` : ""}
         ${d.status !== "voided" ? `<button class="btn btn-bad btn-sm" data-void="${d.id}">Аннулировать</button>` : ""}
       </div>
-    </div>`;
+    </article>`;
+  };
   body.innerHTML = `
-    <div class="toolbar-row">
+    <section class="docs-overview" aria-label="Сводка по документам">
+      <div class="docs-overview-item"><span>Счетов выставлено</span><b>${money(invoiceTotal)}</b><small>${activeInvoices.length} действующих</small></div>
+      <div class="docs-overview-item"><span>Получено оплат</span><b>${money(paidTotal)}</b><small>По действующим счетам</small></div>
+      <div class="docs-overview-item ${debtTotal > 0 ? "docs-overview-debt" : ""}"><span>Осталось получить</span><b>${money(debtTotal)}</b><small>Без свободных авансов</small></div>
+      <div class="docs-overview-item"><span>Готово к выставлению</span><b>${billable.length}</b><small>Принятых позиций работ</small></div>
+    </section>
+    <div class="toolbar-row docs-toolbar">
       <button class="btn btn-primary" id="doc-btn" ${billable.length ? "" : "disabled"}>
         Выставить акт и счёт</button>
       <a class="btn btn-ghost" href="/api/projects/${data.project.id}/documents/export.csv">Реестр документов (CSV)</a>
