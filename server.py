@@ -1064,6 +1064,12 @@ def _migration_009_executive_document_versions(conn):
         BEGIN SELECT RAISE(ABORT, 'EXECUTIVE_VERSION_IMMUTABLE'); END""")
 
 
+def _migration_010_aook_payload(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(executive_documents)").fetchall()}
+    if "aook_data_json" not in columns:
+        conn.execute("ALTER TABLE executive_documents ADD COLUMN aook_data_json TEXT NOT NULL DEFAULT '{}'")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1074,6 +1080,7 @@ SCHEMA_MIGRATIONS = [
     (7, "stock_inventory_adjustments", _migration_007_stock_inventory_adjustments),
     (8, "executive_documents", _migration_008_executive_documents),
     (9, "executive_document_versions", _migration_009_executive_document_versions),
+    (10, "aook_structured_payload", _migration_010_aook_payload),
 ]
 
 
@@ -3009,6 +3016,24 @@ def _executive_document_completeness(data):
     """Administrative field checklist; it is not a legal conclusion or approval to sign."""
     participants = data.get("participants") or []
     attachments = data.get("attachments") or []
+    if data.get("doc_type") == "AOOK":
+        aook = data.get("aook_data") or {}
+        decision = aook.get("decision") or {}
+        checks = [
+            ("construction", "Предъявленные ответственные конструкции", bool(data.get("work_name") and aook.get("construction_description"))),
+            ("project", "Проектная документация и разработчики", bool(data.get("project_document") and aook.get("project_designers"))),
+            ("hidden_works", "Ссылки на АОСР скрытых работ", bool(aook.get("hidden_works_refs"))),
+            ("materials", "Материалы и документы качества", bool(aook.get("materials_quality") or any(a.get("category") == "material" for a in attachments))),
+            ("evidence", "Исполнительные схемы, экспертизы, обследования и подтверждения", bool(aook.get("supporting_documents") or attachments)),
+            ("tests", "Испытания и опробования", bool(aook.get("tests"))),
+            ("dates", "Даты начала и окончания работ", bool(aook.get("start_date") and aook.get("end_date"))),
+            ("compliance", "Подтверждение соответствия и нормативные основания", bool(aook.get("compliance"))),
+            ("decision", "Решение комиссии", bool(decision.get("use_as_intended") or decision.get("partial_load_percent") or decision.get("full_load_conditions") or decision.get("subsequent_work"))),
+        ]
+        items = [{"code": code, "label": label, "complete": complete} for code, label, complete in checks]
+        completed = sum(1 for item in items if item["complete"])
+        return {"completed": completed, "total": len(items), "missing": [item["label"] for item in items if not item["complete"]],
+                "items": items, "notice": "Проверка заполнения полей АООК не подтверждает фактическое освидетельствование, безопасность конструкции или юридическую комплектность."}
     categories = {str(item.get("category") or "") for item in attachments}
     checks = [
         ("number_date", "Номер и дата акта", bool(data.get("doc_number") and data.get("document_date"))),
@@ -3050,9 +3075,46 @@ def _executive_document_payload(row):
     data = dict(row)
     data["participants"] = json.loads(data.pop("participants_json") or "[]")
     data["attachments"] = json.loads(data.pop("attachments_json") or "[]")
+    data["aook_data"] = json.loads(data.pop("aook_data_json", "{}") or "{}")
     data["completeness"] = _executive_document_completeness(data)
     data["version"] = int(data.get("version") or 1)
     return data
+
+
+def _clean_aook_data(raw):
+    if not isinstance(raw, dict):
+        raise ApiError(400, "Данные АООК должны быть объектом")
+    keys = ("construction_description", "project_designers", "hidden_works_refs", "materials_quality",
+            "supporting_documents", "tests", "compliance", "additional_info", "full_load_conditions", "subsequent_work")
+    result = {key: str(raw.get(key) or "").strip() for key in keys}
+    if any(len(value) > 4000 for value in result.values()):
+        raise ApiError(400, "Одно из полей АООК превышает 4000 символов")
+    for key in ("start_date", "end_date"):
+        value = str(raw.get(key) or "").strip()
+        if value:
+            try:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value): raise ValueError("format")
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise ApiError(400, "Даты работ должны быть календарными датами ГГГГ-ММ-ДД")
+        result[key] = value
+    if result["start_date"] and result["end_date"] and result["end_date"] < result["start_date"]:
+        raise ApiError(400, "Дата окончания работ не может быть раньше даты начала")
+    decision = raw.get("decision") or {}
+    if not isinstance(decision, dict): raise ApiError(400, "Решение комиссии должно быть объектом")
+    use = decision.get("use_as_intended", False)
+    if not isinstance(use, bool): raise ApiError(400, "Признак использования по назначению должен быть логическим")
+    partial = decision.get("partial_load_percent")
+    if partial in ("", None): partial = None
+    else:
+        try: partial = int(partial)
+        except (TypeError, ValueError): raise ApiError(400, "Процент частичного нагружения должен быть целым числом")
+        if not 1 <= partial <= 100: raise ApiError(400, "Процент частичного нагружения должен быть от 1 до 100")
+    result["decision"] = {"use_as_intended": use, "partial_load_percent": partial,
+                          "full_load_conditions": result.pop("full_load_conditions"),
+                          "subsequent_work": result["subsequent_work"]}
+    result["copies_count"] = str(raw.get("copies_count") or "").strip()[:100]
+    return result
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/executive-documents")
@@ -3072,8 +3134,9 @@ def create_executive_document(h, conn, pid):
         raise ApiError(409, "Нельзя создавать документы для архивного объекта")
     body = h.json_body()
     doc_type = str(body.get("doc_type") or "AOSR").upper()
-    if doc_type != "AOSR":
-        raise ApiError(400, "На первом этапе доступен только АОСР")
+    if doc_type not in ("AOSR", "AOOK"):
+        raise ApiError(400, "Допустимые типы: АОСР или АООК")
+    aook_data = _clean_aook_data(body.get("aook_data") or {}) if doc_type == "AOOK" else {}
     request_id = str(body.get("request_id") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
         raise ApiError(400, "Нужен request_id длиной 8–64 символа")
@@ -3123,7 +3186,7 @@ def create_executive_document(h, conn, pid):
                 except ValueError:
                     raise ApiError(400, "Укажите существующую календарную дату в формате ГГГГ-ММ-ДД")
     fingerprint_payload = {"project_id": int(project["id"]), "doc_type": doc_type,
-                           **fields, "participants": clean_participants}
+                           **fields, "participants": clean_participants, "aook_data": aook_data}
     fingerprint = hashlib.sha256(json.dumps(
         fingerprint_payload, ensure_ascii=False, sort_keys=True,
         separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -3140,19 +3203,19 @@ def create_executive_document(h, conn, pid):
             "INSERT INTO executive_documents (company_id, project_id, doc_type, doc_number, "
             "document_date, inspection_date, work_name, work_location, project_document, "
             "materials_description, quality_documents, inspection_result, subsequent_work, "
-            "participants_json, request_id, request_fingerprint, created_by, created_by_name, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "participants_json, aook_data_json, request_id, request_fingerprint, created_by, created_by_name, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], project["id"], doc_type, fields["doc_number"],
              fields["document_date"], fields["inspection_date"], fields["work_name"],
              fields["work_location"], fields["project_document"], fields["materials_description"],
              fields["quality_documents"], fields["inspection_result"], fields["subsequent_work"],
-             json.dumps(clean_participants, ensure_ascii=False), request_id, fingerprint,
+             json.dumps(clean_participants, ensure_ascii=False), json.dumps(aook_data, ensure_ascii=False), request_id, fingerprint,
              user["id"], str(user.get("name") or ""), now_iso()))
         did = cur.lastrowid
         initial_snapshot = {
             "doc_type": doc_type, **fields,
             "participants_json": json.dumps(clean_participants, ensure_ascii=False),
-            "attachments_json": "[]", "status": "draft", "void_reason": ""
+            "attachments_json": "[]", "aook_data_json": json.dumps(aook_data, ensure_ascii=False), "status": "draft", "void_reason": ""
         }
         initial_fingerprint = hashlib.sha256(json.dumps(
             initial_snapshot, ensure_ascii=False, sort_keys=True,
@@ -3172,7 +3235,7 @@ def create_executive_document(h, conn, pid):
             (user["company_id"], project["id"], did, user["id"],
              str(user.get("name") or ""), now_iso()))
         log_audit(conn, user, "executive_document_created", "executive_document", did,
-                  "Создан черновик АОСР: " + fields["work_name"], project_id=project["id"])
+                  "Создан черновик " + doc_type + ": " + fields["work_name"], project_id=project["id"])
     row = conn.execute("SELECT * FROM executive_documents WHERE id=?", (did,)).fetchone()
     h.send_json({"document": _executive_document_payload(row), "idempotent": False}, status=201)
 
@@ -3188,8 +3251,8 @@ def list_executive_document_versions(h, conn, did):
 def update_executive_document(h, conn, did):
     user = h.require_user(conn, "owner")
     row = _executive_document_row(conn, user, did)
-    if row["doc_type"] != "AOSR" or row["status"] != "draft":
-        raise ApiError(409, "Изменять можно только черновик АОСР")
+    if row["doc_type"] not in ("AOSR", "AOOK") or row["status"] != "draft":
+        raise ApiError(409, "Изменять можно только черновик АОСР или АООК")
     project = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
         (row["project_id"], user["company_id"])).fetchone()
     if not project or project["archived_at"]:
@@ -3239,10 +3302,13 @@ def update_executive_document(h, conn, did):
             if not person["name"] or not person["role"]:
                 raise ApiError(400, "Для каждого участника укажите ФИО и роль")
             clean_participants.append(person)
+    aook_data = (_clean_aook_data(body.get("aook_data", json.loads(row["aook_data_json"] or "{}")))
+                 if row["doc_type"] == "AOOK" else {})
     snapshot = {"doc_type": row["doc_type"], **fields,
         "participants_json": json.dumps(clean_participants, ensure_ascii=False),
-        "attachments_json": row["attachments_json"], "status": row["status"],
-        "void_reason": row["void_reason"]}
+        "attachments_json": row["attachments_json"],
+        "aook_data_json": json.dumps(aook_data, ensure_ascii=False),
+        "status": row["status"], "void_reason": row["void_reason"]}
     fingerprint = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
         separators=(",", ":")).encode("utf-8")).hexdigest()
     with write_transaction(conn):
@@ -3262,18 +3328,18 @@ def update_executive_document(h, conn, did):
         conn.execute(
             "UPDATE executive_documents SET doc_number=?, document_date=?, inspection_date=?, work_name=?, "
             "work_location=?, project_document=?, materials_description=?, quality_documents=?, "
-            "inspection_result=?, subsequent_work=?, participants_json=?, version=? "
+            "inspection_result=?, subsequent_work=?, participants_json=?, aook_data_json=?, version=? "
             "WHERE id=? AND company_id=?",
             (fields["doc_number"], fields["document_date"], fields["inspection_date"], fields["work_name"],
              fields["work_location"], fields["project_document"], fields["materials_description"],
              fields["quality_documents"], fields["inspection_result"], fields["subsequent_work"],
-             snapshot["participants_json"], next_version, int(did), user["company_id"]))
+             snapshot["participants_json"], snapshot["aook_data_json"], next_version, int(did), user["company_id"]))
         conn.execute(
             "INSERT INTO executive_document_versions (company_id, project_id, document_id, version, "
             "snapshot_json, change_summary, request_id, request_fingerprint, actor_id, actor_name, created_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], row["project_id"], int(did), next_version, json.dumps(snapshot, ensure_ascii=False),
-             str(body.get("change_summary") or "Редактирование черновика АОСР")[:500],
+             str(body.get("change_summary") or ("Редактирование черновика АООК" if row["doc_type"] == "AOOK" else "Редактирование черновика АОСР"))[:500],
              request_id, fingerprint, user["id"], str(user.get("name") or ""), now))
         conn.execute(
             "INSERT INTO executive_document_events (company_id, project_id, document_id, event, details, actor_id, actor_name, created_at) "
@@ -3291,8 +3357,8 @@ def update_executive_document(h, conn, did):
 def upload_executive_document_attachment(h, conn, did):
     user = h.require_user(conn, "owner")
     row = _executive_document_row(conn, user, did)
-    if row["doc_type"] != "AOSR" or row["status"] != "draft":
-        raise ApiError(409, "Приложения можно добавлять только к черновику АОСР")
+    if row["doc_type"] not in ("AOSR", "AOOK") or row["status"] != "draft":
+        raise ApiError(409, "Приложения можно добавлять только к черновику АОСР или АООК")
     project = conn.execute(
         "SELECT * FROM projects WHERE id=? AND company_id=?",
         (row["project_id"], user["company_id"])).fetchone()
@@ -3395,6 +3461,76 @@ def export_aosr_docx(h, conn, did):
     h.send_header("X-Content-Type-Options", "nosniff")
     h.end_headers()
     h.wfile.write(payload)
+
+
+@route("GET", r"/api/executive-documents/(?P<did>\d+)/aook\.docx")
+def export_aook_docx(h, conn, did):
+    user = h.require_user(conn, "owner")
+    row = _executive_document_row(conn, user, did)
+    if row["doc_type"] != "AOOK": raise ApiError(400, "Этот экспорт предназначен для АООК")
+    payload = _build_aook_docx(_executive_document_payload(row), conn, user)
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    h.send_header("Content-Disposition", f'attachment; filename="AOOK-draft-{row["id"]}.docx"')
+    h.send_header("Content-Length", str(len(payload))); h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff"); h.end_headers(); h.wfile.write(payload)
+
+
+def _build_aook_docx(data, conn, user):
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Cm, Pt
+    project = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?", (data["project_id"], user["company_id"])).fetchone()
+    company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
+    aook = data.get("aook_data") or {}; decision = aook.get("decision") or {}
+    doc = Document(); section = doc.sections[0]
+    section.top_margin = Cm(1.7); section.bottom_margin = Cm(1.7); section.left_margin = Cm(2); section.right_margin = Cm(1.5)
+    doc.styles["Normal"].font.name = "Arial"; doc.styles["Normal"].font.size = Pt(9)
+    title = doc.add_heading("АКТ ОСВИДЕТЕЛЬСТВОВАНИЯ ОТВЕТСТВЕННЫХ КОНСТРУКЦИЙ", 0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    warning = doc.add_paragraph(); warning.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = warning.add_run("ПРОЕКТ. НЕ ПОДТВЕРЖДАЕТ ФАКТИЧЕСКОЕ ОСВИДЕТЕЛЬСТВОВАНИЕ И НЕ ЯВЛЯЕТСЯ ПОДПИСАННЫМ АКТОМ")
+    run.bold = True; run.font.size = Pt(9)
+    for label, value in (("Объект", project["name"]), ("Адрес", project["address"]),
+                         ("Лицо, осуществляющее строительство", company["name"]),
+                         ("Номер акта", data["doc_number"] or "не присвоен"),
+                         ("Дата составления", data["document_date"] or "не указана"),
+                         ("Место/участок", data["work_location"])):
+        doc.add_paragraph(label + ": " + str(value or "не указано"))
+    def sec(n, title_text, value):
+        doc.add_heading(str(n) + ". " + title_text, level=2); doc.add_paragraph(str(value or "Сведения не внесены."))
+    sec(1, "Предъявленные строительные конструкции и их характеристика", (data["work_name"] + "\n" + aook.get("construction_description", "")).strip())
+    sec(2, "Проектная документация, чертежи и разработчики", (data["project_document"] + "\n" + aook.get("project_designers", "")).strip())
+    sec(3, "Скрытые работы, влияющие на безопасность конструкций; реквизиты АОСР", aook.get("hidden_works_refs"))
+    sec(4, "Материалы, изделия и документы качества/безопасности", aook.get("materials_quality") or data.get("materials_description"))
+    sec(5, "Исполнительные схемы, экспертизы, обследования, лабораторные и иные подтверждения", aook.get("supporting_documents") or data.get("quality_documents"))
+    sec(6, "Проведённые испытания и опробования; документы, даты и номера", aook.get("tests"))
+    sec(7, "Даты начала и окончания работ", "Начало: " + (aook.get("start_date") or "не указано") + "; окончание: " + (aook.get("end_date") or "не указано"))
+    sec(8, "Подтверждение соответствия техническим регламентам, нормативным актам и проектной документации", aook.get("compliance"))
+    doc.add_heading("9. Решение комиссии", level=2); decisions = []
+    if decision.get("use_as_intended"): decisions.append("Использование конструкции по назначению")
+    if decision.get("partial_load_percent"): decisions.append("Частичное нагружение: " + str(decision["partial_load_percent"]) + "% проектной нагрузки")
+    if decision.get("full_load_conditions"): decisions.append("Полное нагружение при условиях: " + str(decision["full_load_conditions"]))
+    if decision.get("subsequent_work"): decisions.append("Разрешение последующих работ: " + str(decision["subsequent_work"]))
+    doc.add_paragraph("\n".join(decisions) if decisions else "Решение комиссии не внесено.")
+    doc.add_heading("Представители и подписи", level=2)
+    labels = {"developer":"Застройщик / технический заказчик / ответственное лицо", "builder":"Лицо, осуществляющее строительство", "builder_control":"Строительный контроль подрядчика", "designer":"Представитель проектировщика (если привлечён)", "subcontractor":"Лицо, фактически выполнившее конструкцию"}
+    if data["participants"]:
+        table = doc.add_table(rows=1, cols=5); table.style = "Table Grid"
+        for cell, label in zip(table.rows[0].cells, ("Категория", "ФИО", "Должность", "Организация", "Основание полномочий")): cell.text = label
+        for person in data["participants"]:
+            cells = table.add_row().cells
+            vals = (labels.get(person.get("category"), person.get("category", "")), person.get("name", ""), person.get("position", ""), person.get("organization", ""), person.get("authority", ""))
+            for cell, value in zip(cells, vals): cell.text = str(value or "")
+    else: doc.add_paragraph("Сведения о представителях комиссии не внесены.")
+    doc.add_paragraph("Подписи проставляются уполномоченными лицами после фактического освидетельствования.")
+    doc.add_paragraph("Дополнительные сведения: " + (aook.get("additional_info") or "не указаны"))
+    doc.add_paragraph("Количество экземпляров: " + (aook.get("copies_count") or "не указано"))
+    doc.add_paragraph("Приложения: перечень приложенных документов подлежит проверке.")
+    section.footer.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    section.footer.paragraphs[0].add_run("Сформировано CRM «Прораб» · рабочий проект АООК").italic = True
+    doc.core_properties.title = "Проект АООК № " + (data["doc_number"] or str(data["id"]))
+    output = io.BytesIO(); doc.save(output); return output.getvalue()
 
 
 def _build_aosr_docx(data, conn, user):
