@@ -301,7 +301,7 @@ class TenantIsolationTests(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             active, sessions = conn.execute(
-                "SELECT u.is_active, COUNT(s.token) FROM users u "
+                "SELECT u.is_active, COUNT(s.token_hash) FROM users u "
                 "LEFT JOIN sessions s ON s.user_id=u.id WHERE u.id=? GROUP BY u.id",
                 (self.foreman2_id,)
             ).fetchone()
@@ -1112,7 +1112,7 @@ class TenantIsolationTests(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             active, sessions = conn.execute(
-                "SELECT u.is_active, COUNT(s.token) FROM users u "
+                "SELECT u.is_active, COUNT(s.token_hash) FROM users u "
                 "LEFT JOIN sessions s ON s.user_id=u.id WHERE u.id=? GROUP BY u.id",
                 (self.foreman2_id,)
             ).fetchone()
