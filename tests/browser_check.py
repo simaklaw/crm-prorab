@@ -950,6 +950,31 @@ def main():
                    "аванс разделён на зачёт и возврат, счёт погашен ровно на сумму зачёта")
             owner.click('[data-tab="docs"]')
             owner.wait_for_function("() => document.querySelector('#tab-body')?.querySelectorAll(\"a[href*='/print']\").length === 2")
+            history_seed = owner.evaluate(\"\"\"async () => {
+                const project = await (await fetch('/api/projects/1')).json();
+                const invoice = project.documents.find(d => d.kind === 'invoice');
+                const response = await fetch('/api/documents/' + invoice.id + '/payments', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({request_id: 'history-direct-pay-1', amount: '1250',
+                        paid_date: '2026-12-29', method: 'bank', comment: 'Платёж E2E'})
+                });
+                return {status: response.status, invoiceId: invoice.id};
+            }\"\"\")
+            expect(history_seed["status"] == 201, "для истории зарегистрирована отдельная прямая оплата")
+            owner.click('[data-payment-history]')
+            owner.wait_for_function("() => document.querySelector('.document-payment-history:not([hidden])')?.innerText.includes('Платёж E2E')")
+            history_text = owner.locator('.document-payment-history').inner_text().replace("\\u00a0", " ")
+            expect("Прямые оплаты" in history_text and "1 250,00" in history_text
+                   and "Платёж E2E" in history_text, "история отдельно показывает прямой платёж, дату и комментарий")
+            expect("Зачёты авансов" in history_text and "500,00" in history_text
+                   and "Аванс №1" in history_text, "история отдельно показывает зачёт аванса и его источник")
+            expect("Погашено всего" in history_text and "Остаток долга" in history_text,
+                   "история показывает сверку общей оплаты и остатка долга")
+            owner.click('[data-payment-history]')
+            expect(owner.locator('.document-payment-history').is_hidden(), "историю можно свернуть")
+            owner.click('[data-payment-history]')
+            expect("Платёж E2E" in owner.locator('.document-payment-history').inner_text(),
+                   "повторное открытие показывает загруженную историю без потери данных")
 
             # --- печать каждого документа отдельно ---
             hrefs = owner.eval_on_selector_all("#tab-body .doc-row a[href*='/print']", "els => els.map(e => e.getAttribute('href'))")
