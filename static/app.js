@@ -3016,8 +3016,13 @@ function drawModel(canvas, tris) {
 async function renderChangeOrdersTab(body, data) {
   const pid = data.project.id;
   try {
-    const payload = await api('/api/projects/' + pid + '/change-orders');
+    const [payload, team] = await Promise.all([
+      api('/api/projects/' + pid + '/change-orders'),
+      api('/api/projects/' + pid + '/members'),
+    ]);
     const rows = payload.change_orders || [];
+    const projectForemen = (team.members || []).filter(person => person.is_active)
+      .map(person => ({id: person.user_id, name: person.name}));
     body.innerHTML = '<div class="section-heading"><div><h3>Дополнительные работы</h3>' +
       '<p class="section-subtitle">Заявка не меняет смету. Позиция и задача создаются только после подтверждения заказчика и утверждения владельцем.</p></div></div>' +
       (rows.length ? '<div class="table-wrap"><table><thead><tr><th>Работа</th><th>Объём</th><th>Инициатор</th><th>Статус</th><th>Решение</th><th></th></tr></thead><tbody>' +
@@ -3032,7 +3037,7 @@ async function renderChangeOrdersTab(body, data) {
       '</td></tr>').join('') + '</tbody></table></div>' : '<div class="empty-state">Заявок на дополнительные работы пока нет.</div>');
     body.querySelectorAll('[data-co-review]').forEach(button => {
       const row = rows.find(item => item.id === Number(button.dataset.coReview));
-      button.onclick = () => openChangeOrderDecisionModal(pid, row, data.foremen || []);
+      button.onclick = () => openChangeOrderDecisionModal(pid, row, projectForemen);
     });
   } catch (err) {
     body.innerHTML = '<div class="notice notice-error">' + esc(err.message) + '</div>';
