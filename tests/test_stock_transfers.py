@@ -199,6 +199,17 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(shortage["unknown_qty_delta_milli"], -2000)
         self.assertEqual(shortage["known_cost_delta_kop"], -10000)
 
+        ledger_status, ledger = self.owner.json(
+            "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/cost-ledger")
+        self.assertEqual(ledger_status, 200, ledger)
+        self.assertTrue(ledger["is_reconciled"])
+        self.assertEqual(ledger["physical_balance_milli"], 9000)
+        self.assertEqual(ledger["ledger_balance_milli"], 9000)
+        self.assertEqual(ledger["known_qty_milli"], 9000)
+        self.assertEqual(ledger["unknown_qty_milli"], 0)
+        self.assertEqual(ledger["known_cost_kop"], 90000)
+        self.assertEqual(ledger["known_average_price_kop"], 10000)
+
         with sqlite3.connect(self.db) as db:
             db.row_factory = sqlite3.Row
             events = db.execute(
