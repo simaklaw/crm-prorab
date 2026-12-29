@@ -1987,5 +1987,63 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 400, error)
 
 
+    def test_m29_xlsx_uses_accepted_report_material_snapshots_and_shows_partial_acceptance(self):
+        import openpyxl
+
+        suffix = str(time.time_ns())[-10:]
+        st, item = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Кладка для М-29 " + suffix, "unit": "м2", "qty": "100", "price": "250"})
+        self.assertEqual(st, 201, item)
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Раствор М-29 " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        st, norm = self.owner.json("POST", "/api/projects/1/work-material-norms", {
+            "estimate_item_id": item["id"], "material_id": material["id"], "qty_per_unit": "2.5"})
+        self.assertEqual(st, 200, norm)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": 2,
+            "due_date": "2027-03-01", "plan_qty": "100"})
+        self.assertEqual(st, 200, task)
+        report_payload = {
+            "task_id": task["id"], "qty": "10", "comment": "кладка выполнена",
+            "work_date": "2026-12-29", "request_id": "r-m29-" + suffix,
+            "material_consumption": [{"material_id": material["id"], "qty": "21.75"}],
+        }
+        st, report = self.foreman.json("POST", "/api/reports", report_payload)
+        self.assertIn(st, (200, 201), report)
+        st, decision = self.owner.json("POST", f"/api/reports/{report['id']}/decision", {
+            "action": "accept", "accepted_qty": "8"})
+        self.assertEqual(st, 200, decision)
+
+        status, payload, headers = self.owner.raw(
+            "GET", "/api/projects/1/m29.xlsx?start=2026-12-01&end=2026-12-31")
+        self.assertEqual(status, 200)
+        self.assertIn("spreadsheetml", headers.get("Content-Type", ""))
+        self.assertIn("M-29-working-", headers.get("Content-Disposition", ""))
+        workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+        sheet = workbook["М-29"]
+        self.assertIn("РАБОЧАЯ ФОРМА М-29", sheet["A1"].value)
+        self.assertEqual(sheet["A9"].value, "2026-12-29")
+        self.assertEqual(sheet["B9"].value, report["id"])
+        self.assertEqual(sheet["E9"].value, 10)
+        self.assertEqual(sheet["F9"].value, 8)
+        self.assertEqual(sheet["I9"].value, 2.5)
+        self.assertEqual(sheet["J9"].value, 25)
+        self.assertEqual(sheet["K9"].value, 21.75)
+        self.assertEqual(sheet["L9"].value, -3.25)
+        summary = workbook["Свод по материалам"]
+        self.assertEqual(summary["A5"].value, "Раствор М-29 " + suffix)
+        self.assertEqual(summary["C5"].value, 25)
+        self.assertEqual(summary["D5"].value, 21.75)
+        self.assertEqual(summary["E5"].value, -3.25)
+
+        st, _, _ = self.foreman.raw(
+            "GET", "/api/projects/1/m29.xlsx?start=2026-12-01&end=2026-12-31")
+        self.assertEqual(st, 403)
+        st, error = self.owner.json(
+            "GET", "/api/projects/1/m29.xlsx?start=2026-12-31&end=2026-12-01")
+        self.assertEqual(st, 400, error)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
