@@ -5218,9 +5218,17 @@ def create_stock_reservation(h, conn, pid, mid):
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
         raise ApiError(400, "Нужен request_id длиной 8–64 символа")
     comment = str(body.get("comment") or "").strip()[:500]
+    task_id = body.get("task_id")
+    if task_id not in (None, ""):
+        try:
+            task_id = int(task_id)
+        except (TypeError, ValueError):
+            raise ApiError(400, "Задача указана неверно")
+    else:
+        task_id = None
     fingerprint = hashlib.sha256(json.dumps({
         "project_id": int(pid), "material_id": int(mid), "qty_milli": qty,
-        "comment": comment,
+        "task_id": task_id, "comment": comment,
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     with write_transaction(conn):
         project = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
@@ -5232,6 +5240,12 @@ def create_stock_reservation(h, conn, pid, mid):
             raise ApiError(404, "Объект или материал не найден")
         if project["archived_at"]:
             raise ApiError(409, "Нельзя резервировать материалы архивного объекта")
+        if task_id is not None:
+            task = conn.execute(
+                "SELECT id FROM tasks WHERE id=? AND project_id=?",
+                (task_id, project["id"])).fetchone()
+            if not task:
+                raise ApiError(400, "Задача не относится к этому объекту")
         existing = conn.execute(
             "SELECT * FROM stock_reservations WHERE company_id=? AND request_id=?",
             (user["company_id"], request_id)).fetchone()
@@ -5247,10 +5261,10 @@ def create_stock_reservation(h, conn, pid, mid):
             raise ApiError(400, f"Недостаточно свободного остатка: доступно {fmt_qty(available)} {material['unit']}")
         cur = conn.execute(
             "INSERT INTO stock_reservations (company_id, project_id, material_id, qty_milli, "
-            "status, request_id, request_fingerprint, comment, created_by, created_at) "
-            "VALUES (?,?,?,?, 'active',?,?,?,?,?)",
+            "status, request_id, request_fingerprint, comment, created_by, created_at, task_id) "
+            "VALUES (?,?,?,?, 'active',?,?,?,?,?,?)",
             (user["company_id"], project["id"], material["id"], qty,
-             request_id, fingerprint, comment, user["id"], now_iso()))
+             request_id, fingerprint, comment, user["id"], now_iso(), task_id))
         row = conn.execute("SELECT * FROM stock_reservations WHERE id=?", (cur.lastrowid,)).fetchone()
         log_audit(conn, user, "stock_reserved", "stock_reservation", row["id"],
                   f"{material['name']}: {fmt_qty(qty)} {material['unit']}; {comment}",
