@@ -519,6 +519,7 @@ _MIGRATIONS = [
     ("purchase_request_lines", "planned_price_kop", "INTEGER"),
     ("stock_moves", "reservation_id", "INTEGER REFERENCES stock_reservations(id)"),
     ("stock_moves", "return_of_move_id", "INTEGER REFERENCES stock_moves(id)"),
+    ("stock_moves", "cost_total_kop", "INTEGER"),
     ("stock_reservations", "consumed_milli", "INTEGER NOT NULL DEFAULT 0"),
     ("stock_reservations", "close_reason", "TEXT NOT NULL DEFAULT ''"),
     ("stock_reservations", "task_id", "INTEGER REFERENCES tasks(id)"),
@@ -6095,12 +6096,33 @@ def add_stock_move(h, conn, pid, mid):
             if move_type == "out" and recipient and recipient["role"] == "foreman":
                 _ensure_project_foreman_member(conn, user, p, recipient)
 
+            cost_total_kop = None
+            if move_type == "out":
+                unit_cost_kop = _material_landed_average_price(conn, m)
+                cost_total_kop = line_amount_kop(qty, unit_cost_kop)
+            elif move_type == "return" and issue_row and issue_row["cost_total_kop"] is not None:
+                prior_returns = conn.execute(
+                    "SELECT COALESCE(SUM(qty_milli),0) qty, "
+                    "COALESCE(SUM(cost_total_kop),0) cost FROM stock_moves "
+                    "WHERE return_of_move_id=? AND move_type='return'",
+                    (return_of_move_id,)).fetchone()
+                issue_qty = int(issue_row["qty_milli"])
+                returned_before = int(prior_returns["qty"])
+                returned_after = returned_before + qty
+                if returned_after > issue_qty:
+                    raise ApiError(400, "Сумма возвратов превышает исходную выдачу")
+                issue_cost = int(issue_row["cost_total_kop"])
+                cumulative_cost = (issue_cost if returned_after == issue_qty else
+                                   (issue_cost * returned_after + issue_qty // 2) // issue_qty)
+                cost_total_kop = cumulative_cost - int(prior_returns["cost"])
             cur = conn.execute(
                 "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
-                "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, return_of_move_id) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
+                "return_of_move_id, cost_total_kop) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment,
-                 user["id"], now_iso(), request_id, issued_to_user_id, return_of_move_id))
+                 user["id"], now_iso(), request_id, issued_to_user_id, return_of_move_id,
+                 cost_total_kop))
             recipient_label = (recipient["name"] if recipient else
                                ("старый нераспределённый остаток" if move_type == "return" and issued_to_user_id is None
                                 else "не применимо"))
@@ -6334,12 +6356,21 @@ def consume_stock_reservation(h, conn, rid):
             raise ApiError(400, f"Нельзя выдать больше остатка резерва: доступно {fmt_qty(remaining)} {row['unit']}")
         if qty > _material_balance(conn, row["material_id"]):
             raise ApiError(409, "Физический остаток меньше количества резерва; требуется сверка склада")
+        material = conn.execute(
+            "SELECT * FROM materials WHERE id=? AND company_id=?",
+            (row["material_id"], user["company_id"])).fetchone()
+        if not material:
+            raise ApiError(404, "Материал не найден")
+        issue_cost_kop = line_amount_kop(
+            qty, _material_landed_average_price(conn, material))
         cur = conn.execute(
             "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
-            "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, reservation_id) "
-            "VALUES (?,?,?,'out',?,0,?,?,?,?,?,?)",
+            "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
+            "reservation_id, cost_total_kop) "
+            "VALUES (?,?,?,'out',?,0,?,?,?,?,?,?,?)",
             (user["company_id"], row["project_id"], row["material_id"], qty,
-             comment, user["id"], now_iso(), request_id, recipient_id, int(rid)))
+             comment, user["id"], now_iso(), request_id, recipient_id, int(rid),
+             issue_cost_kop))
         consumed = int(row["consumed_milli"]) + qty
         close = consumed >= int(row["qty_milli"])
         conn.execute(
