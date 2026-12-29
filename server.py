@@ -2796,6 +2796,239 @@ def add_payment(h, conn, did):
                  "payment_status": _payment_status(d, int(paid_total))}, status=201)
 
 
+
+# ---------- авансы заказчика ----------
+def _customer_advance_project(conn, user, pid):
+    project = conn.execute(
+        "SELECT * FROM projects WHERE id=? AND company_id=?",
+        (int(pid), user["company_id"])).fetchone()
+    if not project:
+        raise ApiError(404, "Объект не найден")
+    if project["archived_at"]:
+        raise ApiError(409, "Архивный объект доступен только для чтения")
+    return project
+
+
+def _customer_advance_row(conn, user, aid):
+    row = conn.execute(
+        "SELECT * FROM customer_advances WHERE id=? AND company_id=?",
+        (int(aid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Аванс не найден")
+    return row
+
+
+def _amount_kop_from_body(body, label):
+    raw = body.get("amount_kop")
+    if raw not in (None, ""):
+        if type(raw) is int:
+            value = raw
+        elif isinstance(raw, str) and re.fullmatch(r"[0-9]+", raw.strip()):
+            value = int(raw.strip())
+        else:
+            raise ApiError(400, "Сумма в копейках должна быть целым положительным числом")
+        if value <= 0:
+            raise ApiError(400, f"{label} должна быть больше нуля")
+        return value
+    value = price_to_kop(body.get("amount"), label)
+    if value <= 0:
+        raise ApiError(400, f"{label} должна быть больше нуля")
+    return value
+
+
+def _advance_available_kop(conn, advance_id):
+    row = conn.execute(
+        "SELECT a.amount_kop "
+        "- COALESCE((SELECT SUM(x.amount_kop) FROM customer_advance_allocations x WHERE x.advance_id=a.id),0) "
+        "- COALESCE((SELECT SUM(r.amount_kop) FROM customer_advance_refunds r WHERE r.advance_id=a.id),0) available "
+        "FROM customer_advances a WHERE a.id=?", (int(advance_id),)).fetchone()
+    return int(row["available"] or 0)
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/customer-advances")
+def list_customer_advances(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _customer_advance_project(conn, user, pid)
+    advances = [dict(r) for r in conn.execute(
+        "SELECT a.*, "
+        "COALESCE((SELECT SUM(x.amount_kop) FROM customer_advance_allocations x WHERE x.advance_id=a.id),0) allocated_kop, "
+        "COALESCE((SELECT SUM(r.amount_kop) FROM customer_advance_refunds r WHERE r.advance_id=a.id),0) refunded_kop "
+        "FROM customer_advances a WHERE a.company_id=? AND a.project_id=? "
+        "ORDER BY a.receipt_date DESC, a.id DESC",
+        (user["company_id"], project["id"]))]
+    for row in advances:
+        row["available_kop"] = int(row["amount_kop"] - row["allocated_kop"] - row["refunded_kop"])
+    allocations = [dict(r) for r in conn.execute(
+        "SELECT x.*, d.number invoice_number, d.total_kop invoice_total_kop "
+        "FROM customer_advance_allocations x JOIN documents d ON d.id=x.invoice_document_id "
+        "WHERE x.company_id=? AND x.project_id=? ORDER BY x.allocated_date DESC, x.id DESC",
+        (user["company_id"], project["id"]))]
+    refunds = [dict(r) for r in conn.execute(
+        "SELECT * FROM customer_advance_refunds WHERE company_id=? AND project_id=? "
+        "ORDER BY refund_date DESC, id DESC", (user["company_id"], project["id"]))]
+    received = sum(r["amount_kop"] for r in advances)
+    allocated = sum(r["amount_kop"] for r in allocations)
+    refunded = sum(r["amount_kop"] for r in refunds)
+    h.send_json({
+        "advances": advances, "allocations": allocations, "refunds": refunds,
+        "received_total_kop": received, "allocated_total_kop": allocated,
+        "refunded_total_kop": refunded,
+        "available_total_kop": received - allocated - refunded,
+    })
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/customer-advances")
+def create_customer_advance(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _customer_advance_project(conn, user, pid)
+    body = h.json_body()
+    receipt_date = valid_date_str(body.get("receipt_date"), "Дата поступления")
+    amount_kop = _amount_kop_from_body(body, "Сумма аванса")
+    method = str(body.get("method") or "bank").strip()
+    if method not in ("bank", "cash", "card", "other"):
+        raise ApiError(400, "Способ поступления: банк, наличные, карта или другое")
+    comment = str(body.get("comment") or "").strip()
+    if len(comment) > 500:
+        raise ApiError(400, "Комментарий не должен превышать 500 символов")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint = hashlib.sha256(json.dumps({
+        "project_id": int(project["id"]), "receipt_date": receipt_date,
+        "amount_kop": amount_kop, "method": method, "comment": comment,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        current = _customer_advance_project(conn, user, pid)
+        existing = conn.execute(
+            "SELECT * FROM customer_advances WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["created_by"] != user["id"] or existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другой записи")
+            h.send_json({"id": existing["id"], "amount_kop": existing["amount_kop"], "idempotent": True})
+            return
+        cur = conn.execute(
+            "INSERT INTO customer_advances (company_id, project_id, receipt_date, amount_kop, method, "
+            "comment, created_by, created_by_name, created_at, request_id, request_fingerprint) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], current["id"], receipt_date, amount_kop, method, comment,
+             user["id"], user.get("name", ""), now_iso(), request_id, fingerprint))
+        log_audit(conn, user, "customer_advance_received", "customer_advance", cur.lastrowid,
+                  f"Поступил аванс {fmt_money(amount_kop)}", project_id=current["id"])
+    h.send_json({"id": cur.lastrowid, "amount_kop": amount_kop, "available_kop": amount_kop}, status=201)
+
+
+@route("POST", r"/api/customer-advances/(?P<aid>\d+)/allocations")
+def allocate_customer_advance(h, conn, aid):
+    user = h.require_user(conn, "owner")
+    advance = _customer_advance_row(conn, user, aid)
+    body = h.json_body()
+    invoice_id = body.get("invoice_document_id")
+    if type(invoice_id) is not int or invoice_id <= 0:
+        raise ApiError(400, "Укажите счёт для зачёта аванса")
+    amount_kop = _amount_kop_from_body(body, "Сумма зачёта")
+    allocated_date = valid_date_str(body.get("allocated_date"), "Дата зачёта")
+    comment = str(body.get("comment") or "").strip()
+    if len(comment) > 500:
+        raise ApiError(400, "Комментарий не должен превышать 500 символов")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint = hashlib.sha256(json.dumps({
+        "advance_id": int(advance["id"]), "invoice_document_id": invoice_id,
+        "amount_kop": amount_kop, "allocated_date": allocated_date, "comment": comment,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        current = _customer_advance_row(conn, user, aid)
+        project = _customer_advance_project(conn, user, current["project_id"])
+        existing = conn.execute(
+            "SELECT * FROM customer_advance_allocations WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["created_by"] != user["id"] or existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого зачёта")
+            paid = _invoice_paid_kop(conn, invoice_id)
+            invoice = conn.execute("SELECT total_kop FROM documents WHERE id=?", (invoice_id,)).fetchone()
+            h.send_json({"id": existing["id"], "idempotent": True, "paid_kop": paid,
+                         "debt_kop": max(0, int(invoice["total_kop"]) - paid)})
+            return
+        invoice = conn.execute(
+            "SELECT * FROM documents WHERE id=? AND company_id=? AND project_id=?",
+            (invoice_id, user["company_id"], project["id"])).fetchone()
+        if not invoice:
+            raise ApiError(404, "Счёт на этом объекте не найден")
+        if invoice["kind"] != "invoice":
+            raise ApiError(400, "Зачёт аванса возможен только в счёт")
+        if invoice["status"] != "issued":
+            raise ApiError(409, "Аннулированный счёт нельзя оплачивать")
+        available = _advance_available_kop(conn, current["id"])
+        if amount_kop > available:
+            raise ApiError(400, "Сумма зачёта превышает незачтённый остаток аванса")
+        already = _invoice_paid_kop(conn, invoice_id)
+        if already + amount_kop > int(invoice["total_kop"]):
+            raise ApiError(400, "Сумма зачёта превышает остаток задолженности по счёту")
+        cur = conn.execute(
+            "INSERT INTO customer_advance_allocations (company_id, project_id, advance_id, "
+            "invoice_document_id, amount_kop, allocated_date, comment, created_by, created_by_name, "
+            "created_at, request_id, request_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], current["id"], invoice_id, amount_kop,
+             allocated_date, comment, user["id"], user.get("name", ""), now_iso(), request_id, fingerprint))
+        log_audit(conn, user, "customer_advance_allocated", "customer_advance", current["id"],
+                  f"Зачтено {fmt_money(amount_kop)} в счёт {invoice['number']}",
+                  project_id=project["id"])
+        paid = already + amount_kop
+    h.send_json({"id": cur.lastrowid, "paid_kop": paid,
+                 "debt_kop": int(invoice["total_kop"]) - paid,
+                 "advance_available_kop": available - amount_kop}, status=201)
+
+
+@route("POST", r"/api/customer-advances/(?P<aid>\d+)/refunds")
+def refund_customer_advance(h, conn, aid):
+    user = h.require_user(conn, "owner")
+    advance = _customer_advance_row(conn, user, aid)
+    body = h.json_body()
+    refund_date = valid_date_str(body.get("refund_date"), "Дата возврата")
+    amount_kop = _amount_kop_from_body(body, "Сумма возврата")
+    method = str(body.get("method") or "bank").strip()
+    if method not in ("bank", "cash", "card", "other"):
+        raise ApiError(400, "Способ возврата: банк, наличные, карта или другое")
+    comment = str(body.get("comment") or "").strip()
+    if len(comment) > 500:
+        raise ApiError(400, "Комментарий не должен превышать 500 символов")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint = hashlib.sha256(json.dumps({
+        "advance_id": int(advance["id"]), "refund_date": refund_date,
+        "amount_kop": amount_kop, "method": method, "comment": comment,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        current = _customer_advance_row(conn, user, aid)
+        project = _customer_advance_project(conn, user, current["project_id"])
+        existing = conn.execute(
+            "SELECT * FROM customer_advance_refunds WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["created_by"] != user["id"] or existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого возврата")
+            h.send_json({"id": existing["id"], "idempotent": True,
+                         "available_kop": _advance_available_kop(conn, current["id"])})
+            return
+        available = _advance_available_kop(conn, current["id"])
+        if amount_kop > available:
+            raise ApiError(400, "Сумма возврата превышает незачтённый остаток аванса")
+        cur = conn.execute(
+            "INSERT INTO customer_advance_refunds (company_id, project_id, advance_id, refund_date, "
+            "amount_kop, method, comment, created_by, created_by_name, created_at, request_id, "
+            "request_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], current["id"], refund_date, amount_kop, method,
+             comment, user["id"], user.get("name", ""), now_iso(), request_id, fingerprint))
+        log_audit(conn, user, "customer_advance_refunded", "customer_advance", current["id"],
+                  f"Возвращено заказчику {fmt_money(amount_kop)}",
+                  project_id=project["id"])
+    h.send_json({"id": cur.lastrowid, "available_kop": available - amount_kop}, status=201)
+
+
 @route("POST", r"/api/documents/(?P<did>\d+)/void")
 def void_document(h, conn, did):
     user = h.require_user(conn, "owner")
