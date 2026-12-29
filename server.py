@@ -900,6 +900,11 @@ def _migration_007_stock_inventory_adjustments(conn):
             CHECK (
                 known_cost_delta_kop IS NOT NULL
                 OR unknown_qty_delta_milli = qty_delta_milli
+            ),
+            CHECK (
+                known_cost_delta_kop IS NULL
+                OR (qty_delta_milli > 0 AND known_cost_delta_kop >= 0)
+                OR (qty_delta_milli < 0 AND known_cost_delta_kop <= 0)
             )
         )
     """)
@@ -6574,6 +6579,7 @@ def create_stock_inventory_adjustment(h, conn, pid, mid):
             unknown_delta = -int(allocation["unknown_qty_milli"])
             cost_delta = (-int(allocation["cost_total_kop"])
                           if allocation["known_qty_milli"] > 0 else None)
+        event_at = now_iso()
         cur = conn.execute(
             "INSERT INTO stock_inventory_adjustments "
             "(company_id, project_id, material_id, balance_before_milli, counted_qty_milli, "
@@ -6582,11 +6588,11 @@ def create_stock_inventory_adjustment(h, conn, pid, mid):
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], project["id"], material["id"], balance_before,
              counted_qty, delta, cost_delta, unknown_delta, reason, comment,
-             request_id, fingerprint, user["id"], str(user.get("name") or ""), now_iso()))
+             request_id, fingerprint, user["id"], str(user.get("name") or ""), event_at))
         _append_stock_cost_event(
             conn, user, project["id"], material["id"], "inventory_adjustment",
             delta, unknown_delta, cost_delta, "stock_inventory_adjustment",
-            cur.lastrowid, now_iso(), reason + (": " + comment if comment else ""))
+            cur.lastrowid, event_at, reason + (": " + comment if comment else ""))
         log_audit(
             conn, user, "stock_inventory_adjusted", "material", material["id"],
             f"{material['name']}: {fmt_qty(balance_before)} → {fmt_qty(counted_qty)} "
