@@ -195,7 +195,7 @@ class StockTransferTests(unittest.TestCase):
 
         legacy_status, legacy_issue = self.owner.json(
             "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
-                "move_type": "out", "qty": "1", "issued_to_user_id": 1,
+                "move_type": "out", "qty": "2", "issued_to_user_id": 1,
                 "request_id": "cost-legacy-issue-01",
             })
         self.assertEqual(legacy_status, 201, legacy_issue)
