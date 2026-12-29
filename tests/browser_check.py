@@ -892,6 +892,15 @@ def main():
                    "карточка счёта отдельно показывает прогресс оплаты, акт не маскируется под счёт")
             expect(owner.locator(".document-payment-track").get_attribute("aria-valuenow") == "0",
                    "неоплаченный счёт доступен вспомогательным технологиям с корректным прогрессом 0%")
+            owner.click("[data-pay]")
+            owner.wait_for_selector("#pay-form")
+            expect(owner.input_value('#pay-form input[name="amount"]') == "50400,00",
+                   "форма оплаты сразу предлагает точную сумму непогашенного остатка")
+            expect(bool(owner.input_value('#pay-form input[name="paid_date"]')),
+                   "дата платежа автоматически заполнена локальной датой")
+            owner.click("#pay-cancel")
+            expect(owner.locator(".overlay").count() == 0,
+                   "форму оплаты можно закрыть без создания платежа")
             expect(owner.locator("#doc-btn").is_disabled(),
                    "повторное выставление недоступно: всё принятое уже выставлено")
             restored_price = owner.evaluate("""async () => {
