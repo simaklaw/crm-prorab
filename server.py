@@ -792,12 +792,88 @@ def _migration_005_session_token_hash(conn):
     conn.execute("ALTER TABLE sessions_new RENAME TO sessions")
 
 
+def _migration_006_stock_cost_events(conn):
+    """Create the append-only cost-event ledger; existing stock history is not guessed/backfilled."""
+    conn.execute("""
+        CREATE TABLE stock_cost_events (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            material_id INTEGER NOT NULL REFERENCES materials(id),
+            event_type TEXT NOT NULL CHECK (event_type IN (
+                'opening_unknown', 'receipt', 'issue', 'return',
+                'transfer_out', 'transfer_in', 'freight_adjustment',
+                'inventory_adjustment', 'reversal'
+            )),
+            qty_delta_milli INTEGER NOT NULL DEFAULT 0,
+            unknown_qty_delta_milli INTEGER NOT NULL DEFAULT 0,
+            cost_delta_kop INTEGER,
+            effective_at TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            source_id INTEGER NOT NULL CHECK (source_id > 0),
+            related_event_id INTEGER REFERENCES stock_cost_events(id),
+            request_key TEXT NOT NULL,
+            actor_id INTEGER REFERENCES users(id),
+            actor_name_snapshot TEXT NOT NULL DEFAULT '',
+            comment TEXT NOT NULL DEFAULT '',
+            CHECK (
+                unknown_qty_delta_milli = 0
+                OR (
+                    qty_delta_milli > 0
+                    AND unknown_qty_delta_milli > 0
+                    AND unknown_qty_delta_milli <= qty_delta_milli
+                )
+                OR (
+                    qty_delta_milli < 0
+                    AND unknown_qty_delta_milli < 0
+                    AND unknown_qty_delta_milli >= qty_delta_milli
+                )
+            ),
+            CHECK (
+                cost_delta_kop IS NOT NULL
+                OR qty_delta_milli = unknown_qty_delta_milli
+            ),
+            UNIQUE(company_id, request_key),
+            UNIQUE(company_id, material_id, source_type, source_id, event_type)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX ix_stock_cost_events_replay
+        ON stock_cost_events(company_id, material_id, effective_at, id)
+    """)
+    conn.execute("""
+        CREATE INDEX ix_stock_cost_events_source
+        ON stock_cost_events(company_id, source_type, source_id)
+    """)
+    conn.execute("""
+        CREATE TRIGGER trg_stock_cost_events_no_update
+        BEFORE UPDATE ON stock_cost_events
+        BEGIN SELECT RAISE(ABORT, 'STOCK_COST_EVENT_IMMUTABLE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER trg_stock_cost_events_no_delete
+        BEFORE DELETE ON stock_cost_events
+        BEGIN SELECT RAISE(ABORT, 'STOCK_COST_EVENT_IMMUTABLE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER trg_stock_cost_events_no_archived_insert
+        BEFORE INSERT ON stock_cost_events
+        WHEN EXISTS (
+            SELECT 1 FROM projects
+            WHERE id=NEW.project_id AND company_id=NEW.company_id AND archived_at IS NOT NULL
+        )
+        BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END
+    """)
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
     (3, "customer_advance_ledger", _migration_003_customer_advance_ledger),
     (4, "customer_advance_allocation_reversals", _migration_004_customer_advance_allocation_reversals),
     (5, "session_token_hash", _migration_005_session_token_hash),
+    (6, "stock_cost_events", _migration_006_stock_cost_events),
 ]
 
 
