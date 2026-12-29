@@ -2968,12 +2968,7 @@ def _advance_available_kop(conn, advance_id):
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/payment-ledger")
-def project_payment_ledger(h, conn, pid):
-    user = h.require_user(conn, "owner")
-    project = _customer_advance_project(conn, user, pid, allow_archived=True)
-    company_id = int(user["company_id"])
-    project_id = int(project["id"])
-    rows = []
+def _project_payment_ledger_payload(conn, company_id, project_id):
 
     for row in conn.execute(
             "SELECT ip.id, ip.paid_date event_date, ip.amount_kop, ip.method, ip.comment, "
@@ -3062,7 +3057,14 @@ def project_payment_ledger(h, conn, pid):
     allocation_net = sum(r["amount_kop"] for r in rows
                          if r["event_type"] in ("advance_allocation", "allocation_reversal"))
     cash_received = direct_paid + advance_received
-    h.send_json({
+    rows.sort(key=lambda item: (item["event_date"], item["event_id"]), reverse=True)
+    direct_paid = sum(r["amount_kop"] for r in rows if r["event_type"] == "direct_payment")
+    advance_received = sum(r["amount_kop"] for r in rows if r["event_type"] == "advance_received")
+    advance_refunded = -sum(r["amount_kop"] for r in rows if r["event_type"] == "advance_refund")
+    allocation_net = sum(r["amount_kop"] for r in rows
+                         if r["event_type"] in ("advance_allocation", "allocation_reversal"))
+    cash_received = direct_paid + advance_received
+    return {
         "rows": rows,
         "totals": {
             "direct_paid_kop": direct_paid,
@@ -3073,7 +3075,78 @@ def project_payment_ledger(h, conn, pid):
             "advance_allocated_net_kop": allocation_net,
             "invoice_applied_kop": direct_paid + allocation_net,
         },
-    })
+    }
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/payment-ledger")
+def project_payment_ledger(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _customer_advance_project(conn, user, pid, allow_archived=True)
+    payload = _project_payment_ledger_payload(
+        conn, int(user["company_id"]), int(project["id"]))
+    h.send_json(payload)
+
+
+def _csv_safe_text(value):
+    text = str(value or "")
+    if text.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + text
+    return text
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/payment-ledger/export\.csv")
+def export_project_payment_ledger(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _customer_advance_project(conn, user, pid, allow_archived=True)
+    payload = _project_payment_ledger_payload(
+        conn, int(user["company_id"]), int(project["id"]))
+    query = parse_qs(urlparse(h.path).query)
+    date_from = (query.get("from") or [""])[0].strip()
+    date_to = (query.get("to") or [""])[0].strip()
+    for label, value in (("Начальная дата", date_from), ("Конечная дата", date_to)):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise ApiError(400, f"{label} должна быть в формате ГГГГ-ММ-ДД")
+    if date_from and date_to and date_from > date_to:
+        raise ApiError(400, "Начальная дата не может быть позже конечной")
+    rows = [row for row in payload["rows"]
+            if (not date_from or row["event_date"] >= date_from)
+            and (not date_to or row["event_date"] <= date_to)]
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, delimiter=";", lineterminator="\\r\\n")
+    writer.writerow([
+        "Дата", "Операция", "Тип события", "Документ", "Аванс №",
+        "Денежное движение", "Способ оплаты", "Сумма, ₽",
+        "Комментарий", "Оформил", "ID события",
+    ])
+    method_labels = {"bank": "Банк", "cash": "Наличные", "card": "Карта", "other": "Другое"}
+    for row in rows:
+        amount = int(row["amount_kop"])
+        sign = "-" if amount < 0 else ""
+        rub, kop = divmod(abs(amount), 100)
+        writer.writerow([
+            row["event_date"], _csv_safe_text(row["event_label"]),
+            row["event_type"],
+            _csv_safe_text(("Счёт " + str(row["invoice_number"])) if row["invoice_number"] else ""),
+            row["advance_id"] or "",
+            "Да" if row["cash_flow"] else "Нет",
+            method_labels.get(row["method"], row["method"] or ""),
+            f"{sign}{rub},{kop:02d}",
+            _csv_safe_text(row["comment"]), _csv_safe_text(row["actor_name"]),
+            _csv_safe_text(row["event_id"]),
+        ])
+    data = buf.getvalue().encode("utf-8-sig")
+    h.send_response(200)
+    h.send_header("Content-Type", "text/csv; charset=utf-8")
+    h.send_header("Content-Disposition",
+                  f'attachment; filename="payment-ledger-{project["id"]}.csv"')
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/customer-advances")
