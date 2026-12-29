@@ -4545,7 +4545,9 @@ def _build_m29_working_xlsx(project, company, period_start, period_end, reports,
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 30
     warning_text = ("Рабочая аналитическая форма CRM. Основание — принятые отчёты прорабов и снимки "
-                    "нормативов/фактического расхода. Выдачи М-11 не используются как расход.")
+                    "нормативов/фактического расхода. Выдачи М-11 не используются как расход. "
+                    "Положительное отклонение означает перерасход, отрицательное — экономию. "
+                    "Норматив рассчитан на сданный объём; принятый объём показан отдельно.")
     if warnings:
         warning_text += " НЕПОЛНОТА ДАННЫХ: " + " ".join(warnings)
     ws.merge_cells("A2:L2")
