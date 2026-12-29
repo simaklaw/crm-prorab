@@ -475,6 +475,7 @@ async function renderProject(pid) {
     ["plans", "Чертежи и дефекты"],
     ["shifts", "Смены и время"],
     ["stock", "Склад"],
+    ["expenses", "Прямые расходы"],
     ["reports", `Отчёты (${pendingReports} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
   ];
@@ -565,6 +566,8 @@ async function renderProject(pid) {
       <div class="stat card"><span class="muted">Принято, но не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Долг по счетам</span><b>${money(data.debt_kop || 0)}</b></div>
+      <div class="stat card"><span class="muted">Прямые расходы</span><b>${money(data.project_expenses_total_kop || 0)}</b>
+        <span class="muted small">Отдельно от закупок, склада и оплат счетов</span></div>
       <div class="stat card"><span class="muted">Отклонение ставок к приёмке</span><b>${money(data.billing_variance_kop || 0)}</b>
         <span class="muted small">По действующим счетам; плюс — выше ставки приёмки, минус — ниже</span></div>
     </div>
@@ -608,6 +611,7 @@ async function renderProject(pid) {
   if (state.tab === "plans") renderPlansTab(body, data);
   if (state.tab === "shifts") renderShiftsTab(body, data);
   if (state.tab === "stock") renderStockTab(body, data);
+  if (state.tab === "expenses") renderProjectExpensesTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
   if (p.archived_at) {
@@ -1237,6 +1241,132 @@ function renderReportsTab(body, data) {
 }
 
 /* ---------- документы ---------- */
+
+function renderProjectExpensesTab(body, data) {
+  const pid = data.project.id;
+  const expenses = data.project_expenses || [];
+  const active = expenses.filter(x => x.status === "active");
+  const voided = expenses.filter(x => x.status === "voided");
+  const total = active.reduce((sum, x) => sum + Number(x.amount_kop || 0), 0);
+  const methods = { bank: "Банк", cash: "Наличные", card: "Карта", other: "Другое" };
+  body.innerHTML = `
+    <div class="toolbar-row">
+      <div><h3 style="margin:0">Прямые расходы объекта</h3>
+        <p class="muted small">Активных записей: ${active.length} · аннулировано: ${voided.length}</p></div>
+      <div class="actions"><b>${money(total)}</b>
+        <button class="btn btn-primary btn-sm" id="project-expense-add">Добавить расход</button></div>
+    </div>
+    <div class="card">
+      <p class="muted small" style="margin-top:0"><b>Что сюда вносить:</b> аренда техники, топливо для работ, проживание, связь, мелкие хозяйственные и прочие расходы непосредственно по объекту.</p>
+      <p class="muted small"><b>Не дублируйте:</b> закупку материалов, доставку закупок и складские движения — они уже учитываются в снабжении; оплату выставленного счёта — во вкладке «Акты и счета». Эта ведомость не меняет суммы счетов, оплат и складских остатков.</p>
+    </div>
+    ${expenses.length ? expenses.map(x => `
+      <div class="card doc-row">
+        <div>
+          <b>${esc(x.category)}</b> ${x.status === "voided" ? badge("Аннулирован", "b-bad") : badge("Учтён", "b-ok")}
+          <div class="muted small">${fmtDate(x.expense_date)} · ${money(x.amount_kop)} · ${esc(methods[x.method] || x.method)}</div>
+          ${x.payee ? `<div class="muted small">Получатель: ${esc(x.payee)}</div>` : ""}
+          ${x.comment ? `<div class="small">${esc(x.comment)}</div>` : ""}
+          <div class="muted small">Внёс: ${esc(x.created_by_name || "Пользователь")} · ${fmtDate(x.created_at)}</div>
+          ${x.status === "voided" ? `<div class="muted small">Причина аннулирования: ${esc(x.void_reason || "—")} · ${fmtDate(x.voided_at)}</div>` : ""}
+        </div>
+        ${x.status === "active" ? `<button class="btn btn-ghost btn-sm" data-expense-void="${x.id}">Аннулировать</button>` : ""}
+      </div>`).join("") : `
+      <div class="card empty"><h3>Прямых расходов пока нет</h3>
+        <p>Добавьте только те расходы, которые не отражены в закупках, складском учёте или оплатах по счетам.</p></div>`}
+    `;
+  const add = body.querySelector("#project-expense-add");
+  if (add) add.onclick = () => openProjectExpenseModal(data);
+  body.querySelectorAll("[data-expense-void]").forEach(button => {
+    button.onclick = () => openProjectExpenseVoidModal(pid, Number(button.dataset.expenseVoid));
+  });
+}
+
+
+function openProjectExpenseModal(data) {
+  const pid = data.project.id;
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() :
+    String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  const m = openModal(`
+    <h2>Прямой расход объекта</h2>
+    <p class="muted small">Записывайте расходы, которые не прошли через закупки, склад или оплату счёта.</p>
+    <div id="project-expense-error"></div>
+    <form id="project-expense-form">
+      <label>Дата расхода<input name="expense_date" type="date" required></label>
+      <label>Категория<select name="category" required>
+        <option value="Аренда техники">Аренда техники</option>
+        <option value="Топливо и эксплуатация">Топливо и эксплуатация</option>
+        <option value="Проживание и командировки">Проживание и командировки</option>
+        <option value="Связь и административные">Связь и административные</option>
+        <option value="Хозяйственные расходы">Хозяйственные расходы</option>
+        <option value="Прочее">Прочее</option>
+      </select></label>
+      <label>Получатель / контрагент<input name="payee" maxlength="160" placeholder="Организация или физическое лицо"></label>
+      <label>Сумма, ₽<input name="amount" inputmode="decimal" placeholder="Например, 12500,00" required></label>
+      <label>Способ оплаты<select name="method">
+        <option value="bank">Банк</option><option value="cash">Наличные</option>
+        <option value="card">Карта</option><option value="other">Другое</option>
+      </select></label>
+      <label>Назначение / комментарий<textarea name="comment" rows="3" maxlength="1000" placeholder="Что оплачено и для каких работ"></textarea></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="project-expense-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сохранить расход</button></div>
+    </form>`);
+  const form = m.querySelector("#project-expense-form");
+  form.elements.expense_date.value = new Date().toISOString().slice(0, 10);
+  m.querySelector("#project-expense-cancel").onclick = closeModal;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    busy(button, true);
+    try {
+      await api(`/api/projects/${pid}/expenses`, { method: "POST", body: {
+        expense_date: form.elements.expense_date.value,
+        category: form.elements.category.value,
+        payee: form.elements.payee.value,
+        amount: form.elements.amount.value,
+        method: form.elements.method.value,
+        comment: form.elements.comment.value,
+        request_id: requestId,
+      }});
+      closeModal(); toast("Прямой расход сохранён");
+      await renderProject(pid);
+    } catch (err) {
+      busy(button, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
+}
+
+
+function openProjectExpenseVoidModal(pid, expenseId) {
+  const m = openModal(`
+    <h2>Аннулировать расход</h2>
+    <p class="muted small">Запись останется в истории, но перестанет учитываться в сумме прямых расходов.</p>
+    <div id="project-expense-void-error"></div>
+    <form id="project-expense-void-form">
+      <label>Причина аннулирования<textarea name="reason" rows="3" maxlength="500" required></textarea></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="project-expense-void-cancel">Отмена</button>
+        <button type="submit" class="btn btn-bad">Аннулировать</button></div>
+    </form>`);
+  const form = m.querySelector("#project-expense-void-form");
+  m.querySelector("#project-expense-void-cancel").onclick = closeModal;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    busy(button, true);
+    try {
+      await api(`/api/project-expenses/${expenseId}/void`, {
+        method: "POST", body: { reason: form.elements.reason.value },
+      });
+      closeModal(); toast("Расход аннулирован");
+      await renderProject(pid);
+    } catch (err) {
+      busy(button, false);
+      setBanner(m, err.message + " Введённые поля сохранены.");
+    }
+  };
+}
+
 
 function renderDocsTab(body, data) {
   const billable = data.reports.filter(r =>
