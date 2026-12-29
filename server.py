@@ -3157,7 +3157,7 @@ def create_executive_document(h, conn, pid):
     h.send_json({"document": _executive_document_payload(row), "idempotent": False}, status=201)
 
 
-@route("GET", r"/api/executive-documents/(?P<did>\\d+)/versions")
+@route("GET", r"/api/executive-documents/(?P<did>\d+)/versions")
 def list_executive_document_versions(h, conn, did):
     user = h.require_user(conn, "owner")
     row = _executive_document_row(conn, user, did)
