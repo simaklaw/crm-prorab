@@ -963,7 +963,7 @@ def main():
             expect(history_seed["status"] == 201, "для истории зарегистрирована отдельная прямая оплата")
             owner.click('[data-payment-history]')
             owner.wait_for_function("() => document.querySelector('.document-payment-history:not([hidden])')?.innerText.includes('Платёж E2E')")
-            history_text = owner.locator('.document-payment-history').inner_text().replace("\\u00a0", " ")
+            history_text = owner.locator('.document-payment-history').inner_text().replace("\u00a0", " ")
             expect("Прямые оплаты" in history_text and "1 250,00" in history_text
                    and "Платёж E2E" in history_text, "история отдельно показывает прямой платёж, дату и комментарий")
             expect("Зачёты авансов" in history_text and "500,00" in history_text
