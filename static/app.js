@@ -3095,13 +3095,14 @@ function openForemanChangeOrderModal(pid) {
     '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="foreman-co-cancel">Отмена</button>' +
     '<button type="submit" class="btn btn-primary">Отправить владельцу</button></div></form>');
   m.querySelector('#foreman-co-cancel').onclick = closeModal;
+  const requestId = 'co-' + Date.now() + '-' + Math.random().toString(36).slice(2,10);
   const form = m.querySelector('#foreman-co-form');
   form.onsubmit = async event => {
     event.preventDefault();
     const button = form.querySelector('[type=submit]'); busy(button, true, 'Отправляем…');
     try {
       await api('/api/projects/' + pid + '/change-orders', {method:'POST', body:{
-        request_id:'co-' + Date.now() + '-' + Math.random().toString(36).slice(2,10),
+        request_id:requestId,
         description:form.elements.description.value, unit:form.elements.unit.value,
         qty:form.elements.qty.value, comment:form.elements.comment.value
       }});
