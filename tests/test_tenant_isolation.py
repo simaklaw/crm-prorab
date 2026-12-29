@@ -2402,5 +2402,28 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertIn(b"tenant two private document", payload)
 
 
+    def test_change_order_endpoints_are_tenant_scoped(self):
+        status, created = self.foreman2.json("POST",
+            f"/api/projects/{self.project2_id}/change-orders", {
+                "request_id": "tenant-change-order-001",
+                "description": "Работа второй компании",
+                "unit": "м2", "qty": "3", "comment": "Только для tenant 2",
+            })
+        self.assertEqual(status, 201, created)
+        change_order_id = created["id"]
+        self.assertEqual(self.owner2.json("GET",
+            f"/api/projects/{self.project2_id}/change-orders")[0], 200)
+        self.assertEqual(self.owner1.json("GET",
+            f"/api/projects/{self.project2_id}/change-orders")[0], 404)
+        status, result = self.owner1.json("POST",
+            f"/api/change-orders/{change_order_id}/decision", {
+                "action": "reject", "comment": "Чужой объект",
+            })
+        self.assertEqual(status, 404, result)
+        rows = self.owner2.json("GET",
+            f"/api/projects/{self.project2_id}/change-orders")[1]["change_orders"]
+        self.assertEqual(next(row for row in rows if row["id"] == change_order_id)["status"], "pending")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
