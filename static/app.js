@@ -2962,6 +2962,11 @@ function openDocumentsModal(data, billable) {
     Ставка и объём фиксируются в документе. Акт и счёт создаются одной транзакцией.</p>
     <div id="doc-err"></div>
     <form id="doc-form">
+      <div class="document-period-fields">
+        <label>Отчётный период с<input type="date" name="period_start"></label>
+        <label>по<input type="date" name="period_end"></label>
+      </div>
+      <p class="muted small">Период сохраняется в акте и переносится в рабочую форму КС-2.</p>
       ${billable.map(r => {
         const remain = r.accepted_milli - r.invoiced_milli;
         const rateKop = r.accepted_price_kop ?? r.price_kop;
@@ -2993,7 +2998,9 @@ function openDocumentsModal(data, billable) {
     busy(btn, true, "Создаём документы…");
     try {
       const res = await api(`/api/projects/${pid}/documents`, { method: "POST",
-        body: { request_id: requestId, lines } });
+        body: { request_id: requestId, lines,
+          period_start: f.elements.period_start.value,
+          period_end: f.elements.period_end.value } });
       closeModal();
       toast(res.idempotent ? res.message
         : `Созданы ${res.documents.map(d => d.number).join(" и ")} на ${money(res.documents[0].total_kop)}`);
