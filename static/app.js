@@ -1820,7 +1820,7 @@ function bindPaymentLedgerFilters(panel, rows, projectId) {
     const params = new URLSearchParams();
     if (from.value) params.set("from", from.value);
     if (to.value) params.set("to", to.value);
-    exportLink.href = `/api/projects/${Number(projectId)}/payment-ledger/export.csv${params.size ? "?" + params.toString() : ""}`;
+    exportLink.href = `/api/projects/${Number(projectId)}/payment-ledger/export.csv${params.toString() ? "?" + params.toString() : ""}`;
   };
   [from, to, type].forEach(control => control.addEventListener("change", render));
 }
