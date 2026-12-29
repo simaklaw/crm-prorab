@@ -360,6 +360,101 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 403)
 
 
+
+
+    def test_construction_journal_working_registry_roles_idempotency_and_immutable_entries(self):
+        suffix = str(time.time_ns())[-10:]
+        payload = {
+            "journal_number": "ОЖР-" + suffix,
+            "construction_type": "construction",
+            "start_date": "2026-12-01",
+            "permit_number": "25-ВЛ-001",
+            "permit_date": "2026-11-20",
+            "parties": {
+                "developer": {"organization": "ООО Заказчик", "representative": "Петров П.П.",
+                              "position": "Директор", "authority": "Устав"},
+                "construction_organization": {"organization": "ООО Подрядчик",
+                    "representative": "Иванов И.И.", "position": "Начальник участка",
+                    "authority": "Приказ № 5"},
+            },
+            "request_id": "journal-" + suffix,
+        }
+        st, created = self.owner.json("POST", "/api/projects/1/construction-journals", payload)
+        self.assertEqual(st, 201, created)
+        journal = created["journal"]
+        self.assertEqual(journal["mode"], "paper_working")
+        self.assertEqual(journal["mode_label"], "Рабочий реестр / бумажная заготовка")
+        st, duplicate = self.owner.json("POST", "/api/projects/1/construction-journals", payload)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        st, listed = self.foreman.json("GET", "/api/projects/1/construction-journals")
+        self.assertEqual(st, 200, listed)
+        self.assertTrue(any(x["id"] == journal["id"] for x in listed["journals"]))
+
+        staff = {"section_no": 1, "entry_date": "2026-12-01",
+                 "request_id": "staff-" + suffix,
+                 "payload": {"organization": "ООО Подрядчик", "person_name": "Сидоров С.С.",
+                    "position": "Прораб", "work_type": "Общестроительные работы",
+                    "start_date": "2026-12-01"}}
+        st, entry = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", staff)
+        self.assertEqual(st, 201, entry)
+        self.assertEqual(entry["entry"]["section_no"], 1)
+        st, duplicate_entry = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", staff)
+        self.assertEqual(st, 200, duplicate_entry)
+        self.assertTrue(duplicate_entry["idempotent"])
+
+        work = {"section_no": 3, "entry_date": "2026-12-02",
+                "request_id": "work-" + suffix,
+                "payload": {"conditions": "Работа в дневную смену",
+                    "work_name": "Армирование фундаментной плиты",
+                    "work_location": "Оси 1–4, отметка -3.200",
+                    "method": "По ППР", "materials": "Арматура А500С"}}
+        st, work_entry = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", work)
+        self.assertEqual(st, 201, work_entry)
+
+        forbidden = {**work, "section_no": 4, "request_id": "control-" + suffix}
+        st, error = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", forbidden)
+        self.assertEqual(st, 403, error)
+        forbidden = {**work, "section_no": 6, "request_id": "state-" + suffix}
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", forbidden)
+        self.assertEqual(st, 403, error)
+
+        correction = {**work, "request_id": "correct-" + suffix,
+                      "correction_of_id": work_entry["entry"]["id"],
+                      "correction_reason": "Уточнено место выполнения",
+                      "payload": {**work["payload"], "work_location": "Оси 1–5, отметка -3.200"}}
+        st, corrected = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", correction)
+        self.assertEqual(st, 201, corrected)
+        self.assertEqual(corrected["entry"]["correction_of_id"], work_entry["entry"]["id"])
+
+        st, refreshed = self.foreman.json("GET", "/api/projects/1/construction-journals")
+        self.assertEqual(st, 200, refreshed)
+        stored = next(x for x in refreshed["journals"] if x["id"] == journal["id"])
+        self.assertEqual(stored["sections"]["1"], 1)
+        self.assertEqual(stored["sections"]["3"], 2)
+        conn = server.connect()
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE construction_journal_entries SET correction_reason='rewrite' WHERE id=?",
+                             (work_entry["entry"]["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("DELETE FROM construction_journal_entries WHERE id=?",
+                             (work_entry["entry"]["id"],))
+        finally:
+            conn.close()
+
+        invalid = {**payload, "request_id": "journalbad-" + suffix,
+                   "journal_number": "ОЖР-BAD-" + suffix, "end_date": "2026-11-30"}
+        st, error = self.owner.json("POST", "/api/projects/1/construction-journals", invalid)
+        self.assertEqual(st, 400, error)
+
+
     def _accepted_report_and_docs(self, suffix, period_start=None, period_end=None):
         """Создаёт позицию сметы, задачу, отчёт 10 шт по 100 ₽ и принимает; возвращает (report_id, doc_ids)."""
         st, data = self.owner.json("POST", "/api/projects/1/estimate/manual", {
@@ -1003,7 +1098,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 10)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 11)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
