@@ -226,9 +226,16 @@ class V5Test(unittest.TestCase):
         self.assertEqual(sheet.cell(total_row, 4).value, (baseline + 200000) / 100)
         self.assertEqual(sheet.cell(total_row, 5).value, (baseline_period + 200000) / 100)
         source = workbook["Источник данных"]
-        self.assertEqual(source["B2"].value, act["id"])
-        self.assertEqual(source["B3"].value, next(d["id"] for d in second_docs if d["kind"] == "act"))
-        self.assertEqual(source["B5"].value, "Да")
+        second_act_id = next(d["id"] for d in second_docs if d["kind"] == "act")
+        first_source_row = next(row for row in range(2, source.max_row + 1)
+                                if source.cell(row, 1).value == act["id"])
+        second_source_row = next(row for row in range(2, source.max_row + 1)
+                                 if source.cell(row, 1).value == second_act_id)
+        self.assertEqual(source.cell(first_source_row, 2).value, act["number"])
+        self.assertTrue(source.cell(second_source_row, 2).value.startswith("АКТ-"))
+        completeness_row = next(row for row in range(1, source.max_row + 1)
+                                 if source.cell(row, 1).value == "История полная по периодам")
+        self.assertEqual(source.cell(completeness_row, 2).value, "Да")
 
         invoice = next(d for d in first_docs if d["kind"] == "invoice")
         status, error = self.owner.json("GET", f"/api/documents/{invoice['id']}/ks3.xlsx")
@@ -266,7 +273,9 @@ class V5Test(unittest.TestCase):
         self.assertIsNone(sheet.cell(total_row, 4).value)
         self.assertEqual(sheet.cell(total_row, 5).value, (baseline_period + 100000) / 100)
         source = workbook["Источник данных"]
-        self.assertEqual(source["B5"].value, "Нет")
+        completeness_row = next(row for row in range(1, source.max_row + 1)
+                                 if source.cell(row, 1).value == "История полная по периодам")
+        self.assertEqual(source.cell(completeness_row, 2).value, "Нет")
 
     def test_m11_export_uses_issue_snapshots_and_is_scoped_to_recipient(self):
         import openpyxl
