@@ -3,8 +3,8 @@
 Дата среза: 30.12.2026
 Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
 Ветка: `main`  
-Последний проверенный кодовый коммит перед этим документационным обновлением: `937359e` — `docs: review external tooling and normative codes`.
-CI для него: [52557491275](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491275) — success; Pages workflow [52557491264](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491264), попытка 3 — success. Сайт https://simakmuslim-source.github.io/crm-prorab/ отвечает HTTP 200.
+Последний проверенный кодовый коммит перед этим документальным обновлением: `fd5af4e` — `fix(journal): clarify signature confirmation limits`.
+Полный CI для него: [52562369541](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52562369541) — success (Python 3.11/3.12/3.13 и Browser E2E). Последний Pages deploy [52559117495](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52559117495) — success; сайт https://simakmuslim-source.github.io/crm-prorab/ проверен и отвечает HTTP 200.
 
 Документ предназначен для передачи проекта следующему ИИ-разработчику. Это не просто описание продукта: ниже зафиксированы текущая архитектура, уже реализованные функции, проверенное состояние, финансовые и юридические ограничения, открытые задачи и рекомендуемый порядок продолжения.
 
@@ -33,9 +33,9 @@ CI для него: [52557491275](https://github.com/simakmuslim-source/crm-pror
 
 ## 2. Состояние репозитория и проверка
 
-Последний проверенный кодовый коммит перед текущим документационным обновлением: `937359e` — `docs: review external tooling and normative codes`.
+Последний проверенный кодовый коммит перед текущим документальным обновлением: `fd5af4e` — `fix(journal): clarify signature confirmation limits`.
 
-Полный CI для него: [52557491275](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491275) — success (Python 3.11/3.12/3.13 и Browser E2E). Кодовый коммит с миграцией 13 `760b348` отдельно проверен полным CI run [52556806546](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52556806546) — success.
+Полный CI для него: [52562369541](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52562369541) — success (Python 3.11/3.12/3.13 и Browser E2E). Кодовый коммит с миграцией 13 `760b348` отдельно проверен полным CI run [52556806546](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52556806546) — success.
 
 GitHub Pages был восстановлен без изменения workflow или содержимого сайта. В run [52557491264](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491264) первая попытка упала при получении метаданных artifact; первый rerun создал в том же run два одноимённых `github-pages`, из-за чего deploy-pages отказал с `Multiple artifacts named "github-pages"`. Удалены только эти два пересоздаваемых artifact данного run; попытка 3 создала один свежий artifact и deploy завершился success. Сейчас в run один artifact `github-pages`; URL https://simakmuslim-source.github.io/crm-prorab/ возвращает HTTP 200 и отдаёт HTML страницы.
 
@@ -218,16 +218,15 @@ UI:
 - текст/порядок: https://docs.cntd.ru/document/1300344127
 - срок действия, указанный в приказе: с 01.09.2023 по 01.09.2029.
 
-Официальная страница XML-схемы, на которую ссылается приказ/разъяснения:
-https://minstroyrf.gov.ru/docs/314139/
+Официальная карточка XML-схемы: https://minstroyrf.gov.ru/tim/xml-skhemy/obshchiy-zhurnal-rabot/c13_4/ . Официальный реестр `Реестр С (18.11.2026).xlsx` подтверждает для С13 «Общий журнал работ»: C13.4 (версия 4.0) опубликована 09.09.2025, вступила в силу 09.12.2025, дата окончания действия не указана; C13.3 завершила действие 09.12.2025. Реестр: https://minstroyrf.gov.ru/upload/iblock/678/b7gvo2kogkzafwhgosgq829b2all0yrh/%D0%A0%D0%B5%D0%B5%D1%81%D1%82%D1%80%20%D0%A1%20%2818.11.2026%29.xlsx .
 
-Актуальная опубликованная версия (проверено 29.12.2026): страница https://minstroyrf.gov.ru/tim/xml-skhemy/obshchiy-zhurnal-rabot/c13_4/ — комплект от 09.09.2025 (ZIP по официальной ссылке на upload minstroyrf.gov.ru). Сторонний официальный региональный источник (Главгосэкспертиза РТ) сообщает, что схемы вступили в силу 09.12.2025. **Сам архив XSD скачать не удалось**: сайт Минстроя недоступен из sandbox (TLS-ошибки) и из GitHub Actions runner (timeout; временный workflow fetch-ozhr-schema отменён, run 52524903829 cancelled, файл удалён в 4d01658). Не выдумывать содержимое схемы, пока архив не получен из первоисточника.
+Прямая официальная ссылка на комплект: https://minstroyrf.gov.ru/upload/iblock/723/fe35me5lx1pop39xw3zw5lgid2shx0t9/%D0%9E%D0%B1%D1%89%D0%B8%D0%B8%CC%86%20%D0%B6%D1%83%D1%80%D0%BD%D0%B0%D0%BB%20%D1%80%D0%B0%D0%B1%D0%BE%D1%82.zip . **Бинарный архив XSD скачать не удалось**: соединения с Minstroy завершались TLS/connection errors или timeout. Состав ZIP, зависимости `include/import` и SHA-256 неизвестны; никакие XSD не добавлены в репозиторий, production XML не реализован. Не выдумывать структуру схемы.
 
 Важная техническая находка для следующего агента:
 - В публичных материалах упоминается ранний комплект из семи файлов: `GeneralWorkJournal.xsd`, `Participants.xsd`, `BuildingParticipants.xsd`, `BuildingInfo.xsd`, `WorkInfo.xsd`, `sk5111.xsd`, `gsn35.xsd`.
 - Публикация технического обзора сообщает о версии XML-схемы 4.0, состоящей из десяти XSD-файлов, где дополнительно есть `generalWorkJournalTitlePage.xsd`, `idDesignerSupervisionRepresentative.xsd`, `idConstructionControlRepresentatives.xsd`.
 - Эти сведения являются указателем для поиска, а не заменой официального файла. Не использовать старый набор семи XSD и не собирать XML по пересказу.
-- Страница Минстроя https://minstroyrf.gov.ru/docs/314139/ не открылась через доступный web-инструмент в ходе этой сессии. Нужно получить именно текущий комплект XSD с официальной страницы/официального вложения, записать дату публикации, версию и контрольные SHA-256 всех файлов, сохранить комплект в репозитории (например, `docs/schemas/general-work-journal/<version>/`) вместе с NOTICE о происхождении и лицензии/условиях использования, если применимо.
+- Общая HTML-страница реестра при извлечении не показала карточку c13_4, но официальный XLSX от 18.11.2026 разрешил статус и подтверждает C13.4 как действующую на дату реестра. Страница https://minstroyrf.gov.ru/docs/314139/ не раскрыла архив в доступном инструменте. Следующий обязательный шаг — получить именно официальный ZIP, проверить дату/версию/состав/все imports/includes и контрольные SHA-256, сохранить комплект в `docs/schemas/general-work-journal/<version>/` вместе с NOTICE о происхождении и применимых условиях использования.
 - Если официальный сайт недоступен, можно использовать сторонний источник только для поиска имени/версии и сверки; не брать его как доказательство актуальности схемы.
 
 Дополнительные источники:
@@ -260,13 +259,11 @@ https://minstroyrf.gov.ru/docs/314139/
 Рекомендуемый порядок — короткими завершёнными этапами.
 
 ### P0. Проверить и зафиксировать передачу
-- Проверить, что `main` всё ещё на SHA `937359e...` или новее.
-- Проверить latest Actions и публичный Pages URL; на 30.12.2026 последний Pages deploy run 52557491264 (attempt 3) прошёл успешно.
+- Проверено: кодовый `main` на `fd5af4e`; полный CI run 52562369541 прошёл успешно. Последний Pages deploy 52559117495 успешен, публичный URL отвечает HTTP 200.
 - Прочитать этот handoff и три документа: `GENERAL_WORK_JOURNAL_SPEC.md`, `EXECUTIVE_DOCUMENTATION_SPEC.md`, `TOOLING_SELECTION_AND_ROADMAP.md`.
 
 ### P1. Получить официальный XSD и составить карту соответствия
-- Скачать комплект с https://minstroyrf.gov.ru/docs/314139/.
-- Определить точную текущую версию (не предполагать, что 4.0 остаётся последней на 29.12.2026).
+- Получить комплект по официальной карточке c13_4: https://minstroyrf.gov.ru/tim/xml-skhemy/obshchiy-zhurnal-rabot/c13_4/ . Реестр С от 18.11.2026 подтверждает C13.4 (версия 4.0) действующей с 09.12.2025 без указанной даты окончания; перед реализацией проверить, не опубликован ли более новый реестр.
 - Сохранить исходные файлы и checksums.
 - Составить таблицу: XSD element → нормативный раздел/пункт → поле CRM → источник/роль → обязательность → валидация.
 - Не генерировать production XML, пока карта и зависимости XSD не разобраны.
