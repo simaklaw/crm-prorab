@@ -642,6 +642,11 @@ async function renderProject(pid) {
   app.querySelectorAll(".tab").forEach(b => b.onclick = () => {
     state.tab = b.dataset.tab; renderProject(pid);
   });
+  app.querySelectorAll("[data-finance-tab]").forEach(b => b.onclick = () => {
+    state.tab = b.dataset.financeTab;
+    renderProject(pid);
+    document.querySelector(".project-tabs-heading")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
   app.querySelectorAll("[data-go-tab]").forEach(b => b.onclick = () => {
     state.tab = b.dataset.goTab;
     renderProject(pid);
