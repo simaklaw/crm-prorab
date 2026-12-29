@@ -137,6 +137,43 @@ def main():
                    "переход из финансовой сводки открывает регистр авансов")
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
+
+            # --- исполнительная документация: черновик АОСР, редакция и история ---
+            owner.click('[data-tab="exec-docs"]')
+            owner.wait_for_selector("#create-aosr")
+            owner.click("#create-aosr")
+            owner.wait_for_selector("#aosr-draft-form")
+            owner.fill('#aosr-draft-form input[name="doc_number"]', "АОСР-E2E-01")
+            owner.fill('#aosr-draft-form input[name="document_date"]', "2026-12-29")
+            owner.fill('#aosr-draft-form input[name="inspection_date"]', "2026-12-29")
+            owner.fill('#aosr-draft-form input[name="work_name"]', "Гидроизоляция E2E")
+            owner.fill('#aosr-draft-form input[name="work_location"]', "Оси 1–2, отметка -3.200")
+            owner.fill('#aosr-draft-form input[name="project_document"]', "РД-E2E, лист 1")
+            owner.fill('#aosr-draft-form textarea[name="participants"]',
+                       "Иванов Иван Иванович | Представитель подрядчика | ООО E2E | Приказ № 1")
+            owner.click('#aosr-draft-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_selector("text=Заполнение карточки:")
+            expect("АОСР-E2E-01" in owner.locator("#tab-body").inner_text(),
+                   "черновик АОСР появляется в реестре")
+            owner.click("button[data-aosr-edit]")
+            owner.wait_for_selector("#aosr-edit-form")
+            owner.fill('#aosr-edit-form input[name="work_location"]', "Оси 1–3, отметка -3.200")
+            owner.fill('#aosr-edit-form input[name="change_summary"]', "Уточнены оси")
+            owner.click('#aosr-edit-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Оси 1–3')")
+            owner.click("button[data-aosr-history]")
+            owner.wait_for_selector("text=История редакций АОСР")
+            expect(owner.locator(".version-history-list article").count() == 2,
+                   "история АОСР сохраняет исходную и новую редакции")
+            expect("Уточнены оси" in owner.locator(".version-history-list").inner_text(),
+                   "причина изменения видна в истории редакций")
+            owner.keyboard.press("Escape")
+            shot(owner, "aosr-version-history")
+
+            owner.click('[data-tab="estimate"]')
+            owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             destination_project = owner.evaluate("""async () => {
                 const response = await fetch('/api/projects', { method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
