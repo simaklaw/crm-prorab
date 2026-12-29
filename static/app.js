@@ -1974,38 +1974,38 @@ function openAookModal(data, onSuccess, doc = null) {
   const decision = a.decision || {};
   const people = (doc?.participants || []).map(p =>
     [p.category, p.name, p.position, p.organization, p.authority].join(" | ")).join("\n");
-  const m = openModal(\`
-    <h2>\${editing ? "Редактирование черновика АООК" : "Новый черновик АООК"}</h2>
+  const m = openModal(`
+    <h2>${editing ? "Редактирование черновика АООК" : "Новый черновик АООК"}</h2>
     <p class="muted small">Рекомендуемый образец приложения № 4 к приказу Минстроя России № 344/пр. Заполняйте по документам объекта; решение комиссии и подписи не создаются автоматически.</p>
     <form id="aook-draft-form" class="form-grid">
-      <label>Номер акта<input name="doc_number" maxlength="100" value="\${esc(doc?.doc_number || "")}"></label>
-      <label>Дата составления<input name="document_date" type="date" value="\${esc(doc?.document_date || "")}"></label>
-      <label class="full">Предъявленная ответственная конструкция<input name="work_name" required maxlength="4000" value="\${esc(doc?.work_name || "")}" placeholder="Например, монолитная железобетонная фундаментная плита"></label>
-      <label class="full">Место / участок<input name="work_location" required maxlength="4000" value="\${esc(doc?.work_location || "")}"></label>
-      <label class="full">1. Краткая характеристика конструкции<textarea name="construction_description" rows="2" maxlength="4000">\${esc(a.construction_description || "")}</textarea></label>
-      <label class="full">2. Проектная документация, номера чертежей и разработчики<input name="project_document" required maxlength="4000" value="\${esc(doc?.project_document || "")}"><textarea name="project_designers" rows="2" maxlength="4000" placeholder="Наименование проектировщика, раздел, ГИП/разработчики">\${esc(a.project_designers || "")}</textarea></label>
-      <label class="full">3. Скрытые работы и реквизиты соответствующих АОСР<textarea name="hidden_works_refs" rows="2" maxlength="4000">\${esc(a.hidden_works_refs || "")}</textarea></label>
-      <label class="full">4. Применённые материалы, изделия и документы качества/безопасности<textarea name="materials_quality" rows="2" maxlength="4000">\${esc(a.materials_quality || "")}</textarea></label>
-      <label class="full">5. Исполнительные схемы, экспертизы, обследования и подтверждающие документы<textarea name="supporting_documents" rows="2" maxlength="4000">\${esc(a.supporting_documents || "")}</textarea></label>
-      <label class="full">6. Испытания и опробования: документы, даты, номера<textarea name="tests" rows="2" maxlength="4000">\${esc(a.tests || "")}</textarea></label>
-      <label>7. Начало работ<input name="start_date" type="date" value="\${esc(a.start_date || "")}"></label>
-      <label>Окончание работ<input name="end_date" type="date" value="\${esc(a.end_date || "")}"></label>
-      <label class="full">8. Подтверждение соответствия: конкретные требования, нормы и разделы проекта<textarea name="compliance" rows="2" maxlength="4000">\${esc(a.compliance || "")}</textarea></label>
+      <label>Номер акта<input name="doc_number" maxlength="100" value="${esc(doc?.doc_number || "")}"></label>
+      <label>Дата составления<input name="document_date" type="date" value="${esc(doc?.document_date || "")}"></label>
+      <label class="full">Предъявленная ответственная конструкция<input name="work_name" required maxlength="4000" value="${esc(doc?.work_name || "")}" placeholder="Например, монолитная железобетонная фундаментная плита"></label>
+      <label class="full">Место / участок<input name="work_location" required maxlength="4000" value="${esc(doc?.work_location || "")}"></label>
+      <label class="full">1. Краткая характеристика конструкции<textarea name="construction_description" rows="2" maxlength="4000">${esc(a.construction_description || "")}</textarea></label>
+      <label class="full">2. Проектная документация, номера чертежей и разработчики<input name="project_document" required maxlength="4000" value="${esc(doc?.project_document || "")}"><textarea name="project_designers" rows="2" maxlength="4000" placeholder="Наименование проектировщика, раздел, ГИП/разработчики">${esc(a.project_designers || "")}</textarea></label>
+      <label class="full">3. Скрытые работы и реквизиты соответствующих АОСР<textarea name="hidden_works_refs" rows="2" maxlength="4000">${esc(a.hidden_works_refs || "")}</textarea></label>
+      <label class="full">4. Применённые материалы, изделия и документы качества/безопасности<textarea name="materials_quality" rows="2" maxlength="4000">${esc(a.materials_quality || "")}</textarea></label>
+      <label class="full">5. Исполнительные схемы, экспертизы, обследования и подтверждающие документы<textarea name="supporting_documents" rows="2" maxlength="4000">${esc(a.supporting_documents || "")}</textarea></label>
+      <label class="full">6. Испытания и опробования: документы, даты, номера<textarea name="tests" rows="2" maxlength="4000">${esc(a.tests || "")}</textarea></label>
+      <label>7. Начало работ<input name="start_date" type="date" value="${esc(a.start_date || "")}"></label>
+      <label>Окончание работ<input name="end_date" type="date" value="${esc(a.end_date || "")}"></label>
+      <label class="full">8. Подтверждение соответствия: конкретные требования, нормы и разделы проекта<textarea name="compliance" rows="2" maxlength="4000">${esc(a.compliance || "")}</textarea></label>
       <fieldset class="full"><legend>9. Проект решения комиссии — отметить только подтверждённое</legend>
-        <label><input name="use_as_intended" type="checkbox" \${decision.use_as_intended ? "checked" : ""}> Использование конструкции по назначению</label>
-        <label>Частичное нагружение, % проектной нагрузки<input name="partial_load_percent" type="number" min="1" max="100" step="1" value="\${esc(decision.partial_load_percent || "")}"></label>
-        <label>Полное нагружение — условия<textarea name="full_load_conditions" rows="2" maxlength="4000">\${esc(decision.full_load_conditions || "")}</textarea></label>
-        <label>Разрешённые последующие работы<textarea name="subsequent_work" rows="2" maxlength="4000">\${esc(decision.subsequent_work || "")}</textarea></label>
+        <label><input name="use_as_intended" type="checkbox" ${decision.use_as_intended ? "checked" : ""}> Использование конструкции по назначению</label>
+        <label>Частичное нагружение, % проектной нагрузки<input name="partial_load_percent" type="number" min="1" max="100" step="1" value="${esc(decision.partial_load_percent || "")}"></label>
+        <label>Полное нагружение — условия<textarea name="full_load_conditions" rows="2" maxlength="4000">${esc(decision.full_load_conditions || "")}</textarea></label>
+        <label>Разрешённые последующие работы<textarea name="subsequent_work" rows="2" maxlength="4000">${esc(decision.subsequent_work || "")}</textarea></label>
       </fieldset>
-      <label class="full">Представители комиссии<textarea name="participants" rows="5" placeholder="Каждая строка: категория | ФИО | должность | организация | основание полномочий">\${esc(people)}</textarea><span class="muted small">Категории: developer, builder, builder_control, designer, subcontractor. Проектировщика указывайте, если он привлечён.</span></label>
-      <label class="full">Дополнительные сведения<textarea name="additional_info" rows="2" maxlength="4000">\${esc(a.additional_info || "")}</textarea></label>
-      <label>Количество экземпляров<input name="copies_count" maxlength="100" value="\${esc(a.copies_count || "")}"></label>
-      \${editing ? \`<label class="full">Причина изменения<input name="change_summary" maxlength="500" placeholder="Например, уточнены реквизиты проекта"></label>\` : ""}
+      <label class="full">Представители комиссии<textarea name="participants" rows="5" placeholder="Каждая строка: категория | ФИО | должность | организация | основание полномочий">${esc(people)}</textarea><span class="muted small">Категории: developer, builder, builder_control, designer, subcontractor. Проектировщика указывайте, если он привлечён.</span></label>
+      <label class="full">Дополнительные сведения<textarea name="additional_info" rows="2" maxlength="4000">${esc(a.additional_info || "")}</textarea></label>
+      <label>Количество экземпляров<input name="copies_count" maxlength="100" value="${esc(a.copies_count || "")}"></label>
+      ${editing ? `<label class="full">Причина изменения<input name="change_summary" maxlength="500" placeholder="Например, уточнены реквизиты проекта"></label>` : ""}
       <div class="form-actions full">
         <button class="btn btn-ghost" type="button" id="aook-cancel">Отмена</button>
-        <button class="btn btn-primary" type="submit">\${editing ? "Сохранить новую редакцию" : "Сохранить черновик АООК"}</button>
+        <button class="btn btn-primary" type="submit">${editing ? "Сохранить новую редакцию" : "Сохранить черновик АООК"}</button>
       </div>
-    </form>\`);
+    </form>`);
   m.querySelector("#aook-cancel").onclick = closeModal;
   const form = m.querySelector("#aook-draft-form");
   form.onsubmit = async event => {
@@ -2035,10 +2035,10 @@ function openAookModal(data, onSuccess, doc = null) {
       if (editing) {
         body.expected_version = Number(doc.version || 1); body.request_id = requestId;
         body.change_summary = f.change_summary.value;
-        await api(\`/api/executive-documents/\${Number(doc.id)}\`, { method: "PUT", body });
+        await api(`/api/executive-documents/${Number(doc.id)}`, { method: "PUT", body });
       } else {
         body.doc_type = "AOOK"; body.request_id = requestId;
-        await api(\`/api/projects/\${data.project.id}/executive-documents\`, { method: "POST", body });
+        await api(`/api/projects/${data.project.id}/executive-documents`, { method: "POST", body });
       }
       closeModal(); toast(editing ? "Редакция АООК сохранена" : "Черновик АООК сохранён");
       await onSuccess();
