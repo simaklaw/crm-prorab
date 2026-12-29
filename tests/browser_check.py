@@ -995,6 +995,9 @@ def main():
                 "#payment-ledger-rows tr[data-ledger-type]").evaluate_all(
                     "(rows) => rows.map(row => row.dataset.ledgerType)")),
                    "фильтр по типу исключает остальные операции")
+            expect(owner.locator("#ledger-cash-received").inner_text() == "0 ₽"
+                   and owner.locator("#ledger-invoice-applied").inner_text() == "500 ₽",
+                   "итоги журнала пересчитываются по отфильтрованным зачётам без ложного денежного поступления")
             owner.locator("#ledger-type").select_option("")
             owner.click("#payment-ledger-toggle")
             expect(owner.locator("#project-payment-ledger").is_hidden(),
