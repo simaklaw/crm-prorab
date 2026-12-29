@@ -1275,3 +1275,62 @@ tr:hover td { background: #fcfaf5; }
   .document-card .doc-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .document-card .doc-actions .btn { width: 100%; min-height: 44px; justify-content: center; }
 }
+
+
+/* Unified project payment journal */
+.project-payment-ledger {
+  margin: 18px 0 24px;
+  padding: 18px;
+  border: 1px solid var(--line, #ded8cb);
+  background: var(--surface, #fffefa);
+}
+.payment-ledger-heading h3 { margin: 0 0 5px; }
+.payment-ledger-heading p { max-width: 880px; margin: 0 0 14px; }
+.payment-ledger-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+.payment-ledger-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line, #ded8cb);
+  border-radius: 12px;
+  background: var(--surface-soft, #f7f4ed);
+}
+.payment-ledger-summary span { color: var(--muted, #68736b); font-size: .82rem; }
+.payment-ledger-summary b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.payment-ledger-summary small { color: var(--muted, #68736b); font-size: .75rem; }
+.payment-ledger-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(150px, 1fr));
+  gap: 10px;
+  max-width: 760px;
+  margin: 16px 0;
+}
+.payment-ledger-filters label { display: grid; gap: 5px; font-size: .82rem; color: var(--muted, #68736b); }
+.payment-ledger-table-wrap { max-height: 560px; overflow: auto; }
+.payment-ledger-table { min-width: 720px; }
+.payment-ledger-table td { vertical-align: top; }
+.payment-ledger-table td:nth-child(2) { min-width: 250px; }
+.payment-ledger-table td:nth-child(3) { min-width: 130px; }
+.payment-ledger-table .muted.small { margin-top: 3px; }
+.ledger-amount-in { color: var(--success, #286344); white-space: nowrap; }
+.ledger-amount-out { color: var(--danger, #a23d32); white-space: nowrap; }
+@media (max-width: 760px) {
+  .project-payment-ledger { padding: 12px; }
+  .payment-ledger-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .payment-ledger-summary > div { padding: 10px; }
+  .payment-ledger-summary b { font-size: 1rem; }
+  .payment-ledger-filters { grid-template-columns: 1fr 1fr; }
+  .payment-ledger-filters label:last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 380px) {
+  .payment-ledger-summary { grid-template-columns: 1fr; }
+  .payment-ledger-filters { grid-template-columns: 1fr; }
+  .payment-ledger-filters label:last-child { grid-column: auto; }
+}
