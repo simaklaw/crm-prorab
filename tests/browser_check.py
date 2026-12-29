@@ -1,4 +1,4 @@
-import base64
+import csv\nimport base64
 """Браузерный сквозной сценарий (Playwright, Chromium).
 
 Запуск: python -B tests/browser_check.py
@@ -1005,9 +1005,9 @@ def main():
                    and export_download.suggested_filename.endswith(".csv"),
                    "журнал расчётов экспортируется в CSV с именем объекта")
             exported_text = Path(export_download.path()).read_text(encoding="utf-8-sig")
-            exported_rows = exported_text.splitlines()[1:]
+            exported_rows = list(csv.DictReader(exported_text.splitlines(), delimiter=";"))
             expect(bool(exported_rows) and all(
-                row.split(";")[2] == "advance_allocation" for row in exported_rows),
+                row["Тип события"] == "advance_allocation" for row in exported_rows),
                 "CSV учитывает выбранный тип операции, а не только фильтр дат")
             owner.locator("#ledger-type").select_option("")
             owner.click("#payment-ledger-toggle")
