@@ -1,5 +1,6 @@
 """Интеграционные тесты согласования дополнительных работ."""
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -154,6 +155,41 @@ class ChangeOrderTests(unittest.TestCase):
             "due_date": "2027-03-20", "customer_confirmed": True,
             "customer_confirmation_ref": "Допсоглашение № 4",
         })[0], 409)
+
+    def test_approval_rolls_back_if_audit_write_fails(self):
+        oid = self.create_request("audit-rollback")
+        before = self.owner.json("GET", "/api/projects/1")[1]
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("""
+                CREATE TRIGGER fail_change_order_audit
+                BEFORE INSERT ON audit_events
+                WHEN NEW.action='change_order_approved'
+                BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END
+            """)
+            conn.commit()
+        finally:
+            conn.close()
+        status, _ = self.owner.json("POST", f"/api/change-orders/{oid}/decision", {
+            "action": "approve", "price": "250", "assignee_id": 2,
+            "due_date": "2027-03-20", "customer_confirmed": True,
+            "customer_confirmation_ref": "Письмо заказчика от 29.12.2026",
+        })
+        self.assertEqual(status, 500)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("DROP TRIGGER fail_change_order_audit")
+            conn.commit()
+        finally:
+            conn.close()
+        after = self.owner.json("GET", "/api/projects/1")[1]
+        self.assertEqual(len(after["estimate"]), len(before["estimate"]))
+        self.assertEqual(len(after["tasks"]), len(before["tasks"]))
+        row = next(item for item in self.owner.json("GET", "/api/projects/1/change-orders")[1]["change_orders"]
+                   if item["id"] == oid)
+        self.assertEqual(row["status"], "pending")
+        self.assertIsNone(row["estimate_item_id"])
+        self.assertIsNone(row["task_id"])
 
     def test_foreman_sees_only_own_requests(self):
         oid = self.create_request("visibility")
