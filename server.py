@@ -5747,12 +5747,19 @@ def receive_purchase_line(h, conn, rid):
         else:
             delivery_id = delivery["id"]
         comment = f"Закупка по заявке №{request['id']}; поставщик: {request['supplier']}; заказ №{request['order_number']}"
+        event_at = now_iso()
+        _ensure_stock_cost_opening(
+            conn, user, request["project_id"], material["id"], event_at)
         cur = conn.execute(
             "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, price_kop, comment, created_by, created_at, request_id) "
             "VALUES (?,?,?,'in',?,?,?,?,?,?)",
             (user["company_id"], request["project_id"], material["id"], qty, price,
-             comment, user["id"], now_iso(), "purchase-" + request_id))
+             comment, user["id"], event_at, "purchase-" + request_id))
         move_id = cur.lastrowid
+        _append_stock_cost_event(
+            conn, user, request["project_id"], material["id"], "receipt",
+            qty, 0, line_amount_kop(qty, price), "stock_move", move_id,
+            event_at, comment)
         received = int(line["received_milli"]) + qty
         conn.execute(
             "UPDATE purchase_request_lines SET received_milli=?, actual_price_kop=? WHERE id=?",
@@ -5941,6 +5948,46 @@ def create_material(h, conn, pid):
         log_audit(conn, user, "material_created", "material", cur.lastrowid,
                   f"{name}, {unit}", project_id=current["id"])
     h.send_json({"id": cur.lastrowid}, status=201)
+
+
+def _ensure_stock_cost_opening(conn, user, project_id, material_id, effective_at=None):
+    """Seed the cost ledger once with the pre-existing physical balance as unknown."""
+    exists = conn.execute(
+        "SELECT 1 FROM stock_cost_events WHERE company_id=? AND material_id=? LIMIT 1",
+        (user["company_id"], material_id)).fetchone()
+    if exists:
+        return
+    opening_qty = int(_material_balance(conn, material_id))
+    if opening_qty <= 0:
+        return
+    event_at = effective_at or now_iso()
+    conn.execute(
+        "INSERT INTO stock_cost_events (company_id, project_id, material_id, event_type, "
+        "qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop, effective_at, recorded_at, "
+        "source_type, source_id, request_key, actor_id, actor_name_snapshot, comment) "
+        "VALUES (?,?,?,'opening_unknown',?,?,NULL,?,?,?,?,?,?,?,?)",
+        (user["company_id"], project_id, material_id, opening_qty, opening_qty,
+         event_at, now_iso(), "material_opening", material_id,
+         "stock-cost-opening:" + str(material_id), user["id"],
+         str(user.get("name") or ""), "Начальный остаток до включения стоимостного регистра; стоимость неизвестна"))
+
+
+def _append_stock_cost_event(conn, user, project_id, material_id, event_type,
+                             qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop,
+                             source_type, source_id, effective_at, comment="",
+                             related_event_id=None):
+    """Append one immutable cost event in the same transaction as its source operation."""
+    request_key = "stock-cost:" + str(source_type) + ":" + str(source_id) + ":" + str(event_type)
+    conn.execute(
+        "INSERT INTO stock_cost_events (company_id, project_id, material_id, event_type, "
+        "qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop, effective_at, recorded_at, "
+        "source_type, source_id, related_event_id, request_key, actor_id, actor_name_snapshot, comment) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (user["company_id"], project_id, material_id, event_type,
+         int(qty_delta_milli), int(unknown_qty_delta_milli),
+         None if cost_delta_kop is None else int(cost_delta_kop),
+         effective_at, now_iso(), source_type, int(source_id), related_event_id,
+         request_key, user["id"], str(user.get("name") or ""), str(comment or "")))
 
 
 def _stock_issue_open_rows(conn, company_id, project_id, material_id, foreman_id=None):
