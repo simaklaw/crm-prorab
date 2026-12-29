@@ -259,6 +259,17 @@ CREATE TABLE IF NOT EXISTS work_material_norms (
 );
 CREATE INDEX IF NOT EXISTS ix_work_material_norms_project
   ON work_material_norms(company_id, project_id, estimate_item_id);
+CREATE TABLE IF NOT EXISTS report_material_usage (
+  id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL REFERENCES reports(id),
+  material_id INTEGER NOT NULL REFERENCES materials(id),
+  material_name_snapshot TEXT NOT NULL, material_unit_snapshot TEXT NOT NULL,
+  norm_id_snapshot INTEGER, norm_qty_per_unit_milli_snapshot INTEGER,
+  actual_qty_milli INTEGER CHECK (actual_qty_milli IS NULL OR actual_qty_milli > 0),
+  created_at TEXT NOT NULL,
+  UNIQUE (report_id, material_id)
+);
+CREATE INDEX IF NOT EXISTS ix_report_material_usage_report
+  ON report_material_usage(report_id, material_id);
 CREATE TABLE IF NOT EXISTS doc_batches (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
   request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
@@ -506,6 +517,7 @@ _MIGRATIONS = [
     ("reports", "accepted_name_snapshot", "TEXT"),
     ("reports", "accepted_unit_snapshot", "TEXT"),
     ("reports", "request_id", "TEXT"),
+    ("reports", "work_date", "TEXT"),
     ("project_files", "report_id", "INTEGER REFERENCES reports(id)"),
     ("project_files", "upload_request_id", "TEXT"),
     ("documents", "company_name_snapshot", "TEXT"),
@@ -1760,7 +1772,12 @@ def project_detail(h, conn, pid):
             " COALESCE(SUM(CASE WHEN status='accepted' THEN invoiced_milli ELSE 0 END),0) invoiced "
             "FROM reports WHERE task_id=?", (t["id"],)).fetchone()
         _pct, _ov = task_progress(t["plan_milli"], sums["accepted"], t["due_date"])
-        tasks.append({**dict(t), "submitted_milli": sums["submitted"],
+        material_norms = [dict(row) for row in conn.execute(
+            "SELECT n.material_id, m.name material_name, m.unit material_unit, n.qty_per_unit_milli "
+            "FROM work_material_norms n JOIN materials m ON m.id=n.material_id "
+            "WHERE n.company_id=? AND n.project_id=? AND n.estimate_item_id=? ORDER BY m.name",
+            (user["company_id"], t["project_id"], t["estimate_item_id"]))]
+        tasks.append({**dict(t), "material_norms": material_norms, "submitted_milli": sums["submitted"],
                       "pending_milli": sums["pending"], "returned_milli": sums["returned"],
                       "accepted_milli": sums["accepted"], "invoiced_milli": sums["invoiced"],
                       "remaining_milli": max(0, t["plan_milli"] - sums["accepted"]),
@@ -1784,6 +1801,11 @@ def project_detail(h, conn, pid):
             photos_by_report.setdefault(photo["report_id"], []).append(dict(photo))
         for report in reports:
             report["photos"] = photos_by_report.get(report["id"], [])
+            report["material_consumption"] = [dict(row) for row in conn.execute(
+                "SELECT material_id, material_name_snapshot, material_unit_snapshot, "
+                "norm_qty_per_unit_milli_snapshot, actual_qty_milli "
+                "FROM report_material_usage WHERE report_id=? ORDER BY material_name_snapshot",
+                (report["id"],))]
     else:
         photos_by_report = {}
     docs = []
@@ -2510,6 +2532,30 @@ def create_report(h, conn):
     qty = qty_to_milli(body.get("qty"))
     if qty > 10 ** 12:
         raise ApiError(400, "Количество слишком большое: проверьте ввод")
+    work_date = str(body.get("work_date") or datetime.now(timezone.utc).date().isoformat()).strip()
+    try:
+        if datetime.strptime(work_date, "%Y-%m-%d").date().isoformat() != work_date:
+            raise ValueError("invalid date")
+    except ValueError:
+        raise ApiError(400, "Дата выполнения должна быть в формате ГГГГ-ММ-ДД")
+    raw_consumption = body.get("material_consumption") or []
+    if not isinstance(raw_consumption, list) or len(raw_consumption) > 100:
+        raise ApiError(400, "Некорректный список фактического расхода материалов")
+    material_consumption = []
+    seen_materials = set()
+    for entry in raw_consumption:
+        if not isinstance(entry, dict):
+            raise ApiError(400, "Строка расхода материала заполнена неверно")
+        try:
+            material_id = int(entry.get("material_id"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "В строке расхода не выбран материал")
+        if material_id in seen_materials:
+            raise ApiError(400, "Один материал указан в расходе несколько раз")
+        seen_materials.add(material_id)
+        material_qty = qty_to_milli(entry.get("qty"), "Фактический расход")
+        material_consumption.append((material_id, material_qty))
+    material_consumption.sort()
     comment = str(body.get("comment") or "").strip()
     if len(comment) > 2000:
         raise ApiError(400, "Комментарий длиннее 2000 символов")
@@ -2544,7 +2590,15 @@ def create_report(h, conn):
                         and existing["task_id"] == task["id"]
                         and existing["qty_milli"] == qty
                         and existing["comment"] == comment
+                        and (not body.get("work_date") or existing["work_date"] == work_date)
                     )
+                    existing_usage = conn.execute(
+                        "SELECT material_id, actual_qty_milli FROM report_material_usage "
+                        "WHERE report_id=? AND actual_qty_milli IS NOT NULL ORDER BY material_id",
+                        (existing["id"],)).fetchall()
+                    same_request = same_request and [
+                        (int(row["material_id"]), int(row["actual_qty_milli"])) for row in existing_usage
+                    ] == material_consumption
                     if not same_request:
                         raise ApiError(409, "Этот идентификатор уже использован для другого отчёта")
                     conn.execute("ROLLBACK")
@@ -2552,12 +2606,52 @@ def create_report(h, conn):
                                  "idempotent": True})
                     return
 
+            stamp = now_iso()
             cur = conn.execute(
-                "INSERT INTO reports (task_id, author_id, qty_milli, comment, request_id, created_at) "
-                "VALUES (?,?,?,?,?,?)",
-                (task["id"], user["id"], qty, comment, request_id or None, now_iso()))
-            log_audit(conn, user, "report_created", "report", cur.lastrowid,
-                      f"Сдано {fmt_qty(qty)}: {comment[:120]}", project_id=task["project_id"])
+                "INSERT INTO reports (task_id, author_id, qty_milli, comment, request_id, work_date, created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (task["id"], user["id"], qty, comment, request_id or None, work_date, stamp))
+            report_id = cur.lastrowid
+            norm_rows = conn.execute(
+                "SELECT n.id norm_id, n.material_id, n.qty_per_unit_milli, m.name, m.unit "
+                "FROM work_material_norms n JOIN materials m ON m.id=n.material_id "
+                "WHERE n.company_id=? AND n.project_id=? AND n.estimate_item_id=? "
+                "ORDER BY n.material_id",
+                (user["company_id"], task["project_id"], task["estimate_item_id"])).fetchall()
+            usage_by_material = {mid: amount for mid, amount in material_consumption}
+            known_materials = {int(row["material_id"]) for row in norm_rows}
+            if material_consumption:
+                material_ids = [mid for mid, _amount in material_consumption]
+                marks = ",".join("?" for _ in material_ids)
+                scoped = conn.execute(
+                    f"SELECT id FROM materials WHERE company_id=? AND project_id=? AND id IN ({marks})",
+                    (user["company_id"], task["project_id"], *material_ids)).fetchall()
+                if len(scoped) != len(material_ids):
+                    raise ApiError(400, "Фактический расход содержит материал с другого объекта")
+            for norm in norm_rows:
+                conn.execute(
+                    "INSERT INTO report_material_usage "
+                    "(report_id, material_id, material_name_snapshot, material_unit_snapshot, "
+                    "norm_id_snapshot, norm_qty_per_unit_milli_snapshot, actual_qty_milli, created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (report_id, norm["material_id"], norm["name"], norm["unit"],
+                     norm["norm_id"], norm["qty_per_unit_milli"],
+                     usage_by_material.get(int(norm["material_id"])), stamp))
+            for material_id, actual_qty in material_consumption:
+                if material_id in known_materials:
+                    continue
+                material = conn.execute(
+                    "SELECT name, unit FROM materials WHERE id=? AND company_id=? AND project_id=?",
+                    (material_id, user["company_id"], task["project_id"])).fetchone()
+                conn.execute(
+                    "INSERT INTO report_material_usage "
+                    "(report_id, material_id, material_name_snapshot, material_unit_snapshot, "
+                    "norm_id_snapshot, norm_qty_per_unit_milli_snapshot, actual_qty_milli, created_at) "
+                    "VALUES (?,?,?,?,NULL,NULL,?,?)",
+                    (report_id, material_id, material["name"], material["unit"], actual_qty, stamp))
+            log_audit(conn, user, "report_created", "report", report_id,
+                      f"Сдано {fmt_qty(qty)} на {work_date}; фактический расход: "
+                      f"{len(material_consumption)} поз.", project_id=task["project_id"])
             conn.execute("COMMIT")
         except Exception:
             try:
@@ -2565,7 +2659,7 @@ def create_report(h, conn):
             except sqlite3.Error:
                 pass
             raise
-    h.send_json({"id": cur.lastrowid, "status": "submitted", "idempotent": False})
+    h.send_json({"id": report_id, "status": "submitted", "idempotent": False})
 
 
 
@@ -2687,6 +2781,11 @@ def my_reports(h, conn):
             grouped.setdefault(photo["report_id"], []).append(dict(photo))
         for report in rows:
             report["photos"] = grouped.get(report["id"], [])
+            report["material_consumption"] = [dict(row) for row in conn.execute(
+                "SELECT material_name_snapshot, material_unit_snapshot, "
+                "norm_qty_per_unit_milli_snapshot, actual_qty_milli "
+                "FROM report_material_usage WHERE report_id=? ORDER BY material_name_snapshot",
+                (report["id"],))]
     h.send_json({"reports": rows})
 
 
