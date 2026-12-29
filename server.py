@@ -270,6 +270,32 @@ CREATE TABLE IF NOT EXISTS estimate_items (
   price_kop INTEGER NOT NULL CHECK (price_kop > 0),
   source_row INTEGER, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS change_orders (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+  description TEXT NOT NULL, unit TEXT NOT NULL,
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  request_comment TEXT NOT NULL DEFAULT '',
+  requested_by INTEGER NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+  created_at TEXT NOT NULL, decided_at TEXT,
+  decided_by INTEGER REFERENCES users(id), decision_comment TEXT NOT NULL DEFAULT '',
+  customer_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (customer_confirmed IN (0,1)),
+  customer_confirmation_ref TEXT NOT NULL DEFAULT '',
+  approved_price_kop INTEGER,
+  assignee_id INTEGER REFERENCES users(id), due_date TEXT,
+  estimate_item_id INTEGER REFERENCES estimate_items(id),
+  task_id INTEGER REFERENCES tasks(id),
+  UNIQUE (project_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS change_order_history (
+  id INTEGER PRIMARY KEY, change_order_id INTEGER NOT NULL REFERENCES change_orders(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id), actor_id INTEGER NOT NULL REFERENCES users(id),
+  event TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_change_orders_project ON change_orders(company_id, project_id, id);
+CREATE INDEX IF NOT EXISTS ix_change_order_history ON change_order_history(change_order_id, id);
 CREATE TABLE IF NOT EXISTS imports (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
   fingerprint TEXT NOT NULL, filename TEXT NOT NULL, added INTEGER NOT NULL,
@@ -574,7 +600,7 @@ def ensure_columns(conn):
 def ensure_project_archive_triggers(conn):
     """Database-level read-only guard for archived projects, including legacy write paths."""
     direct_tables = (
-        "project_members", "estimate_items", "imports", "tasks", "doc_batches",
+        "project_members", "estimate_items", "imports", "tasks", "doc_batches", "change_orders",
         "project_files", "snags", "shifts", "time_entries", "materials", "stock_moves",
         "purchase_requests",
     )
@@ -634,6 +660,16 @@ def ensure_project_archive_triggers(conn):
                 f"BEFORE {event} ON {table} WHEN {condition} "
                 "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
             )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_change_order_history_no_update "
+        "BEFORE UPDATE ON change_order_history "
+        "BEGIN SELECT RAISE(ABORT, 'CHANGE_ORDER_HISTORY_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_change_order_history_no_delete "
+        "BEFORE DELETE ON change_order_history "
+        "BEGIN SELECT RAISE(ABORT, 'CHANGE_ORDER_HISTORY_IMMUTABLE'); END"
+    )
     conn.execute(
         "CREATE TRIGGER IF NOT EXISTS trg_purchase_history_insert_archived "
         "BEFORE INSERT ON purchase_request_history WHEN EXISTS ("
@@ -1321,6 +1357,191 @@ def project_detail(h, conn, pid):
                  "billing_variance_kop": variance_kop,
                  "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
                   "work_progress_pct": project_work_progress(conn, pid)})
+
+
+
+# ---------- согласование дополнительных работ ----------
+
+def _change_order_project(conn, user, pid, allow_foreman=False):
+    project = conn.execute(
+        "SELECT * FROM projects WHERE id=? AND company_id=?",
+        (int(pid), user["company_id"])).fetchone()
+    if not project:
+        raise ApiError(404, "Объект не найден")
+    if allow_foreman and user["role"] == "foreman":
+        member = conn.execute(
+            "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND company_id=?",
+            (project["id"], user["id"], user["company_id"])).fetchone()
+        if not member:
+            raise ApiError(404, "Объект не найден")
+    elif user["role"] != "owner":
+        raise ApiError(403, "Недостаточно прав")
+    return project
+
+
+def _change_order_history(conn, row, user, event, details=""):
+    conn.execute(
+        "INSERT INTO change_order_history "
+        "(change_order_id, company_id, actor_id, event, details, created_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (row["id"], user["company_id"], user["id"], event, (details or "")[:500], now_iso()))
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/change-orders")
+def list_change_orders(h, conn, pid):
+    user = h.require_user(conn)
+    project = _change_order_project(conn, user, pid, allow_foreman=True)
+    if user["role"] == "owner":
+        rows = conn.execute(
+            "SELECT co.*, u.name requester_name, d.name decider_name "
+            "FROM change_orders co JOIN users u ON u.id=co.requested_by "
+            "LEFT JOIN users d ON d.id=co.decided_by "
+            "WHERE co.company_id=? AND co.project_id=? ORDER BY co.id DESC",
+            (user["company_id"], project["id"])).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT co.*, u.name requester_name, d.name decider_name "
+            "FROM change_orders co JOIN users u ON u.id=co.requested_by "
+            "LEFT JOIN users d ON d.id=co.decided_by "
+            "WHERE co.company_id=? AND co.project_id=? AND co.requested_by=? ORDER BY co.id DESC",
+            (user["company_id"], project["id"], user["id"])).fetchall()
+    h.send_json({"change_orders": [dict(row) for row in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/change-orders")
+def create_change_order(h, conn, pid):
+    user = h.require_user(conn)
+    if user["role"] != "foreman":
+        raise ApiError(403, "Заявку на дополнительную работу создаёт прораб")
+    project = _change_order_project(conn, user, pid, allow_foreman=True)
+    body = h.json_body()
+    description = str(body.get("description") or "").strip()
+    unit = str(body.get("unit") or "").strip()
+    comment = str(body.get("comment") or "").strip()
+    request_id = str(body.get("request_id") or "").strip()
+    if not description or len(description) > 300:
+        raise ApiError(400, "Укажите наименование дополнительной работы (до 300 символов)")
+    if not unit or len(unit) > 40:
+        raise ApiError(400, "Укажите единицу измерения (до 40 символов)")
+    if len(comment) > 2000:
+        raise ApiError(400, "Комментарий не должен превышать 2000 символов")
+    if not request_id or len(request_id) > 100:
+        raise ApiError(400, "Не указан ключ запроса")
+    qty = qty_to_milli(body.get("qty"), "Количество")
+    fingerprint = hashlib.sha256(json.dumps(
+        {"description": description, "unit": unit, "qty_milli": qty, "comment": comment},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        current = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (project["id"], user["company_id"])).fetchone()
+        if not current:
+            raise ApiError(404, "Объект не найден")
+        if current["archived_at"]:
+            raise ApiError(409, "Архивный объект доступен только для чтения")
+        existing = conn.execute(
+            "SELECT * FROM change_orders WHERE project_id=? AND request_id=?",
+            (project["id"], request_id)).fetchone()
+        if existing:
+            if existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Ключ запроса уже использован с другими данными")
+            h.send_json({"id": existing["id"], "status": existing["status"], "duplicate": True})
+            return
+        cur = conn.execute(
+            "INSERT INTO change_orders (company_id, project_id, request_id, request_fingerprint, "
+            "description, unit, qty_milli, request_comment, requested_by, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], request_id, fingerprint,
+             description, unit, qty, comment, user["id"], now_iso()))
+        row = conn.execute("SELECT * FROM change_orders WHERE id=?", (cur.lastrowid,)).fetchone()
+        _change_order_history(conn, row, user, "created",
+                               f"{description}: {fmt_qty(qty)} {unit}. {comment}")
+        log_audit(conn, user, "change_order_created", "change_order", row["id"],
+                  f"Запрошена дополнительная работа: {description}, {fmt_qty(qty)} {unit}",
+                  project_id=project["id"])
+    h.send_json({"id": cur.lastrowid, "status": "pending", "duplicate": False}, status=201)
+
+
+@route("POST", r"/api/change-orders/(?P<oid>\d+)/decision")
+def decide_change_order(h, conn, oid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    action = str(body.get("action") or "").strip().lower()
+    comment = str(body.get("comment") or "").strip()
+    if action not in ("approve", "reject"):
+        raise ApiError(400, "Неизвестное решение")
+    if action == "reject" and not comment:
+        raise ApiError(400, "Укажите причину отклонения")
+    if len(comment) > 2000:
+        raise ApiError(400, "Комментарий не должен превышать 2000 символов")
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT co.*, p.archived_at FROM change_orders co "
+            "JOIN projects p ON p.id=co.project_id "
+            "WHERE co.id=? AND co.company_id=?",
+            (int(oid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Заявка не найдена")
+        if row["status"] != "pending":
+            raise ApiError(409, "Заявка уже рассмотрена")
+        if row["archived_at"]:
+            raise ApiError(409, "Архивный объект доступен только для чтения")
+        if action == "reject":
+            conn.execute(
+                "UPDATE change_orders SET status='rejected', decided_at=?, decided_by=?, "
+                "decision_comment=? WHERE id=? AND status='pending'",
+                (now_iso(), user["id"], comment, row["id"]))
+            _change_order_history(conn, row, user, "rejected", comment)
+            log_audit(conn, user, "change_order_rejected", "change_order", row["id"],
+                      comment, project_id=row["project_id"])
+            h.send_json({"id": row["id"], "status": "rejected"})
+            return
+        confirmed = body.get("customer_confirmed") is True
+        confirmation_ref = str(body.get("customer_confirmation_ref") or "").strip()
+        if not confirmed or not confirmation_ref or len(confirmation_ref) > 500:
+            raise ApiError(400, "Для утверждения обязательно подтвердите согласие заказчика и укажите реквизит/способ подтверждения")
+        price = price_to_kop(body.get("price"), "Цена")
+        due = valid_date_str(body.get("due_date"), "Срок")
+        try:
+            assignee_id = int(body.get("assignee_id"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Выберите ответственного прораба")
+        project = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (row["project_id"], user["company_id"])).fetchone()
+        foreman = conn.execute(
+            "SELECT * FROM users WHERE id=? AND company_id=? AND role='foreman' AND is_active=1",
+            (assignee_id, user["company_id"])).fetchone()
+        if not foreman:
+            raise ApiError(400, "Выберите активного прораба своей компании")
+        if not conn.execute(
+            "SELECT 1 FROM project_members WHERE project_id=? AND user_id=? AND company_id=?",
+            (project["id"], foreman["id"], user["company_id"])).fetchone():
+            raise ApiError(400, "Сначала назначьте прораба в команду объекта")
+        item_cur = conn.execute(
+            "INSERT INTO estimate_items (project_id, name, unit, qty_milli, price_kop, source_row, created_at) "
+            "VALUES (?,?,?,?,?,NULL,?)",
+            (project["id"], row["description"], row["unit"], row["qty_milli"], price, now_iso()))
+        task_cur = conn.execute(
+            "INSERT INTO tasks (project_id, estimate_item_id, assignee_id, due_date, plan_milli, "
+            "created_at, start_date, depends_on_id) VALUES (?,?,?,?,?,?,?,NULL)",
+            (project["id"], item_cur.lastrowid, foreman["id"], due, row["qty_milli"], now_iso(), due))
+        conn.execute(
+            "UPDATE change_orders SET status='approved', decided_at=?, decided_by=?, decision_comment=?, "
+            "customer_confirmed=1, customer_confirmation_ref=?, approved_price_kop=?, assignee_id=?, "
+            "due_date=?, estimate_item_id=?, task_id=? WHERE id=? AND status='pending'",
+            (now_iso(), user["id"], comment, confirmation_ref, price, foreman["id"], due,
+             item_cur.lastrowid, task_cur.lastrowid, row["id"]))
+        _ensure_project_foreman_member(conn, user, project, foreman)
+        _change_order_history(conn, row, user, "approved",
+            f"Заказчик подтвердил: {confirmation_ref}; цена {fmt_money(price)}; "
+            f"прораб {foreman['name']}; срок {due}. {comment}")
+        log_audit(conn, user, "change_order_approved", "change_order", row["id"],
+                  f"Созданы позиция сметы №{item_cur.lastrowid} и задача №{task_cur.lastrowid}; "
+                  f"подтверждение заказчика: {confirmation_ref}",
+                  project_id=project["id"])
+    h.send_json({"id": row["id"], "status": "approved",
+                 "estimate_item_id": item_cur.lastrowid, "task_id": task_cur.lastrowid})
 
 
 # ---------- импорт ----------
