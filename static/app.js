@@ -2142,8 +2142,15 @@ async function renderForeman() {
         api(`/api/projects/${pid}/purchase-requests`),
         api(`/api/projects/${pid}/change-orders`),
       ]);
-      procurementByProject[pid] = { materials: stock.materials || [], requests: procurement.requests || [],
-        changeOrders: changeOrders.change_orders || [] };
+      const materials = stock.materials || [];
+      const reservationPairs = await Promise.all(materials.map(async material => {
+        try {
+          const result = await api(`/api/projects/${pid}/materials/${material.id}/reservations`);
+          return [material.id, result.reservations || []];
+        } catch (err) { return [material.id, []]; }
+      }));
+      procurementByProject[pid] = { materials, reservationsByMaterial: Object.fromEntries(reservationPairs),
+        requests: procurement.requests || [], changeOrders: changeOrders.change_orders || [] };
     } catch (err) {
       procurementByProject[pid] = { materials: [], requests: [], error: err.message };
     }
@@ -2156,6 +2163,16 @@ async function renderForeman() {
         <div class="row-between"><b>${esc(projectName)}</b>
           <div class="actions"><button class="btn btn-ghost btn-sm" data-foreman-purchase-request="${pid}">Заявка на материал</button>
           <button class="btn btn-primary btn-sm" data-foreman-change-order="${pid}">Запрос допработы</button></div></div>
+        ${info.materials?.length ? `<details class="foreman-stock-summary">
+          <summary>Материалы и резервы (${info.materials.length})</summary>
+          ${info.materials.map(mat => {
+            const history = (info.reservationsByMaterial || {})[mat.id] || [];
+            return `<div class="doc-row"><div><b>${esc(mat.name)}</b>
+              <div class="muted small">Физически: ${qty(mat.balance_milli)} ${esc(mat.unit)} · резерв: ${qty(mat.reserved_milli || 0)} ${esc(mat.unit)} · свободно: ${qty(mat.available_milli ?? mat.balance_milli)} ${esc(mat.unit)}</div>
+              ${history.length ? `<div class="muted small">${history.map(r => `${qty(r.qty_milli)} ${esc(mat.unit)} — ${r.status === "active" ? "резерв активен" : "резерв освобождён"}${r.comment ? ": " + esc(r.comment) : ""}`).join("; ")}</div>` : ""}
+            </div></div>`;
+          }).join("")}
+        </details>` : ""}
         ${info.changeOrders?.length ? info.changeOrders.map(co => `<div class="doc-row"><div>
           <b>${esc(co.description)}</b> · ${qty(co.qty_milli)} ${esc(co.unit)}
           <div class="muted small">${esc(({pending:"ожидает решения",approved:"утверждена",rejected:"отклонена"}[co.status] || co.status))}</div>
