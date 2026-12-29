@@ -182,6 +182,67 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(self.owner.json("GET", f"/api/projects/{self.destination_id}/materials")[1]["materials"], [])
         self.assertEqual(self.owner.json("GET", f"/api/projects/{self.source_id}/stock-transfers")[1]["transfers"], [])
 
+    def test_reservation_reduces_available_stock_and_blocks_issue_and_transfer(self):
+        status, reservation = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
+                "qty": "6", "request_id": "reserve-stock-0001", "comment": "Для монтажной бригады",
+            })
+        self.assertEqual(status, 201, reservation)
+        self.assertEqual(reservation["reserved_milli"], 6000)
+        self.assertEqual(reservation["available_milli"], 4000)
+        materials = self.materials(self.source_id)
+        material = next(m for m in materials if m["id"] == self.material_id)
+        self.assertEqual(material["reserved_milli"], 6000)
+        self.assertEqual(material["available_milli"], 4000)
+        issue = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "out", "qty": "4.001", "issued_to_user_id": 1,
+                "request_id": "issue-reserved-0001",
+            })
+        self.assertEqual(issue[0], 400, issue)
+        transfer = self.dispatch("4.001", "transfer-reserved-0001")
+        self.assertEqual(transfer[0], 400, transfer)
+        release = self.owner.json("POST", f"/api/stock-reservations/{reservation['id']}/release")
+        self.assertEqual(release[0], 200, release)
+        self.assertEqual(release[1]["status"], "released")
+        material = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(material["reserved_milli"], 0)
+        self.assertEqual(material["available_milli"], 10000)
+        transfer = self.dispatch("4.001", "transfer-released-0001")
+        self.assertEqual(transfer[0], 201, transfer)
+
+    def test_reservation_is_idempotent_and_cannot_overreserve(self):
+        path = f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations"
+        body = {"qty": "7", "request_id": "reserve-stock-0002", "comment": "Заказ"}
+        first = self.owner.json("POST", path, body)
+        second = self.owner.json("POST", path, body)
+        self.assertEqual(first[0], 201, first)
+        self.assertEqual(second[0], 200, second)
+        self.assertTrue(second[1]["duplicate"])
+        self.assertEqual(first[1]["id"], second[1]["id"])
+        self.assertEqual(self.owner.json("POST", path, {
+            "qty": "4", "request_id": "reserve-stock-0003",
+        })[0], 400)
+        conflict = self.owner.json("POST", path, {
+            "qty": "6", "request_id": "reserve-stock-0002", "comment": "Другое назначение",
+        })
+        self.assertEqual(conflict[0], 409, conflict)
+        self.assertEqual(self.foreman.json("POST", path, {
+            "qty": "1", "request_id": "reserve-foreman-0001",
+        })[0], 403)
+
+    def test_reservation_release_is_idempotent_and_company_scoped(self):
+        status, reservation = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
+                "qty": "2", "request_id": "reserve-stock-0004",
+            })
+        self.assertEqual(status, 201, reservation)
+        first = self.owner.json("POST", f"/api/stock-reservations/{reservation['id']}/release")
+        second = self.owner.json("POST", f"/api/stock-reservations/{reservation['id']}/release")
+        self.assertEqual(first[0], 200, first)
+        self.assertEqual(second[0], 200, second)
+        self.assertTrue(second[1]["idempotent"])
+
     def test_foreman_cannot_dispatch_or_receive_company_stock(self):
         body = {"destination_project_id": self.destination_id, "material_id": self.material_id,
                 "qty": "1", "request_id": self.request_id}
