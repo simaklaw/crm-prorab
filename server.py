@@ -3655,6 +3655,176 @@ def _build_document_xlsx(data):
     return buf.getvalue()
 
 
+
+
+def _build_ks2_working_xlsx(data):
+    """Build a clearly-labelled working KS-2 form from an issued act snapshot.
+
+    Contract and signatory particulars absent from the CRM are deliberately blank.
+    """
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    d, project, company = data["document"], data["project"], data["company"]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "КС-2"
+    ws.sheet_view.showGridLines = False
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.25
+    ws.page_margins.right = 0.25
+    ws.page_margins.top = 0.45
+    ws.page_margins.bottom = 0.45
+    ws.freeze_panes = "A12"
+
+    dark = "244B38"
+    thin = Side(style="thin", color="9A9A9A")
+    medium = Side(style="medium", color=dark)
+
+    def safe_text(value):
+        value = str(value or "")
+        return "'" + value if value[:1] in ("=", "+", "-", "@") else value
+
+    ws.merge_cells("A1:G1")
+    ws["A1"] = "АКТ О ПРИЁМКЕ ВЫПОЛНЕННЫХ РАБОТ — РАБОЧАЯ ФОРМА КС-2"
+    ws["A1"].font = Font(name="Arial", size=14, bold=True, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", fgColor=dark)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 30
+
+    ws.merge_cells("A2:G2")
+    ws["A2"] = ("Проект для проверки. Перед подписанием проверьте договорные реквизиты, "
+                "период, шифры расценок, представителей и применимость формы к договору.")
+    ws["A2"].font = Font(name="Arial", size=9, italic=True, color="7E4920")
+    ws["A2"].fill = PatternFill("solid", fgColor="F7EBDD")
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[2].height = 32
+
+    metadata = [
+        ("Исполнитель", company.get("name", ""), "ИНН", company.get("inn", "")),
+        ("Заказчик", company.get("customer_name", ""), "Объект", project.get("name", "")),
+        ("Адрес объекта", project.get("address", ""), "Акт CRM", d.get("number", "")),
+        ("Договор №", "", "Дата договора", ""),
+        ("Отчётный период с", "", "по", ""),
+        ("Дата формирования", str(d.get("created_at", ""))[:10], "Документ CRM ID", str(d.get("id", ""))),
+    ]
+    row = 4
+    for left_label, left_value, right_label, right_value in metadata:
+        ws.cell(row, 1, left_label).font = Font(bold=True, color=dark)
+        ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=4)
+        ws.cell(row, 2, safe_text(left_value))
+        ws.cell(row, 5, right_label).font = Font(bold=True, color=dark)
+        ws.merge_cells(start_row=row, start_column=6, end_row=row, end_column=7)
+        ws.cell(row, 6, safe_text(right_value))
+        for col in range(1, 8):
+            ws.cell(row, col).alignment = Alignment(vertical="center", wrap_text=True)
+        row += 1
+
+    headers = ["№", "№ позиции / шифр", "Наименование работ", "Ед. изм.",
+               "Количество", "Цена за единицу, ₽", "Стоимость, ₽"]
+    header_row = 11
+    for col, value in enumerate(headers, 1):
+        cell = ws.cell(header_row, col, value)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = Border(top=medium, bottom=medium, left=thin, right=thin)
+    ws.row_dimensions[header_row].height = 34
+
+    first_data_row = header_row + 1
+    for index, line in enumerate(data["lines"], 1):
+        r = first_data_row + index - 1
+        values = [index, "", safe_text(line.get("description")), safe_text(line.get("unit")),
+                  int(line.get("qty_milli") or 0) / 1000,
+                  int(line.get("price_kop") or 0) / 100,
+                  int(line.get("amount_kop") or 0) / 100]
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(r, col, value)
+            cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            cell.alignment = Alignment(vertical="top", wrap_text=(col in (2, 3, 4)))
+            if col in (5, 6, 7):
+                cell.number_format = '#,##0.000' if col == 5 else '#,##0.00'
+                cell.alignment = Alignment(horizontal="right", vertical="top")
+        if index % 2 == 0:
+            for col in range(1, 8):
+                ws.cell(r, col).fill = PatternFill("solid", fgColor="F8F7F2")
+
+    total_row = first_data_row + len(data["lines"])
+    ws.merge_cells(start_row=total_row, start_column=1, end_row=total_row, end_column=6)
+    ws.cell(total_row, 1, "ИТОГО ПО АКТУ")
+    ws.cell(total_row, 1).font = Font(bold=True, color="FFFFFF")
+    ws.cell(total_row, 1).fill = PatternFill("solid", fgColor=dark)
+    ws.cell(total_row, 7, int(d.get("total_kop") or 0) / 100)
+    ws.cell(total_row, 7).number_format = '#,##0.00'
+    ws.cell(total_row, 7).font = Font(bold=True, color="FFFFFF")
+    ws.cell(total_row, 7).fill = PatternFill("solid", fgColor=dark)
+    for col in range(1, 8):
+        ws.cell(total_row, col).border = Border(top=medium, bottom=medium)
+
+    sign_row = total_row + 3
+    ws.merge_cells(start_row=sign_row, start_column=1, end_row=sign_row, end_column=3)
+    ws.cell(sign_row, 1, "Сдал: представитель исполнителя")
+    ws.merge_cells(start_row=sign_row, start_column=5, end_row=sign_row, end_column=7)
+    ws.cell(sign_row, 5, "Принял: представитель заказчика")
+    for col in (1, 5):
+        ws.cell(sign_row, col).font = Font(bold=True, color=dark)
+    for line_row in (sign_row + 2, sign_row + 4):
+        ws.merge_cells(start_row=line_row, start_column=1, end_row=line_row, end_column=3)
+        ws.merge_cells(start_row=line_row, start_column=5, end_row=line_row, end_column=7)
+        for col in (1, 5):
+            ws.cell(line_row, col, " ")
+            ws.cell(line_row, col).border = Border(bottom=thin)
+    ws.merge_cells(start_row=sign_row + 3, start_column=1, end_row=sign_row + 3, end_column=3)
+    ws.merge_cells(start_row=sign_row + 3, start_column=5, end_row=sign_row + 3, end_column=7)
+    ws.cell(sign_row + 3, 1, "ФИО, должность")
+    ws.cell(sign_row + 3, 5, "ФИО, должность")
+    ws.merge_cells(start_row=sign_row + 5, start_column=1, end_row=sign_row + 5, end_column=3)
+    ws.merge_cells(start_row=sign_row + 5, start_column=5, end_row=sign_row + 5, end_column=7)
+    ws.cell(sign_row + 5, 1, "М.П. (при наличии)")
+    ws.cell(sign_row + 5, 5, "М.П. (при наличии)")
+
+    widths = {1: 6, 2: 17, 3: 44, 4: 11, 5: 14, 6: 19, 7: 19}
+    for col, width in widths.items():
+        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.print_title_rows = f"1:{header_row}"
+    ws.print_area = f"A1:G{sign_row + 5}"
+
+    source = wb.create_sheet("Источник данных")
+    source.append(["Источник", "Значение"])
+    source.append(["CRM document ID", d.get("id")])
+    source.append(["Номер исходного акта CRM", safe_text(d.get("number"))])
+    source.append(["Статус", safe_text(d.get("status", "issued"))])
+    source.append(["Сумма, коп.", int(d.get("total_kop") or 0)])
+    source.append([])
+    source.append(["№ строки", "ID принятого отчёта", "Работа", "Ед. изм.",
+                   "Принято, milli", "Цена, коп.", "Сумма, коп."])
+    for index, line in enumerate(data["lines"], 1):
+        source.append([index, line.get("report_id"), safe_text(line.get("description")),
+                       safe_text(line.get("unit")), line.get("qty_milli"),
+                       line.get("price_kop"), line.get("amount_kop")])
+    source.column_dimensions["A"].width = 22
+    source.column_dimensions["B"].width = 22
+    source.column_dimensions["C"].width = 42
+    for col in ("D", "E", "F", "G"):
+        source.column_dimensions[col].width = 18
+    for cell in source[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+    for cell in source[7]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+
+    output = io.BytesIO()
+    wb.save(output)
+    return output.getvalue()
+
+
+
 def _build_document_docx(data):
     """Формирует редактируемую локальную DOCX-форму из неизменяемого снимка документа."""
     from docx import Document
@@ -3779,6 +3949,25 @@ def export_document_xlsx(h, conn, did):
     h.send_response(200)
     h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     h.send_header("Content-Disposition", f'attachment; filename="document-{d["id"]}.xlsx"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
+
+
+
+@route("GET", r"/api/documents/(?P<did>\d+)/ks2\.xlsx")
+def export_document_ks2_xlsx(h, conn, did):
+    user = h.require_user(conn, "owner")
+    data = document_payload(conn, did, user)
+    if data["document"]["kind"] != "act":
+        raise ApiError(400, "Форма КС-2 формируется только из документа-акта")
+    payload = _build_ks2_working_xlsx(data)
+    d = data["document"]
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    h.send_header("Content-Disposition", f'attachment; filename="KS-2-working-{d["id"]}.xlsx"')
     h.send_header("Content-Length", str(len(payload)))
     h.send_header("Cache-Control", "no-store")
     h.send_header("X-Content-Type-Options", "nosniff")
