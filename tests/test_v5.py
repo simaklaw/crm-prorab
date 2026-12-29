@@ -590,6 +590,26 @@ class V5Test(unittest.TestCase):
             **reversal_body, "request_id": "advance-reversal-0003", "amount": "1", "reason": ""})
         self.assertEqual(st, 400, immutable)
 
+        # Регистр сторно защищён от физического изменения и удаления на уровне SQLite.
+        db_reversal = sqlite3.connect(self.db)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db_reversal.execute(
+                    "UPDATE customer_advance_allocation_reversals SET reason='подмена' WHERE id=?",
+                    (reversal["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db_reversal.execute(
+                    "DELETE FROM customer_advance_allocation_reversals WHERE id=?",
+                    (reversal["id"],))
+        finally:
+            db_reversal.close()
+
+        # Сторно доступно только владельцу.
+        st, denied_reversal = self.foreman.json(
+            "POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse", {
+                **reversal_body, "request_id": "foreman-reversal-0001"})
+        self.assertEqual(st, 403, denied_reversal)
+
         # Обычный платёж учитывает только чистый зачёт после сторно.
         st, payment = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
             "request_id": "advance-direct-pay-01", "amount": "700",
