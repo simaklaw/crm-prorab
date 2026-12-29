@@ -309,6 +309,12 @@ def main():
                 return data.materials.find(m => m.id === args.mid)?.balance_milli;
             }""", {"pid": current_project_id, "mid": material_id})
             expect(source_balance == 8000, "отправка уменьшила остаток источника на количество перемещения")
+            expect(owner.locator("button[data-transfer-receive]").count() == 0,
+                   "источник не может подтвердить получение собственного отправления")
+            owner.goto(BASE + "/#/project/" + str(destination_project_id))
+            owner.wait_for_selector("h1:has-text('Объект-получатель E2E')")
+            owner.click('[data-tab="stock"]')
+            owner.wait_for_selector(".stock-transfer-panel button[data-transfer-receive]")
             owner.once("dialog", lambda dialog: dialog.accept())
             owner.locator("button[data-transfer-receive]").first.click()
             owner.wait_for_function("""() => document.querySelector('.stock-transfer-panel')
@@ -317,7 +323,11 @@ def main():
                 const data = await fetch('/api/projects/' + args.pid + '/materials').then(r => r.json());
                 return data.materials.find(m => m.name === 'Кабель для E2E')?.balance_milli;
             }""", {"pid": destination_project_id})
-            expect(destination_balance == 2000, "приёмка перемещения добавила материал на объект-получатель")
+            expect(destination_balance == 2000, "приёмка на объекте-получателе добавила материал в его остаток")
+            owner.goto(BASE + "/#/project/" + str(current_project_id))
+            owner.wait_for_selector("h1:has-text('Дом')")
+            owner.click('[data-tab="stock"]')
+            owner.wait_for_selector('button[data-move^="out:"]')
 
             owner.click(f'button[data-move="out:{material_id}"]')
             owner.wait_for_selector("#move-form")
