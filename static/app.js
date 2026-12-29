@@ -1976,7 +1976,7 @@ function openAookModal(data, onSuccess, doc = null) {
   const a = doc?.aook_data || {};
   const decision = a.decision || {};
   const people = (doc?.participants || []).map(p =>
-    [p.category, p.name, p.position, p.organization, p.authority].join(" | ")).join("\n");
+    [({developer:"Застройщик / техзаказчик", builder:"Подрядчик", builder_control:"Строительный контроль подрядчика", designer:"Проектировщик", subcontractor:"Фактический исполнитель"})[p.category] || p.category, p.name, p.position, p.organization, p.authority].join(" | ")).join("\n");
   const m = openModal(`
     <h2>${editing ? "Редактирование черновика АООК" : "Новый черновик АООК"}</h2>
     <p class="muted small">Рекомендуемый образец приложения № 4 к приказу Минстроя России № 344/пр. Заполняйте по документам объекта; решение комиссии и подписи не создаются автоматически.</p>
@@ -2000,7 +2000,7 @@ function openAookModal(data, onSuccess, doc = null) {
         <label>Полное нагружение — условия<textarea name="full_load_conditions" rows="2" maxlength="4000">${esc(decision.full_load_conditions || "")}</textarea></label>
         <label>Разрешённые последующие работы<textarea name="subsequent_work" rows="2" maxlength="4000">${esc(decision.subsequent_work || "")}</textarea></label>
       </fieldset>
-      <label class="full">Представители комиссии<textarea name="participants" rows="5" placeholder="Каждая строка: категория | ФИО | должность | организация | основание полномочий">${esc(people)}</textarea><span class="muted small">Категории: developer, builder, builder_control, designer, subcontractor. Проектировщика указывайте, если он привлечён.</span></label>
+      <label class="full">Представители комиссии<textarea name="participants" rows="5" placeholder="Каждая строка: категория | ФИО | должность | организация | основание полномочий">${esc(people)}</textarea><span class="muted small">Категории: Застройщик / техзаказчик; Подрядчик; Строительный контроль подрядчика; Проектировщик (если привлечён); Фактический исполнитель (при субподряде).</span></label>
       <label class="full">Дополнительные сведения<textarea name="additional_info" rows="2" maxlength="4000">${esc(a.additional_info || "")}</textarea></label>
       <label>Количество экземпляров<input name="copies_count" maxlength="100" value="${esc(a.copies_count || "")}"></label>
       ${editing ? `<label class="full">Причина изменения<input name="change_summary" maxlength="500" placeholder="Например, уточнены реквизиты проекта"></label>` : ""}
@@ -2015,7 +2015,12 @@ function openAookModal(data, onSuccess, doc = null) {
     event.preventDefault();
     const f = form.elements;
     const participants = f.participants.value.split("\n").map(line => line.trim()).filter(Boolean).map(line => {
-      const [category = "", name = "", position = "", organization = "", authority = ""] = line.split("|").map(x => x.trim());
+      const [categoryLabel = "", name = "", position = "", organization = "", authority = ""] = line.split("|").map(x => x.trim());
+      const categories = {"застройщик / техзаказчик":"developer", "застройщик":"developer",
+        "технический заказчик":"developer", "подрядчик":"builder",
+        "строительный контроль подрядчика":"builder_control", "проектировщик":"designer",
+        "фактический исполнитель":"subcontractor"};
+      const category = categories[categoryLabel.toLowerCase()] || categoryLabel;
       return { category, name, role: category, position, organization, authority };
     });
     const aook_data = {
