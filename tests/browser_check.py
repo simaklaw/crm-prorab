@@ -228,7 +228,7 @@ def main():
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('1 записей')")
             journal_card.locator("details summary").click()
-            expect(journal_card.inner_text().includes("Армирование фундаментной плиты"),
+            expect("Армирование фундаментной плиты" in journal_card.inner_text(),
                    "рабочая запись отображается в общем журнале")
 
             owner.click('[data-tab="estimate"]')
