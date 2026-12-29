@@ -31,6 +31,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from db import connect as _connect_db
+from stock_cost import issue_cost_split, allocate_return_cost, replay_cost_events
 from auth import hash_password, public_user, verify_password
 from auth_sessions import create_session, load_session_user, revoke_session, revoke_user_sessions
 from finance import (
@@ -5990,6 +5991,14 @@ def _append_stock_cost_event(conn, user, project_id, material_id, event_type,
          request_key, user["id"], str(user.get("name") or ""), str(comment or "")))
 
 
+def _stock_cost_state(conn, company_id, material_id):
+    events = [dict(row) for row in conn.execute(
+        "SELECT id, effective_at, qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+        "FROM stock_cost_events WHERE company_id=? AND material_id=? ORDER BY id",
+        (company_id, material_id)).fetchall()]
+    return replay_cost_events(events)
+
+
 def _stock_issue_open_rows(conn, company_id, project_id, material_id, foreman_id=None):
     issues = [dict(row) for row in conn.execute(
         "SELECT sm.*, u.name recipient_name FROM stock_moves sm "
@@ -6234,29 +6243,48 @@ def add_stock_move(h, conn, pid, mid):
             if move_type == "out" and recipient and recipient["role"] == "foreman":
                 _ensure_project_foreman_member(conn, user, p, recipient)
 
+            event_at = now_iso()
             cost_total_kop = None
+            issue_cost_event = None
+            issue_cost_allocation = None
             if move_type == "out":
-                unit_cost_kop = _material_landed_average_price(conn, m)
-                cost_total_kop = line_amount_kop(qty, unit_cost_kop)
-            elif move_type == "return" and issue_row and issue_row["cost_total_kop"] is not None:
-                prior_returns = conn.execute(
-                    "SELECT COALESCE(SUM(qty_milli),0) qty, "
-                    "COALESCE(SUM(cost_total_kop),0) cost, "
-                    "COALESCE(SUM(CASE WHEN cost_total_kop IS NULL THEN 1 ELSE 0 END),0) unknown_count "
-                    "FROM stock_moves WHERE return_of_move_id=? AND move_type='return'",
-                    (return_of_move_id,)).fetchone()
-                issue_qty = int(issue_row["qty_milli"])
-                returned_before = int(prior_returns["qty"])
-                returned_after = returned_before + qty
-                if returned_after > issue_qty:
-                    raise ApiError(400, "Сумма возвратов превышает исходную выдачу")
-                # If any prior linked return has unknown legacy cost, don't invent a
-                # residual value for the later return.
-                if int(prior_returns["unknown_count"]) == 0:
-                    issue_cost = int(issue_row["cost_total_kop"])
-                    cumulative_cost = (issue_cost if returned_after == issue_qty else
-                                       (issue_cost * returned_after + issue_qty // 2) // issue_qty)
-                    cost_total_kop = cumulative_cost - int(prior_returns["cost"])
+                _ensure_stock_cost_opening(conn, user, p["id"], m["id"], event_at)
+                state = _stock_cost_state(conn, user["company_id"], m["id"])
+                try:
+                    issue_cost_allocation = issue_cost_split(
+                        state["known_qty_milli"], state["known_cost_kop"],
+                        state["unknown_qty_milli"], qty)
+                except ValueError as exc:
+                    raise ApiError(409, "Не удалось оценить выдачу по стоимостному регистру: " + str(exc)) from exc
+                cost_total_kop = issue_cost_allocation["cost_total_kop"]
+            elif move_type == "return":
+                if issue_row:
+                    issue_cost_event = conn.execute(
+                        "SELECT * FROM stock_cost_events WHERE company_id=? AND material_id=? "
+                        "AND source_type='stock_move' AND source_id=? AND event_type='issue' "
+                        "ORDER BY id LIMIT 1",
+                        (user["company_id"], m["id"], return_of_move_id)).fetchone()
+                if issue_cost_event:
+                    prior = [dict(row) for row in conn.execute(
+                        "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                        "FROM stock_cost_events WHERE related_event_id=? AND event_type='return' ORDER BY id",
+                        (issue_cost_event["id"],)).fetchall()]
+                    returned_qty = sum(int(x["qty_delta_milli"]) for x in prior)
+                    returned_unknown = sum(int(x["unknown_qty_delta_milli"]) for x in prior)
+                    returned_known = returned_qty - returned_unknown
+                    returned_cost = sum(int(x["cost_delta_kop"] or 0) for x in prior)
+                    try:
+                        issue_cost_allocation = allocate_return_cost(
+                            abs(int(issue_cost_event["qty_delta_milli"])),
+                            abs(int(issue_cost_event["unknown_qty_delta_milli"])),
+                            abs(int(issue_cost_event["qty_delta_milli"]) - int(issue_cost_event["unknown_qty_delta_milli"])),
+                            abs(int(issue_cost_event["cost_delta_kop"] or 0)),
+                            returned_qty, returned_unknown, returned_known, returned_cost, qty)
+                    except ValueError as exc:
+                        raise ApiError(409, "Не удалось распределить возврат по исходной себестоимости: " + str(exc)) from exc
+                    cost_total_kop = issue_cost_allocation["cost_total_kop"]
+                else:
+                    _ensure_stock_cost_opening(conn, user, p["id"], m["id"], event_at)
             cur = conn.execute(
                 "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
                 "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
@@ -6265,6 +6293,25 @@ def add_stock_move(h, conn, pid, mid):
                 (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment,
                  user["id"], now_iso(), request_id, issued_to_user_id, return_of_move_id,
                  cost_total_kop))
+            if move_type == "out":
+                _append_stock_cost_event(
+                    conn, user, p["id"], m["id"], "issue",
+                    -qty, -issue_cost_allocation["unknown_qty_milli"],
+                    -issue_cost_allocation["cost_total_kop"], "stock_move",
+                    cur.lastrowid, event_at, comment)
+            elif move_type == "return":
+                if issue_cost_event:
+                    related_event_id = int(issue_cost_event["id"])
+                    unknown_delta = issue_cost_allocation["unknown_qty_milli"]
+                    cost_delta = issue_cost_allocation["cost_total_kop"]
+                else:
+                    related_event_id = None
+                    unknown_delta = qty
+                    cost_delta = None
+                _append_stock_cost_event(
+                    conn, user, p["id"], m["id"], "return",
+                    qty, unknown_delta, cost_delta, "stock_move",
+                    cur.lastrowid, event_at, comment, related_event_id)
             recipient_label = (recipient["name"] if recipient else
                                ("старый нераспределённый остаток" if move_type == "return" and issued_to_user_id is None
                                 else "не применимо"))
