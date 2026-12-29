@@ -420,6 +420,9 @@ class V5Test(unittest.TestCase):
             # Старый формат: актуальные на тот момент таблицы, но журнала версий ещё нет.
             conn.executescript(server.SCHEMA)
             server.ensure_columns(conn)
+            conn.execute(
+                "INSERT INTO sessions (token, user_id, created_at, expires_at) "
+                "VALUES ('legacy-plaintext-session', 1, '2026-01-01', '2999-01-01')")
             self.assertIsNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
             ).fetchone())
@@ -433,7 +436,8 @@ class V5Test(unittest.TestCase):
             self.assertEqual([(row["version"], row["name"]) for row in rows],
                              [(1, "legacy_schema_baseline"), (2, "project_expenses_ledger"),
                               (3, "customer_advance_ledger"),
-                              (4, "customer_advance_allocation_reversals")])
+                              (4, "customer_advance_allocation_reversals"),
+                              (5, "session_token_hash")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
@@ -443,12 +447,17 @@ class V5Test(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
 
+            session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+            self.assertIn("token_hash", session_columns)
+            self.assertNotIn("token", session_columns)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+
             # Повторный запуск не добавляет повторные записи и не меняет даты применения.
             applied_at = conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 4)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 5)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
