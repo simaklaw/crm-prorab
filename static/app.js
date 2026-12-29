@@ -1374,6 +1374,16 @@ async function renderStockTab(body, data) {
     ]);
     mats = stock.materials || [];
     requests = procurement.requests || [];
+    const reservationPairs = await Promise.all(mats.map(async material => {
+      try {
+        const result = await api(`/api/projects/${pid}/materials/${material.id}/reservations`);
+        return [material.id, result];
+      } catch (err) {
+        return [material.id, { reservations: [], reserved_milli: material.reserved_milli || 0,
+          available_milli: material.available_milli ?? material.balance_milli }];
+      }
+    }));
+    var reservationsByMaterial = Object.fromEntries(reservationPairs);
     suppliers = supplierData.suppliers || [];
     analytics = analyticsData.rows || [];
     analyticsTruncated = Boolean(analyticsData.truncated);
@@ -1408,15 +1418,29 @@ async function renderStockTab(body, data) {
         ${projectAnalytics.truncated ? '<p class="muted small">В расчёт включены последние 1 000 приёмок. История длиннее лимита.</p>' : ""}
       </section>` : ""}
     <h3>Материалы на объекте</h3>
-    ${mats.length ? mats.map(m => `
+    ${mats.length ? mats.map(m => {
+      const reservationData = reservationsByMaterial[m.id] || { reservations: [] };
+      const reservations = reservationData.reservations || [];
+      return `
       <div class="card doc-row"><div>
         <b>${esc(m.name)}</b> ${m.low_stock ? badge("заканчивается", "b-part") : ""}
-        <div class="muted small">Остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""} · закуплено на ${money(m.purchased_kop || 0)}${m.transport_kop ? ` · доставка ${money(m.transport_kop)}` : ""}</div>
+        <div class="muted small">Физический остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>
+          · резерв: <b>${qty(m.reserved_milli || reservationData.reserved_milli || 0)} ${esc(m.unit)}</b>
+          · свободно: <b>${qty(m.available_milli ?? reservationData.available_milli ?? m.balance_milli)} ${esc(m.unit)}</b>
+          ${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""}</div>
+        <div class="muted small">Закуплено на ${money(m.purchased_kop || 0)}${m.transport_kop ? ` · доставка ${money(m.transport_kop)}` : ""}</div>
+        ${reservations.length ? `<details class="stock-reservations"><summary>Резервы и история (${reservations.length})</summary>
+          ${reservations.map(r => `<div class="doc-line"><span><b>${qty(r.qty_milli)} ${esc(m.unit)}</b> · ${r.status === "active" ? "активен" : "освобождён"}
+            <div class="muted small">${esc(r.comment || "Без комментария")} · ${esc(r.created_by_name || "Пользователь")} · ${fmtDate(r.created_at)}</div>
+            ${r.released_at ? `<div class="muted small">Освобождён: ${fmtDate(r.released_at)}</div>` : ""}</span>
+            ${isOwner && r.status === "active" ? `<button class="btn btn-ghost btn-sm" data-reservation-release="${r.id}">Освободить</button>` : ""}</div>`).join("")}
+        </details>` : '<p class="muted small">Активных резервов и истории нет.</p>'}
       </div><div class="actions">
-        ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button>` : ""}
+        ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button><button class="btn btn-ghost btn-sm" data-reserve="${m.id}">Резервировать</button>` : ""}
         <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
-      </div></div>`).join("")
+      </div></div>`;
+    }).join("")}
       : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
     ${isOwner ? `<div class="row-between"><h3>Поставщики</h3><button class="btn btn-primary btn-sm" id="supplier-add-btn">Добавить поставщика</button></div><div class="card">
       ${suppliers.length ? suppliers.map(s => `<div class="doc-line"><span><b>${esc(s.name)}</b> ${s.is_active ? "" : '<span class="badge">Неактивен</span>'}<span class="muted small"> · заказов: ${s.order_count || 0} · закуплено на ${money(s.received_value_kop || 0)}</span>
@@ -1480,6 +1504,19 @@ async function renderStockTab(body, data) {
   if (addBtn) addBtn.onclick = () => openMaterialModal(data);
   document.getElementById("purchase-request-btn").onclick = () =>
     openPurchaseRequestModal(data, mats, () => isOwner ? renderProject(pid) : renderForeman());
+  body.querySelectorAll("[data-reserve]").forEach(b => b.onclick = () => {
+    const mat = mats.find(x => x.id === Number(b.dataset.reserve));
+    if (mat) openStockReservationModal(data, mat);
+  });
+  body.querySelectorAll("[data-reservation-release]").forEach(b => b.onclick = async () => {
+    const id = Number(b.dataset.reservationRelease);
+    if (!id || !confirm("Освободить этот резерв? Материал снова станет доступен для расхода и перемещения.")) return;
+    busy(b, true);
+    try {
+      await api(`/api/stock-reservations/${id}/release`, { method: "POST", body: {} });
+      toast("Резерв освобождён"); await renderProject(pid);
+    } catch (err) { busy(b, false); toast(err.message, "error"); }
+  });
   body.querySelectorAll("[data-move]").forEach(b => b.onclick = async () => {
     const [type, mid] = b.dataset.move.split(":");
     const mat = mats.find(x => x.id === Number(mid));
@@ -1850,6 +1887,35 @@ function openMaterialModal(data) {
         name: f.name.value, unit: f.unit.value, min_qty: f.min_qty.value || undefined } });
       closeModal(); toast("Материал добавлен"); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
+}
+
+async function openStockReservationModal(data, mat) {
+  const pid = data.project.id;
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() :
+    String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  const m = openModal(`
+    <h2>Резерв материала</h2>
+    <p><b>${esc(mat.name)}</b> · свободно ${qty(mat.available_milli ?? mat.balance_milli)} ${esc(mat.unit)}</p>
+    <p class="muted small">Резерв уменьшает свободный остаток. Он не списывает материал и может быть освобождён владельцем.</p>
+    <div id="reserve-error"></div>
+    <form id="reserve-form">
+      <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required></label>
+      <label>Назначение / комментарий<input name="comment" maxlength="500" placeholder="Например, для монтажной бригады"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="reserve-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Создать резерв</button></div>
+    </form>`);
+  m.querySelector("#reserve-cancel").onclick = closeModal;
+  const form = m.querySelector("#reserve-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]'); busy(btn, true);
+    try {
+      await api(`/api/projects/${pid}/materials/${mat.id}/reservations`, {
+        method: "POST", body: { qty: form.qty.value, comment: form.comment.value, request_id: requestId }
+      });
+      closeModal(); toast("Материал зарезервирован"); await renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены; повторная отправка использует тот же ключ."); }
   };
 }
 
