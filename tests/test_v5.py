@@ -482,6 +482,11 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, after_receipt)
         self.assertEqual(after_receipt["paid_kop"], baseline_paid_kop)
         self.assertEqual(after_receipt["customer_advance_available_kop"], 70000)
+        st, archive_blocked = self.owner.json("POST", "/api/projects/1/archive", {
+            "reason": "Проверка незачтённого аванса"})
+        self.assertEqual(st, 409, archive_blocked)
+        self.assertIn("unallocated_customer_advance",
+                      [item["code"] for item in archive_blocked.get("blockers", [])])
 
         # Потерянный ответ не должен создавать повторное поступление.
         st, duplicate = self.owner.json("POST", "/api/projects/1/customer-advances", receipt_body)
