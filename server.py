@@ -5188,7 +5188,7 @@ def list_stock_reservations(h, conn, pid, mid):
         "WHERE sr.company_id=? AND sr.project_id=? AND sr.material_id=? ORDER BY sr.id DESC",
         (user["company_id"], project["id"], material["id"])).fetchall()
     if user["role"] == "foreman":
-        rows = [row for row in rows if row["created_by"] == user["id"]]
+        pass  # Project members may inspect the complete reservation ledger.
     h.send_json({"reservations": [dict(row) for row in rows],
                  "reserved_milli": _material_reserved(conn, material["id"]),
                  "available_milli": max(0, _material_balance(conn, material["id"]) -
