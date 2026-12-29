@@ -2798,13 +2798,13 @@ def add_payment(h, conn, did):
 
 
 # ---------- авансы заказчика ----------
-def _customer_advance_project(conn, user, pid):
+def _customer_advance_project(conn, user, pid, allow_archived=False):
     project = conn.execute(
         "SELECT * FROM projects WHERE id=? AND company_id=?",
         (int(pid), user["company_id"])).fetchone()
     if not project:
         raise ApiError(404, "Объект не найден")
-    if project["archived_at"]:
+    if project["archived_at"] and not allow_archived:
         raise ApiError(409, "Архивный объект доступен только для чтения")
     return project
 
@@ -2848,7 +2848,7 @@ def _advance_available_kop(conn, advance_id):
 @route("GET", r"/api/projects/(?P<pid>\d+)/customer-advances")
 def list_customer_advances(h, conn, pid):
     user = h.require_user(conn, "owner")
-    project = _customer_advance_project(conn, user, pid)
+    project = _customer_advance_project(conn, user, pid, allow_archived=True)
     advances = [dict(r) for r in conn.execute(
         "SELECT a.*, "
         "COALESCE((SELECT SUM(x.amount_kop) FROM customer_advance_allocations x WHERE x.advance_id=a.id),0) allocated_kop, "
@@ -3261,8 +3261,7 @@ def export_documents_registry(h, conn, pid):
     w = csv.writer(buf, delimiter=";")
     w.writerow(["Номер", "Тип", "Дата", "Статус", "Сумма, ₽", "Оплачено, ₽", "Долг, ₽", "Причина аннулирования"])
     for d in rows:
-        paid = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
-                            (d["id"],)).fetchone()["s"]
+        paid = _invoice_paid_kop(conn, d["id"])
         rub, kop = divmod(int(paid), 100)
         trub, tkop = divmod(int(d["total_kop"]), 100)
         debt = int(d["total_kop"] - paid) if d["kind"] == "invoice" and not ("status" in d.keys() and d["status"] == "voided") else 0
