@@ -4690,13 +4690,15 @@ def _build_m29_working_xlsx(project, company, period_start, period_end, reports,
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/m29.xlsx")
 def export_project_m29_xlsx(h, conn, pid):
-    user, project = get_project_owner(conn, h, pid)
+    user, project_row = get_project_owner(conn, h, pid)
+    project = dict(project_row)
     query = parse_qs(urlparse(h.path).query)
     period_start = valid_date_str((query.get("start") or [""])[0], "Начало периода")
     period_end = valid_date_str((query.get("end") or [""])[0], "Окончание периода")
     if period_start > period_end:
         raise ApiError(400, "Начало периода не может быть позже окончания")
-    company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
+    company = dict(conn.execute(
+        "SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone())
     reports = [dict(row) for row in conn.execute(
         "SELECT r.id, r.work_date, r.qty_milli, r.accepted_milli, r.status, r.comment, "
         "e.name item_name, e.unit work_unit "
