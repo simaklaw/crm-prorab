@@ -2961,10 +2961,42 @@ def _executive_document_row(conn, user, did):
     return row
 
 
+def _executive_document_completeness(data):
+    """Administrative field checklist; it is not a legal conclusion or approval to sign."""
+    participants = data.get("participants") or []
+    attachments = data.get("attachments") or []
+    categories = {str(item.get("category") or "") for item in attachments}
+    checks = [
+        ("number_date", "Номер и дата акта", bool(data.get("doc_number") and data.get("document_date"))),
+        ("inspection_date", "Дата освидетельствования", bool(data.get("inspection_date"))),
+        ("participants", "Состав участников комиссии", bool(participants) and all(
+            bool(str(item.get("name") or "").strip() and str(item.get("role") or "").strip())
+            for item in participants)),
+        ("project_document", "Проектная/рабочая документация", bool(data.get("project_document"))),
+        ("materials", "Сведения о материалах", bool(data.get("materials_description") or "material" in categories)),
+        ("quality", "Документы качества или лабораторные подтверждения",
+         bool(data.get("quality_documents") or categories.intersection({"quality", "laboratory"}))),
+        ("inspection_result", "Результат фактического осмотра", bool(data.get("inspection_result"))),
+        ("subsequent_work", "Заключение о последующих работах", bool(data.get("subsequent_work"))),
+        ("attachments", "Файлы приложений", bool(attachments)),
+    ]
+    items = [{"code": code, "label": label, "complete": complete}
+             for code, label, complete in checks]
+    completed = sum(1 for item in items if item["complete"])
+    return {
+        "completed": completed,
+        "total": len(items),
+        "missing": [item["label"] for item in items if not item["complete"]],
+        "items": items,
+        "notice": "Это проверка заполнения карточки CRM, а не юридическое заключение о комплектности или подтверждение освидетельствования."
+    }
+
+
 def _executive_document_payload(row):
     data = dict(row)
     data["participants"] = json.loads(data.pop("participants_json") or "[]")
     data["attachments"] = json.loads(data.pop("attachments_json") or "[]")
+    data["completeness"] = _executive_document_completeness(data)
     return data
 
 
