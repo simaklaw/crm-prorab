@@ -338,6 +338,7 @@ def main():
             owner.click(f'button[data-move="in:{material_id}"]')
             owner.wait_for_selector("#move-form")
             owner.fill('#move-form input[name="qty"]', "10")
+            owner.fill('#move-form input[name="price"]', "100")
             owner.click('#move-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector('button[data-move^="out:"]')
