@@ -1671,7 +1671,8 @@ function openPaymentModal(data, did) {
     <p class="muted small">Сумма счёта: <b>${money(d.total_kop)}</b> · уже оплачено: <b>${money(d.paid_kop || 0)}</b> · долг: <b>${money(d.debt_kop || 0)}</b>. Переплата запрещена.</p>
     <div id="pay-err"></div>
     <form id="pay-form">
-      <label>Сумма оплаты, ₽<input name="amount" inputmode="decimal" placeholder="например, 12000" required></label>
+      <label>Сумма оплаты, ₽<input name="amount" inputmode="decimal" value="${(Number(d.debt_kop || 0) / 100).toFixed(2).replace(".", ",")}" required>
+        <span class="muted small">Подставлена вся оставшаяся задолженность. Сумму можно изменить для частичной оплаты.</span></label>
       <label>Дата оплаты<input type="date" name="paid_date" required></label>
       <label>Способ<select name="method"><option value="bank">Банк</option><option value="cash">Наличные</option><option value="card">Карта</option></select></label>
       <label>Комментарий<input name="comment" placeholder="платёжное поручение, приходник…"></label>
@@ -1679,7 +1680,7 @@ function openPaymentModal(data, did) {
       <button type="submit" class="btn btn-primary">Внести оплату</button></div>
     </form>`);
   const f = m.querySelector("#pay-form");
-  f.paid_date.value = new Date().toISOString().slice(0, 10);
+  f.paid_date.value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   m.querySelector("#pay-cancel").onclick = closeModal;
   f.onsubmit = async e => {
     e.preventDefault();
