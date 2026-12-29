@@ -2017,7 +2017,8 @@ function openAookModal(data, onSuccess, doc = null) {
     const participants = f.participants.value.split("\n").map(line => line.trim()).filter(Boolean).map(line => {
       const [categoryLabel = "", name = "", position = "", organization = "", authority = ""] = line.split("|").map(x => x.trim());
       const categories = {"застройщик / техзаказчик":"developer", "застройщик":"developer",
-        "технический заказчик":"developer", "подрядчик":"builder",
+        "технический заказчик":"developer", "лицо, ответственное за эксплуатацию":"developer",
+        "региональный оператор":"developer", "подрядчик":"builder",
         "строительный контроль подрядчика":"builder_control", "проектировщик":"designer",
         "фактический исполнитель":"subcontractor"};
       const category = categories[categoryLabel.toLowerCase()] || categoryLabel;
