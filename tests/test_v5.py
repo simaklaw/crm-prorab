@@ -604,6 +604,20 @@ class V5Test(unittest.TestCase):
         finally:
             db_reversal.close()
 
+        # SQLite самостоятельно запрещает сумму сторно выше первоначального зачёта.
+        db_over_reversal = sqlite3.connect(self.db)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db_over_reversal.execute(
+                    "INSERT INTO customer_advance_allocation_reversals "
+                    "(company_id, project_id, allocation_id, amount_kop, reversal_date, reason, "
+                    "created_by, created_by_name, created_at, request_id, request_fingerprint) "
+                    "VALUES (1,1,?,30001,'2027-03-12','Прямой обход API',1,'Владелец',"
+                    "'2027-03-12T00:00:00Z','db-over-reversal-0001','fingerprint')",
+                    (allocation["id"],))
+        finally:
+            db_over_reversal.close()
+
         # Сторно доступно только владельцу.
         st, denied_reversal = self.foreman.json(
             "POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse", {
