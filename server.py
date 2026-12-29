@@ -3505,7 +3505,6 @@ def _build_aook_docx(data, conn, user):
     run = warning.add_run("ПРОЕКТ. НЕ ПОДТВЕРЖДАЕТ ФАКТИЧЕСКОЕ ОСВИДЕТЕЛЬСТВОВАНИЕ И НЕ ЯВЛЯЕТСЯ ПОДПИСАННЫМ АКТОМ")
     run.bold = True; run.font.size = Pt(9)
     for label, value in (("Объект", project["name"]), ("Адрес", project["address"]),
-                         ("Лицо, осуществляющее строительство", company["name"]),
                          ("Номер акта", data["doc_number"] or "не присвоен"),
                          ("Дата составления", data["document_date"] or "не указана"),
                          ("Место/участок", data["work_location"])):
@@ -3527,6 +3526,7 @@ def _build_aook_docx(data, conn, user):
     if decision.get("subsequent_work"): decisions.append("Разрешение последующих работ: " + str(decision["subsequent_work"]))
     doc.add_paragraph("\n".join(decisions) if decisions else "Решение комиссии не внесено.")
     doc.add_heading("Представители и подписи", level=2)
+    doc.add_paragraph("Сведения о застройщике/техническом заказчике, лице, осуществляющем строительство, и строительном контроле указываются ниже по фактическим полномочиям представителей.")
     labels = {"developer":"Застройщик / технический заказчик / ответственное лицо", "builder":"Лицо, осуществляющее строительство", "builder_control":"Строительный контроль подрядчика", "designer":"Представитель проектировщика (если привлечён)", "subcontractor":"Лицо, фактически выполнившее конструкцию"}
     if data["participants"]:
         table = doc.add_table(rows=1, cols=5); table.style = "Table Grid"
