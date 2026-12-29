@@ -412,6 +412,32 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
   request_id TEXT, issued_to_user_id INTEGER REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS stock_transfers (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  source_project_id INTEGER NOT NULL REFERENCES projects(id),
+  destination_project_id INTEGER NOT NULL REFERENCES projects(id),
+  source_material_id INTEGER NOT NULL REFERENCES materials(id),
+  destination_material_id INTEGER NOT NULL REFERENCES materials(id),
+  name_snapshot TEXT NOT NULL, unit_snapshot TEXT NOT NULL,
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  unit_cost_kop INTEGER NOT NULL DEFAULT 0 CHECK (unit_cost_kop >= 0),
+  total_cost_kop INTEGER NOT NULL DEFAULT 0 CHECK (total_cost_kop >= 0),
+  status TEXT NOT NULL DEFAULT 'in_transit' CHECK (status IN ('in_transit','received')),
+  request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+  comment TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+  received_by INTEGER REFERENCES users(id), received_at TEXT,
+  UNIQUE (company_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS stock_transfer_history (
+  id INTEGER PRIMARY KEY, transfer_id INTEGER NOT NULL REFERENCES stock_transfers(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id), actor_id INTEGER NOT NULL REFERENCES users(id),
+  actor_name TEXT NOT NULL DEFAULT '', event TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_stock_transfers_source ON stock_transfers(company_id, source_project_id, id);
+CREATE INDEX IF NOT EXISTS ix_stock_transfers_destination ON stock_transfers(company_id, destination_project_id, status, id);
+CREATE INDEX IF NOT EXISTS ix_stock_transfer_history ON stock_transfer_history(transfer_id, id);
 CREATE TABLE IF NOT EXISTS invoice_payments (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   document_id INTEGER NOT NULL REFERENCES documents(id),
@@ -717,6 +743,32 @@ def ensure_project_archive_triggers(conn):
         "CREATE TRIGGER IF NOT EXISTS trg_purchase_deliveries_no_reopen "
         "BEFORE UPDATE ON purchase_deliveries WHEN OLD.status='allocated' "
         "BEGIN SELECT RAISE(ABORT, 'PURCHASE_DELIVERY_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_stock_transfers_no_archived_insert "
+        "BEFORE INSERT ON stock_transfers WHEN "
+        "EXISTS (SELECT 1 FROM projects WHERE id=NEW.source_project_id AND archived_at IS NOT NULL) "
+        "OR EXISTS (SELECT 1 FROM projects WHERE id=NEW.destination_project_id AND archived_at IS NOT NULL) "
+        "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_stock_transfers_no_archived_update "
+        "BEFORE UPDATE ON stock_transfers WHEN "
+        "EXISTS (SELECT 1 FROM projects WHERE id=OLD.source_project_id AND archived_at IS NOT NULL) "
+        "OR EXISTS (SELECT 1 FROM projects WHERE id=OLD.destination_project_id AND archived_at IS NOT NULL) "
+        "OR EXISTS (SELECT 1 FROM projects WHERE id=NEW.source_project_id AND archived_at IS NOT NULL) "
+        "OR EXISTS (SELECT 1 FROM projects WHERE id=NEW.destination_project_id AND archived_at IS NOT NULL) "
+        "BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_stock_transfer_history_no_update "
+        "BEFORE UPDATE ON stock_transfer_history "
+        "BEGIN SELECT RAISE(ABORT, 'STOCK_TRANSFER_HISTORY_IMMUTABLE'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_stock_transfer_history_no_delete "
+        "BEFORE DELETE ON stock_transfer_history "
+        "BEGIN SELECT RAISE(ABORT, 'STOCK_TRANSFER_HISTORY_IMMUTABLE'); END"
     )
     conn.execute(
         "CREATE TRIGGER IF NOT EXISTS trg_archived_documents_insert "
@@ -3022,12 +3074,17 @@ def archive_project(h, conn, pid):
                 "SELECT COUNT(*) n FROM purchase_requests WHERE project_id=? "
                 "AND status IN ('pending','approved','ordered','partially_received')",
                 (project["id"],)).fetchone()["n"]
+            in_transit_transfers = conn.execute(
+                "SELECT COUNT(*) n FROM stock_transfers WHERE company_id=? "
+                "AND status='in_transit' AND (source_project_id=? OR destination_project_id=?)",
+                (user["company_id"], project["id"], project["id"])).fetchone()["n"]
             blockers = []
             if pending: blockers.append({"code":"pending_reports","count":int(pending),"label":"Отчёты ожидают приёмки"})
             if unbilled: blockers.append({"code":"unbilled_accepted","count":int(unbilled),"label":"Принятые объёмы ещё не выставлены"})
             if open_snags: blockers.append({"code":"open_snags","count":int(open_snags),"label":"Есть незакрытые дефекты"})
             if outstanding_stock: blockers.append({"code":"outstanding_stock","count":int(outstanding_stock),"label":"Есть невозвращённые выдачи материалов"})
             if open_purchases: blockers.append({"code":"open_purchase_requests","count":int(open_purchases),"label":"Есть незавершённые заявки и поставки"})
+            if in_transit_transfers: blockers.append({"code":"in_transit_transfers","count":int(in_transit_transfers),"label":"Есть незавершённые межобъектные перемещения"})
             if blockers:
                 raise ApiError(409, "Нельзя архивировать объект: сначала завершите перечисленные операции.",
                                blockers=blockers)
@@ -4801,7 +4858,13 @@ def _material_balance(conn, material_id):
     row = conn.execute(
         "SELECT COALESCE(SUM(CASE WHEN move_type IN ('in','return') THEN qty_milli ELSE -qty_milli END),0) b "
         "FROM stock_moves WHERE material_id=?", (material_id,)).fetchone()
-    return int(row["b"])
+    sent = conn.execute(
+        "SELECT COALESCE(SUM(qty_milli),0) q FROM stock_transfers "
+        "WHERE source_material_id=?", (material_id,)).fetchone()["q"]
+    received = conn.execute(
+        "SELECT COALESCE(SUM(qty_milli),0) q FROM stock_transfers "
+        "WHERE destination_material_id=? AND status='received'", (material_id,)).fetchone()["q"]
+    return int(row["b"]) - int(sent) + int(received)
 
 
 def _material_row(conn, m):
@@ -4819,9 +4882,17 @@ def _material_row(conn, m):
         "JOIN stock_moves sm ON sm.id=r.stock_move_id "
         "WHERE sm.material_id=?", (m["id"],)).fetchall()
     transport_spent = sum(int(row["transport_cost_kop"]) for row in transport)
+    transfer_out = conn.execute(
+        "SELECT COALESCE(SUM(total_cost_kop),0) q FROM stock_transfers WHERE source_material_id=?",
+        (m["id"],)).fetchone()["q"]
+    transfer_in = conn.execute(
+        "SELECT COALESCE(SUM(total_cost_kop),0) q FROM stock_transfers "
+        "WHERE destination_material_id=? AND status='received'", (m["id"],)).fetchone()["q"]
     return {**dict(m), "balance_milli": balance,
             "purchased_kop": int(spent + transport_spent),
             "transport_kop": int(transport_spent),
+            "transferred_in_kop": int(transfer_in),
+            "transferred_out_kop": int(transfer_out),
             "low_stock": bool(m["min_qty_milli"] > 0 and balance <= m["min_qty_milli"])}
 
 
@@ -5038,6 +5109,177 @@ def list_stock_moves(h, conn, pid, mid):
             "outstanding_milli": qty_left,
         })
     h.send_json({"moves": rows, "open_issues": open_issues, "material": _material_row(conn, m)})
+
+
+
+# ---------- межобъектные перемещения материалов ----------
+
+def _stock_transfer_history(conn, transfer, user, event, details=""):
+    conn.execute(
+        "INSERT INTO stock_transfer_history "
+        "(transfer_id, company_id, actor_id, actor_name, event, details, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (transfer["id"], user["company_id"], user["id"], user.get("name", ""),
+         event, (details or "")[:500], now_iso()))
+
+
+def _stock_transfer_payload(conn, row):
+    history = [dict(item) for item in conn.execute(
+        "SELECT event, actor_name, details, created_at FROM stock_transfer_history "
+        "WHERE transfer_id=? AND company_id=? ORDER BY id",
+        (row["id"], row["company_id"])).fetchall()]
+    return {**dict(row), "history": history}
+
+
+def _material_landed_average_price(conn, material):
+    row = conn.execute(
+        "SELECT COALESCE(SUM(qty_milli),0) q FROM stock_moves "
+        "WHERE material_id=? AND move_type='in'", (material["id"],)).fetchone()
+    transfer_row = conn.execute(
+        "SELECT COALESCE(SUM(qty_milli),0) q, COALESCE(SUM(total_cost_kop),0) cost "
+        "FROM stock_transfers WHERE destination_material_id=? AND status='received'",
+        (material["id"],)).fetchone()
+    base_qty = int(row["q"])
+    total_qty = base_qty + int(transfer_row["q"])
+    total_cost = int(_material_row(conn, material)["purchased_kop"]) + int(transfer_row["cost"])
+    if total_qty <= 0:
+        return 0
+    return (total_cost * 1000 + total_qty // 2) // total_qty
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/stock-transfers")
+def list_stock_transfers(h, conn, pid):
+    user = h.require_user(conn)
+    project = _project_member(conn, user, pid)
+    rows = conn.execute(
+        "SELECT st.*, sp.name source_project_name, dp.name destination_project_name "
+        "FROM stock_transfers st "
+        "JOIN projects sp ON sp.id=st.source_project_id "
+        "JOIN projects dp ON dp.id=st.destination_project_id "
+        "WHERE st.company_id=? AND (st.source_project_id=? OR st.destination_project_id=?) "
+        "ORDER BY st.id DESC LIMIT 200",
+        (user["company_id"], project["id"], project["id"])).fetchall()
+    h.send_json({"transfers": [_stock_transfer_payload(conn, row) for row in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/stock-transfers")
+def create_stock_transfer(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    source = conn.execute(
+        "SELECT * FROM projects WHERE id=? AND company_id=?",
+        (int(pid), user["company_id"])).fetchone()
+    if not source:
+        raise ApiError(404, "Объект-отправитель не найден")
+    body = h.json_body()
+    try:
+        destination_id = int(body.get("destination_project_id"))
+        material_id = int(body.get("material_id"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Выберите объект-получатель и материал")
+    qty = qty_to_milli(body.get("qty"), "Количество")
+    if qty > 10 ** 12:
+        raise ApiError(400, "Количество слишком большое")
+    comment = str(body.get("comment") or "").strip()[:500]
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторного перемещения")
+    fingerprint = hashlib.sha256(json.dumps({
+        "source_project_id": int(pid), "destination_project_id": destination_id,
+        "material_id": material_id, "qty_milli": qty, "comment": comment,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        source = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (int(pid), user["company_id"])).fetchone()
+        destination = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (destination_id, user["company_id"])).fetchone()
+        if not source or not destination:
+            raise ApiError(404, "Объект-отправитель или объект-получатель не найден")
+        if source["id"] == destination["id"]:
+            raise ApiError(400, "Нельзя переместить материал на тот же объект")
+        if source["archived_at"] or destination["archived_at"]:
+            raise ApiError(409, "Нельзя перемещать материалы на архивный объект или с него")
+        existing = conn.execute(
+            "SELECT * FROM stock_transfers WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого перемещения")
+            h.send_json({"id": existing["id"], "status": existing["status"], "duplicate": True})
+            return
+        material = conn.execute(
+            "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+            (material_id, source["id"], user["company_id"])).fetchone()
+        if not material:
+            raise ApiError(404, "Материал не найден на объекте-отправителе")
+        balance = _material_balance(conn, material["id"])
+        if qty > balance:
+            raise ApiError(400, f"Нельзя переместить больше остатка: доступно {fmt_qty(balance)} {material['unit']}")
+        destination_material = conn.execute(
+            "SELECT * FROM materials WHERE project_id=? AND company_id=? AND name=? AND unit=?",
+            (destination["id"], user["company_id"], material["name"], material["unit"])).fetchone()
+        if not destination_material:
+            material_cur = conn.execute(
+                "INSERT INTO materials (company_id, project_id, name, unit, min_qty_milli, created_at) "
+                "VALUES (?,?,?,?,0,?)",
+                (user["company_id"], destination["id"], material["name"], material["unit"], now_iso()))
+            destination_material = conn.execute(
+                "SELECT * FROM materials WHERE id=?", (material_cur.lastrowid,)).fetchone()
+            log_audit(conn, user, "material_created_from_transfer", "material", destination_material["id"],
+                      f"{material['name']} {material['unit']} создан при перемещении №{request_id}",
+                      project_id=destination["id"])
+        unit_cost = _material_landed_average_price(conn, material)
+        total_cost = line_amount_kop(qty, unit_cost)
+        cur = conn.execute(
+            "INSERT INTO stock_transfers (company_id, source_project_id, destination_project_id, "
+            "source_material_id, destination_material_id, name_snapshot, unit_snapshot, qty_milli, "
+            "unit_cost_kop, total_cost_kop, status, request_id, request_fingerprint, comment, "
+            "created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,'in_transit',?,?,?,?,?)",
+            (user["company_id"], source["id"], destination["id"], material["id"],
+             destination_material["id"], material["name"], material["unit"], qty,
+             unit_cost, total_cost, request_id, fingerprint, comment, user["id"], now_iso()))
+        row = conn.execute("SELECT * FROM stock_transfers WHERE id=?", (cur.lastrowid,)).fetchone()
+        _stock_transfer_history(conn, row, user, "dispatched",
+            f"{fmt_qty(qty)} {material['unit']} · {source['name']} → {destination['name']}")
+        log_audit(conn, user, "stock_transfer_dispatched", "stock_transfer", row["id"],
+                  f"{material['name']}: {fmt_qty(qty)} {material['unit']} · {source['name']} → {destination['name']}; "
+                  f"оценка {fmt_money(total_cost)}",
+                  project_id=source["id"])
+    h.send_json({"id": cur.lastrowid, "status": "in_transit",
+                 "destination_material_id": destination_material["id"],
+                 "unit_cost_kop": unit_cost, "total_cost_kop": total_cost}, status=201)
+
+
+@route("POST", r"/api/stock-transfers/(?P<tid>\d+)/receive")
+def receive_stock_transfer(h, conn, tid):
+    user = h.require_user(conn, "owner")
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT st.*, sp.archived_at source_archived, dp.archived_at destination_archived "
+            "FROM stock_transfers st JOIN projects sp ON sp.id=st.source_project_id "
+            "JOIN projects dp ON dp.id=st.destination_project_id "
+            "WHERE st.id=? AND st.company_id=?",
+            (int(tid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Перемещение не найдено")
+        if row["status"] != "in_transit":
+            raise ApiError(409, "Перемещение уже принято")
+        if row["source_archived"] or row["destination_archived"]:
+            raise ApiError(409, "Нельзя принять перемещение: один из объектов находится в архиве")
+        conn.execute(
+            "UPDATE stock_transfers SET status='received', received_by=?, received_at=? "
+            "WHERE id=? AND status='in_transit'",
+            (user["id"], now_iso(), row["id"]))
+        _stock_transfer_history(conn, row, user, "received",
+            f"Принято {fmt_qty(row['qty_milli'])} {row['unit_snapshot']} на объект")
+        log_audit(conn, user, "stock_transfer_received", "stock_transfer", row["id"],
+                  f"{row['name_snapshot']}: {fmt_qty(row['qty_milli'])} {row['unit_snapshot']}; "
+                  f"оценка {fmt_money(row['total_cost_kop'])}",
+                  project_id=row["destination_project_id"])
+    h.send_json({"id": row["id"], "status": "received",
+                 "destination_material_id": row["destination_material_id"],
+                 "balance_milli": _material_balance(conn, row["destination_material_id"])})
 
 
 # ---------- справочник расценок, файлы объекта, дефекты ----------
