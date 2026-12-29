@@ -1653,10 +1653,12 @@ function renderDocsTab(body, data) {
       <button class="btn btn-primary" id="doc-btn" ${billable.length ? "" : "disabled"}>
         Выставить акт и счёт</button>
       <a class="btn btn-ghost" href="/api/projects/${data.project.id}/documents/export.csv">Реестр документов (CSV)</a>
+      <button class="btn btn-ghost" type="button" id="payment-ledger-toggle" aria-expanded="false">Журнал расчётов</button>
       <span class="muted small">${billable.length
         ? `Принятых работ, готовых к выставлению: ${billable.length}`
         : "Выставлять можно только принятые и ещё не выставленные работы"}</span>
     </div>
+    <section class="project-payment-ledger card" id="project-payment-ledger" hidden aria-label="Журнал расчётов объекта"></section>
     ${data.documents.length ? `
       <h3>Акты (${acts.length})</h3>${acts.map(docRow).join("")}
       <h3>Счета (${invoices.length})</h3>${invoices.map(docRow).join("")}`
@@ -1666,6 +1668,29 @@ function renderDocsTab(body, data) {
   document.getElementById("doc-btn").onclick = () => openDocumentsModal(data, billable);
   body.querySelectorAll("[data-pay]").forEach(b => b.onclick = () => openPaymentModal(data, b.dataset.pay));
   body.querySelectorAll("[data-void]").forEach(b => b.onclick = () => openVoidModal(data, b.dataset.void));
+  const ledgerButton = body.querySelector("#payment-ledger-toggle");
+  const ledgerPanel = body.querySelector("#project-payment-ledger");
+  let ledgerLoaded = false;
+  ledgerButton.onclick = async () => {
+    const expanded = ledgerButton.getAttribute("aria-expanded") === "true";
+    ledgerButton.setAttribute("aria-expanded", expanded ? "false" : "true");
+    ledgerPanel.hidden = expanded;
+    if (expanded || ledgerLoaded) return;
+    ledgerButton.disabled = true;
+    ledgerPanel.innerHTML = '<p class="muted small">Загружаем журнал расчётов…</p>';
+    try {
+      const ledger = await api(`/api/projects/${data.project.id}/payment-ledger`);
+      ledgerPanel.innerHTML = paymentLedgerMarkup(ledger);
+      bindPaymentLedgerFilters(ledgerPanel, ledger.rows || []);
+      ledgerLoaded = true;
+    } catch (error) {
+      ledgerPanel.innerHTML = `<p class="form-error" role="alert">Не удалось загрузить журнал: ${esc(error.message)}. Повторите открытие раздела.</p>`;
+      ledgerButton.setAttribute("aria-expanded", "false");
+      ledgerPanel.hidden = true;
+    } finally {
+      ledgerButton.disabled = false;
+    }
+  };
   body.querySelectorAll("[data-payment-history]").forEach(button => {
     let historyLoaded = false;
     button.onclick = async () => {
@@ -1694,6 +1719,93 @@ function renderDocsTab(body, data) {
       }
     };
   });
+}
+
+function paymentLedgerMarkup(ledger) {
+  const totals = ledger.totals || {};
+  const methodLabels = { bank: "Банк", cash: "Наличные", card: "Карта", other: "Другое" };
+  const rows = ledger.rows || [];
+  const tableRows = rows.map(row => {
+    const amount = Number(row.amount_kop || 0);
+    const isCash = Boolean(row.cash_flow);
+    const reference = row.invoice_id
+      ? `<a href="/documents/${Number(row.invoice_id)}/print" target="_blank" rel="noopener">Счёт ${esc(row.invoice_number || "")}</a>`
+      : row.advance_id ? `Аванс №${Number(row.advance_id)}` : "—";
+    return `<tr data-ledger-type="${esc(row.event_type)}" data-ledger-date="${esc(row.event_date)}">
+      <td>${fmtDate(row.event_date)}</td>
+      <td><b>${esc(row.event_label || row.event_type)}</b>
+        <div class="muted small">${isCash ? "Движение денег" : "Внутренний зачёт"}${row.method ? " · " + esc(methodLabels[row.method] || row.method) : ""}</div>
+        ${row.comment ? `<div class="muted small">${esc(row.comment)}</div>` : ""}
+        ${row.actor_name ? `<div class="muted small">Оформил: ${esc(row.actor_name)}</div>` : ""}
+      </td>
+      <td>${reference}</td>
+      <td class="num ${amount < 0 ? "ledger-amount-out" : "ledger-amount-in"}"><b>${money(Math.abs(amount))}</b>${amount < 0 ? " · расход" : ""}</td>
+    </tr>`;
+  }).join("");
+  return `
+    <div class="payment-ledger-heading">
+      <div><h3>Журнал расчётов</h3><p class="muted small">Поступления и возвраты показывают реальные движения денег. Зачёты и их сторно уменьшают или восстанавливают долг по счёту, но не являются повторным движением денег.</p></div>
+    </div>
+    <div class="payment-ledger-summary" aria-label="Итоги расчётов">
+      <div><span>Получено денег</span><b>${money(totals.cash_received_kop || 0)}</b><small>Прямые оплаты + авансы</small></div>
+      <div><span>Возвращено</span><b>${money(totals.advance_refunded_kop || 0)}</b><small>Возвраты авансов</small></div>
+      <div><span>Чистый денежный поток</span><b>${money(totals.cash_net_kop || 0)}</b><small>Получено минус возвращено</small></div>
+      <div><span>Погашено по счетам</span><b>${money(totals.invoice_applied_kop || 0)}</b><small>Оплаты + чистые зачёты</small></div>
+    </div>
+    <div class="payment-ledger-filters">
+      <label>С даты<input type="date" id="ledger-from"></label>
+      <label>По дату<input type="date" id="ledger-to"></label>
+      <label>Операция<select id="ledger-type">
+        <option value="">Все операции</option>
+        <option value="direct_payment">Прямые оплаты</option>
+        <option value="advance_received">Поступления авансов</option>
+        <option value="advance_refund">Возвраты авансов</option>
+        <option value="advance_allocation">Зачёты авансов</option>
+        <option value="allocation_reversal">Сторно зачётов</option>
+      </select></label>
+    </div>
+    <div class="table-wrap payment-ledger-table-wrap">
+      <table class="payment-ledger-table">
+        <thead><tr><th>Дата</th><th>Операция</th><th>Документ / источник</th><th class="num">Сумма</th></tr></thead>
+        <tbody id="payment-ledger-rows">${tableRows || '<tr><td colspan="4" class="muted">Операций пока нет.</td></tr>'}</tbody>
+      </table>
+    </div>
+    <p class="muted small" id="payment-ledger-count">${rows.length} операций. Суммы зачётов не включены в денежные поступления.</p>
+  `;
+}
+
+function bindPaymentLedgerFilters(panel, rows) {
+  const tbody = panel.querySelector("#payment-ledger-rows");
+  const count = panel.querySelector("#payment-ledger-count");
+  const from = panel.querySelector("#ledger-from");
+  const to = panel.querySelector("#ledger-to");
+  const type = panel.querySelector("#ledger-type");
+  const render = () => {
+    const filtered = rows.filter(row =>
+      (!from.value || row.event_date >= from.value) &&
+      (!to.value || row.event_date <= to.value) &&
+      (!type.value || row.event_type === type.value));
+    const methodLabels = { bank: "Банк", cash: "Наличные", card: "Карта", other: "Другое" };
+    tbody.innerHTML = filtered.length ? filtered.map(row => {
+      const amount = Number(row.amount_kop || 0);
+      const isCash = Boolean(row.cash_flow);
+      const reference = row.invoice_id
+        ? `<a href="/documents/${Number(row.invoice_id)}/print" target="_blank" rel="noopener">Счёт ${esc(row.invoice_number || "")}</a>`
+        : row.advance_id ? `Аванс №${Number(row.advance_id)}` : "—";
+      return `<tr data-ledger-type="${esc(row.event_type)}" data-ledger-date="${esc(row.event_date)}">
+        <td>${fmtDate(row.event_date)}</td>
+        <td><b>${esc(row.event_label || row.event_type)}</b>
+          <div class="muted small">${isCash ? "Движение денег" : "Внутренний зачёт"}${row.method ? " · " + esc(methodLabels[row.method] || row.method) : ""}</div>
+          ${row.comment ? `<div class="muted small">${esc(row.comment)}</div>` : ""}
+          ${row.actor_name ? `<div class="muted small">Оформил: ${esc(row.actor_name)}</div>` : ""}
+        </td>
+        <td>${reference}</td>
+        <td class="num ${amount < 0 ? "ledger-amount-out" : "ledger-amount-in"}"><b>${money(Math.abs(amount))}</b>${amount < 0 ? " · расход" : ""}</td>
+      </tr>`;
+    }).join("") : '<tr><td colspan="4" class="muted">Нет операций по выбранным условиям.</td></tr>';
+    count.textContent = `Показано ${filtered.length} из ${rows.length} операций. Суммы зачётов не включены в денежные поступления.`;
+  };
+  [from, to, type].forEach(control => control.addEventListener("change", render));
 }
 
 function paymentHistoryMarkup(history) {
