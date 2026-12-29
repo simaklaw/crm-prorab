@@ -273,6 +273,88 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 400, error)
 
 
+    def test_aook_draft_structured_payload_docx_versions_and_validation(self):
+        suffix = str(time.time_ns())[-10:]
+        payload = {
+            "doc_type": "AOOK", "request_id": "aook-" + suffix,
+            "doc_number": "АООК-" + suffix, "document_date": "2026-12-29",
+            "inspection_date": "2026-12-29", "work_name": "Монолитная фундаментная плита",
+            "work_location": "Оси 1–4 / А–В, отметка -3.200",
+            "project_document": "КЖ-12, листы 8–12, редакция 2",
+            "participants": [{
+                "name": "Иванов Иван Иванович", "category": "builder",
+                "position": "Начальник участка", "organization": "ООО Подрядчик",
+                "authority": "Приказ № 5",
+            }],
+            "aook_data": {
+                "construction_description": "Фундаментная плита из монолитного железобетона",
+                "project_designers": "ООО Проект; ГИП Петров П.П.",
+                "hidden_works_refs": "АОСР-01 от 2026-12-10; АОСР-02 от 2026-12-12",
+                "materials_quality": "Бетон B25, паспорт партии 17",
+                "supporting_documents": "Исполнительная схема ИГ-4",
+                "tests": "Протокол испытаний № 7 от 2026-12-20",
+                "start_date": "2026-12-01", "end_date": "2026-12-22",
+                "compliance": "Соответствие разделу КЖ и СП, указанным в проекте",
+                "decision": {"use_as_intended": True, "partial_load_percent": None,
+                             "full_load_conditions": "", "subsequent_work": "Монтаж стен подвала"},
+                "additional_info": "Примечание комиссии", "copies_count": "3",
+            },
+        }
+        st, created = self.owner.json("POST", "/api/projects/1/executive-documents", payload)
+        self.assertEqual(st, 201, created)
+        document = created["document"]
+        self.assertEqual(document["doc_type"], "AOOK")
+        self.assertEqual(document["aook_data"]["construction_description"],
+                         payload["aook_data"]["construction_description"])
+        self.assertEqual(document["participants"][0]["category"], "builder")
+        self.assertEqual(document["completeness"]["total"], 9)
+        self.assertTrue(any(x["code"] == "decision" and x["complete"]
+                            for x in document["completeness"]["items"]))
+        st, duplicate = self.owner.json("POST", "/api/projects/1/executive-documents", payload)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+
+        st, raw, headers = self.owner.raw("GET", f"/api/executive-documents/{document['id']}/aook.docx")
+        self.assertEqual(st, 200)
+        self.assertEqual(raw[:2], b"PK")
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            xml = archive.read("word/document.xml").decode("utf-8")
+        for text_value in ("АКТ ОСВИДЕТЕЛЬСТВОВАНИЯ ОТВЕТСТВЕННЫХ КОНСТРУКЦИЙ",
+                           "ПРОЕКТ. НЕ ПОДТВЕРЖДАЕТ ФАКТИЧЕСКОЕ ОСВИДЕТЕЛЬСТВОВАНИЕ",
+                           "Скрытые работы", "Решение комиссии", "Иванов Иван Иванович",
+                           "Подписи проставляются уполномоченными лицами"):
+            self.assertIn(text_value, xml)
+        st, _, _ = self.foreman.raw("GET", f"/api/executive-documents/{document['id']}/aook.docx")
+        self.assertEqual(st, 403)
+
+        edit = {"expected_version": 1, "request_id": "aook-edit-" + suffix,
+                "change_summary": "Уточнена конструкция",
+                "work_name": "Фундаментная плита секции Б",
+                "aook_data": {**payload["aook_data"], "construction_description": "Плита секции Б"}}
+        st, updated = self.owner.json("PUT", f"/api/executive-documents/{document['id']}", edit)
+        self.assertEqual(st, 200, updated)
+        self.assertEqual(updated["document"]["version"], 2)
+        st, versions = self.owner.json("GET", f"/api/executive-documents/{document['id']}/versions")
+        self.assertEqual(st, 200, versions)
+        self.assertEqual([x["version"] for x in versions["versions"]], [2, 1])
+        self.assertEqual(versions["versions"][0]["snapshot"]["aook_data_json"],
+                         updated["document"]["aook_data"] and __import__("json").dumps(
+                             updated["document"]["aook_data"], ensure_ascii=False))
+
+        bad_percent = {**payload, "request_id": "aook-badpct-" + suffix,
+                       "aook_data": {**payload["aook_data"],
+                                     "decision": {"partial_load_percent": 101}}}
+        st, error = self.owner.json("POST", "/api/projects/1/executive-documents", bad_percent)
+        self.assertEqual(st, 400, error)
+        bad_dates = {**payload, "request_id": "aook-baddate-" + suffix,
+                     "aook_data": {**payload["aook_data"], "start_date": "2026-12-31"}}
+        st, error = self.owner.json("POST", "/api/projects/1/executive-documents", bad_dates)
+        self.assertEqual(st, 400, error)
+        st, _ = self.foreman.json("PUT", f"/api/executive-documents/{document['id']}",
+                                  {**edit, "request_id": "aook-foreman-" + suffix})
+        self.assertEqual(st, 403)
+
+
     def _accepted_report_and_docs(self, suffix, period_start=None, period_end=None):
         """Создаёт позицию сметы, задачу, отчёт 10 шт по 100 ₽ и принимает; возвращает (report_id, doc_ids)."""
         st, data = self.owner.json("POST", "/api/projects/1/estimate/manual", {
@@ -855,7 +937,8 @@ class V5Test(unittest.TestCase):
                               (4, "customer_advance_allocation_reversals"),
                               (5, "session_token_hash"), (6, "stock_cost_events"),
                               (7, "stock_inventory_adjustments"),
-                              (8, "executive_documents"), (9, "executive_document_versions")])
+                              (8, "executive_documents"), (9, "executive_document_versions"),
+                              (10, "aook_structured_payload")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
