@@ -3368,7 +3368,7 @@ def _render_construction_journal_print(data, project, title_versions):
         "document_number": "Номер документа",
         "document_date": "Дата подписания",
         "signers": "Должности и ФИО подписантов",
-        "confirmed_signed": "Подписание документа подтверждено пользователем",
+        "confirmed_signed": "Пользователь подтвердил факт подписания; CRM не проверяла подписи и полномочия",
         "executive_document_id": "Документ в реестре CRM №",
         "executive_document_type": "Тип документа в реестре CRM",
         "executive_document_version": "Редакция документа в реестре CRM",

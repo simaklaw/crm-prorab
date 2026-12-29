@@ -646,6 +646,7 @@ class V5Test(unittest.TestCase):
         self.assertIn("text/html", headers.get("Content-Type", ""))
         printed = raw.decode("utf-8")
         self.assertIn("Рабочая форма CRM; не является электронным журналом XML", printed)
+        self.assertIn("Пользователь подтвердил факт подписания; CRM не проверяла подписи и полномочия", printed)
         self.assertIn("Общий журнал работ № " + payload["journal_number"], printed)
         self.assertIn("Журнал сварочных работ", printed)
         self.assertIn("Армирование фундаментной плиты", printed)
