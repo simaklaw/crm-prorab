@@ -5838,12 +5838,49 @@ def allocate_purchase_delivery(h, conn, did):
         for idx in order[:cents_left]:
             allocations[idx] += 1
         for receipt, allocated in zip(receipts, allocations):
-            conn.execute(
+            allocation_cur = conn.execute(
                 "INSERT INTO purchase_delivery_allocations "
                 "(company_id, purchase_request_id, delivery_id, receipt_id, transport_cost_kop, created_at) "
                 "VALUES (?,?,?,?,?,?)",
                 (user["company_id"], delivery["purchase_request_id"], delivery["id"],
                  receipt["id"], allocated, now_iso()))
+            receipt_move = conn.execute(
+                "SELECT sm.id, sm.material_id, sm.created_at FROM purchase_receipts pr "
+                "JOIN stock_moves sm ON sm.id=pr.stock_move_id "
+                "WHERE pr.id=? AND pr.company_id=?",
+                (receipt["id"], user["company_id"])).fetchone()
+            if receipt_move:
+                # A late freight allocation after consumption would need to split
+                # its value between remaining stock and already issued cost. Until
+                # that correction ledger exists, reject rather than overstate stock.
+                consumed_after_receipt = conn.execute(
+                    "SELECT 1 FROM stock_moves WHERE company_id=? AND material_id=? "
+                    "AND move_type='out' AND created_at>=? LIMIT 1",
+                    (user["company_id"], receipt_move["material_id"],
+                     receipt_move["created_at"])).fetchone()
+                transferred_after_receipt = conn.execute(
+                    "SELECT 1 FROM stock_transfers WHERE company_id=? AND source_material_id=? "
+                    "AND created_at>=? LIMIT 1",
+                    (user["company_id"], receipt_move["material_id"],
+                     receipt_move["created_at"])).fetchone()
+                if consumed_after_receipt or transferred_after_receipt:
+                    raise ApiError(
+                        409,
+                        "Нельзя распределить доставку после выдачи или перемещения материала: "
+                        "сначала распределите транспортные расходы")
+                receipt_cost_event = conn.execute(
+                    "SELECT id FROM stock_cost_events WHERE company_id=? AND material_id=? "
+                    "AND source_type='stock_move' AND source_id=? AND event_type='receipt'",
+                    (user["company_id"], receipt_move["material_id"],
+                     receipt_move["id"])).fetchone()
+                if receipt_cost_event:
+                    _append_stock_cost_event(
+                        conn, user, delivery["project_id"],
+                        receipt_move["material_id"], "freight_adjustment",
+                        0, 0, int(allocated), "purchase_delivery_allocation",
+                        allocation_cur.lastrowid, receipt_move["created_at"],
+                        "Распределение транспортных расходов по приёмке №" + str(receipt["id"]),
+                        int(receipt_cost_event["id"]))
         conn.execute(
             "UPDATE purchase_deliveries SET transport_cost_kop=?, status='allocated', allocated_at=? WHERE id=? AND status='open'",
             (transport_cost_kop, now_iso(), delivery["id"]))
