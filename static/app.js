@@ -157,6 +157,18 @@ function busy(btn, on, label) {
 
 /* ---------- каркас ---------- */
 
+function navIcon(href) {
+  const paths = {
+    "#/overview": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    "#/pricebook": '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22z"/><path d="M4 5.5v14A2.5 2.5 0 0 1 6.5 17H20"/>',
+    "#/company": '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 21v-4h6v4M8 7h2m4 0h2M8 11h2m4 0h2"/>',
+    "#/journal": '<path d="M8 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M8 11h8M8 15h8"/>',
+    "#/my": '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="m7 12 3 3 7-7"/>',
+    "#/plans": '<path d="M6 3h9l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5M8 13h8M8 17h5"/>'
+  };
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (paths[href] || paths["#/overview"]) + '</svg>';
+}
+
 function shell(content, opts = {}) {
   const u = state.me;
   const roleLabel = u.role === "owner" ? "Владелец" : "Прораб";
@@ -166,7 +178,7 @@ function shell(content, opts = {}) {
     : [["#/my", "Мои задачи", "Задачи"], ["#/plans", "Чертежи объектов", "Чертежи"]];
   const current = location.hash || (u.role === "owner" ? "#/overview" : "#/my");
   const nav = links.map(([href, label]) =>
-    `<a href="${href}" class="navlink${current === href || (href === "#/overview" && current.startsWith("#/project/")) ? " active" : ""}">${label}</a>`).join("");
+    `<a href="${href}" class="navlink${current === href || (href === "#/overview" && current.startsWith("#/project/")) ? " active" : ""}"><span class="navlink-icon">${navIcon(href)}</span><span>${label}</span></a>`).join("");
   return `
   <div class="app-shell">
     <aside class="app-sidebar">
@@ -307,7 +319,7 @@ function renderLogin(errMsg, keep) {
   app.innerHTML = `
   <main class="login-wrap">
     <div class="card login-card">
-      <div class="brand big"><span class="logo">▲</span> CRM Прораб</div>
+      <div class="brand big"><span class="logo">П</span> CRM Прораб</div>
       <p class="muted">Учёт работ бригады: план → сдано → принято → счёт. Учебная компания создаётся автоматически.</p>
       <div id="login-err">${errMsg ? banner(errMsg) : ""}</div>
       <form id="login-form">
