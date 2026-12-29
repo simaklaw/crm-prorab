@@ -6508,6 +6508,10 @@ def create_stock_inventory_adjustment(h, conn, pid, mid):
             })
             return
         balance_before = _material_balance(conn, material["id"])
+        _ensure_stock_cost_opening(conn, user, project["id"], material["id"], now_iso())
+        state = _stock_cost_state(conn, user["company_id"], material["id"])
+        if int(state["total_qty_milli"]) != balance_before:
+            raise ApiError(409, "Стоимостной регистр не совпадает с физическим остатком; сначала выполните сверку")
         reserved = _material_reserved(conn, material["id"])
         delta = counted_qty - balance_before
         if delta == 0:
@@ -6524,10 +6528,6 @@ def create_stock_inventory_adjustment(h, conn, pid, mid):
         else:
             if unit_cost_kop is not None:
                 raise ApiError(400, "Для уменьшения остатка оценка единицы не указывается: стоимость берётся из регистра")
-            _ensure_stock_cost_opening(conn, user, project["id"], material["id"], now_iso())
-            state = _stock_cost_state(conn, user["company_id"], material["id"])
-            if int(state["total_qty_milli"]) != balance_before:
-                raise ApiError(409, "Стоимостной регистр не совпадает с физическим остатком; сначала выполните сверку")
             try:
                 allocation = issue_cost_split(
                     state["known_qty_milli"], state["known_cost_kop"],
