@@ -590,6 +590,12 @@ def main():
             owner.fill('#consume-reservation-form input[name="comment"]', "Первая выдача из резерва")
             owner.click('#consume-reservation-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""() => {
+                const card = [...document.querySelectorAll('#tab-body .doc-row')]
+                    .find(el => el.textContent.includes('Материал для резерва E2E'));
+                return card && card.textContent.includes('Выдано: 1 из 2')
+                    && card.textContent.includes('остаток к выдаче: 1');
+            }""")
             reservation_card = owner.locator("#tab-body .doc-row").filter(
                 has_text="Материал для резерва E2E")
             reservation_details = reservation_card.locator("details.stock-reservations")
@@ -608,6 +614,12 @@ def main():
             owner.fill('#consume-reservation-form input[name="comment"]', "Завершение выдачи")
             owner.click('#consume-reservation-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""() => {
+                const card = [...document.querySelectorAll('#tab-body .doc-row')]
+                    .find(el => el.textContent.includes('Материал для резерва E2E'));
+                return card && card.textContent.includes('израсходован')
+                    && card.textContent.includes('Выдано: 2 из 2');
+            }""")
             reservation_card = owner.locator("#tab-body .doc-row").filter(
                 has_text="Материал для резерва E2E")
             reservation_details = reservation_card.locator("details.stock-reservations")
