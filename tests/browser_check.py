@@ -338,29 +338,49 @@ def main():
             owner.wait_for_selector('#move-form select[name="issued_to_user_id"]')
             owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
             owner.fill('#move-form input[name="qty"]', "5")
+            owner.fill('#move-form input[name="comment"]', "Первая выдача для возврата")
             owner.click('#move-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_selector('button[data-move^="return:"]')
 
-            owner.click(f'button[data-move="return:{material_id}"]')
-            owner.wait_for_selector('#move-form select[name="issued_to_user_id"]')
-            expect("Иван Петров" in owner.locator('#move-form select[name="issued_to_user_id"]').inner_text(),
-                   "возврат предлагает конкретного получателя выдачи")
+            # Ещё одна выдача тому же сотруднику должна иметь отдельный остаток.
+            owner.click(f'button[data-move="out:{material_id}"]')
+            owner.wait_for_selector("#move-form")
             owner.select_option('#move-form select[name="issued_to_user_id"]', value="2")
             owner.fill('#move-form input[name="qty"]', "2")
+            owner.fill('#move-form input[name="comment"]', "Вторая выдача для возврата")
             owner.click('#move-form button[type="submit"]')
-            # Кнопка под модальным окном уже существует; ждём завершения POST и закрытия формы,
-            # а не сам факт её наличия, иначе проверка может прочитать состояние до COMMIT.
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_selector('button[data-move^="return:"]')
+            issue_ids = owner.evaluate("""async mid => {
+                const d = await (await fetch('/api/projects/1/materials/' + mid + '/moves')).json();
+                return d.open_issues;
+            }""", material_id)
+            first_issue = next(row for row in issue_ids if row["comment"] == "Первая выдача для возврата")
+            second_issue = next(row for row in issue_ids if row["comment"] == "Вторая выдача для возврата")
+            expect(len(issue_ids) == 2 and first_issue["outstanding_milli"] == 5000
+                   and second_issue["outstanding_milli"] == 2000,
+                   "две выдачи одному сотруднику сохраняют отдельные остатки")
+
+            owner.click(f'button[data-move="return:{material_id}"]')
+            owner.wait_for_selector('#move-form select[name="return_of_move_id"]')
+            return_selector_text = owner.locator('#move-form select[name="return_of_move_id"]').inner_text()
+            expect("Выдача №" in return_selector_text and "Первая выдача для возврата" in return_selector_text
+                   and "Вторая выдача для возврата" in return_selector_text,
+                   "возврат предлагает выбрать конкретную исходную выдачу")
+            owner.select_option('#move-form select[name="return_of_move_id"]',
+                                value=str(first_issue["issue_move_id"]))
+            owner.fill('#move-form input[name="qty"]', "2")
+            owner.click('#move-form button[type="submit"]')
+            # Ждём завершения POST и закрытия формы, а затем проверяем остатки по обеим выдачам.
+            owner.wait_for_selector(".overlay", state="detached")
             stock_state = owner.evaluate("""async mid => {
                 const r = await fetch('/api/projects/1/materials/' + mid + '/moves');
                 const d = await r.json();
                 return d.open_issues;
             }""", material_id)
-            expect(len(stock_state) == 1 and stock_state[0]["issued_to_user_id"] == 2
-                   and stock_state[0]["outstanding_milli"] == 3000,
-                   "частичный возврат уменьшил только остаток выбранной выдачи")
+            by_id = {row["issue_move_id"]: row for row in stock_state}
+            expect(by_id[first_issue["issue_move_id"]]["outstanding_milli"] == 3000
+                   and by_id[second_issue["issue_move_id"]]["outstanding_milli"] == 2000,
+                   "частичный возврат уменьшает только выбранную выдачу, не затрагивая соседнюю")
 
             # Второй материал нужен для проверки многопозиционной заявки снабжения.
             owner.click("#mat-btn")
