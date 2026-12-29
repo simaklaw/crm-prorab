@@ -191,6 +191,20 @@ class V5Test(unittest.TestCase):
         import openpyxl
 
         suffix = str(time.time_ns())
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute(
+                "UPDATE documents SET period_start='2026-01-01', period_end='2026-11-30' "
+                "WHERE kind='act' AND status='issued' AND period_start IS NULL")
+            baseline = db.execute(
+                "SELECT COALESCE(SUM(total_kop),0) FROM documents WHERE kind='act' AND status='issued' "
+                "AND period_start >= '2026-01-01' AND period_end <= '2026-12-29'").fetchone()[0]
+            baseline_period = db.execute(
+                "SELECT COALESCE(SUM(total_kop),0) FROM documents WHERE kind='act' AND status='issued' "
+                "AND period_start >= '2026-12-01' AND period_end <= '2026-12-29'").fetchone()[0]
+            db.commit()
+        finally:
+            db.close()
         _, _, first_docs = self._accepted_report_and_docs(
             "ks3a-" + suffix[-10:], period_start="2026-12-01", period_end="2026-12-29")
         _, _, second_docs = self._accepted_report_and_docs(
@@ -207,8 +221,10 @@ class V5Test(unittest.TestCase):
         self.assertIn("оплаты, авансы и задолженность", sheet["A2"].value)
         self.assertEqual(sheet["B7"].value, "2026-12-01")
         self.assertEqual(sheet["E7"].value, "2026-12-29")
-        self.assertEqual(sheet["D13"].value, 20)
-        self.assertEqual(sheet["E13"].value, 20)
+        total_row = next(row for row in range(1, sheet.max_row + 1)
+                         if sheet.cell(row, 1).value == "ИТОГО")
+        self.assertEqual(sheet.cell(total_row, 4).value, (baseline + 200000) / 100)
+        self.assertEqual(sheet.cell(total_row, 5).value, (baseline_period + 200000) / 100)
         source = workbook["Источник данных"]
         self.assertEqual(source["B2"].value, act["id"])
         self.assertEqual(source["B3"].value, next(d["id"] for d in second_docs if d["kind"] == "act"))
@@ -224,6 +240,13 @@ class V5Test(unittest.TestCase):
         import openpyxl
 
         suffix = str(time.time_ns())
+        db = sqlite3.connect(self.db)
+        try:
+            baseline_period = db.execute(
+                "SELECT COALESCE(SUM(total_kop),0) FROM documents WHERE kind='act' AND status='issued' "
+                "AND period_start >= '2026-12-01' AND period_end <= '2026-12-29'").fetchone()[0]
+        finally:
+            db.close()
         self._accepted_report_and_docs("ks3legacy-" + suffix[-10:])
         _, _, dated_docs = self._accepted_report_and_docs(
             "ks3dated-" + suffix[-10:], period_start="2026-12-01", period_end="2026-12-29")
@@ -234,10 +257,14 @@ class V5Test(unittest.TestCase):
         workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
         sheet = workbook["КС-3"]
         self.assertIn("акты без отчётного периода", sheet["A2"].value)
-        self.assertIsNone(sheet["D11"].value)
-        self.assertEqual(sheet["E11"].value, 10)
-        self.assertIsNone(sheet["D12"].value)
-        self.assertEqual(sheet["E12"].value, 10)
+        work_row = next(row for row in range(11, sheet.max_row + 1)
+                        if sheet.cell(row, 2).value == "Работа ks3dated-" + suffix[-10:])
+        self.assertIsNone(sheet.cell(work_row, 4).value)
+        self.assertEqual(sheet.cell(work_row, 5).value, 1000)
+        total_row = next(row for row in range(1, sheet.max_row + 1)
+                         if sheet.cell(row, 1).value == "ИТОГО")
+        self.assertIsNone(sheet.cell(total_row, 4).value)
+        self.assertEqual(sheet.cell(total_row, 5).value, (baseline_period + 100000) / 100)
         source = workbook["Источник данных"]
         self.assertEqual(source["B5"].value, "Нет")
 
