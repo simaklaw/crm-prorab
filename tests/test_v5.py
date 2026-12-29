@@ -690,6 +690,35 @@ class V5Test(unittest.TestCase):
         self.assertEqual(payment_list["paid_kop"], 100000)
         self.assertEqual(payment_list["debt_kop"], 0)
 
+        # Общий журнал разделяет реальные движения денег и внутренние зачёты.
+        st, payment_ledger = self.owner.json("GET", "/api/projects/1/payment-ledger")
+        self.assertEqual(st, 200, payment_ledger)
+        self.assertEqual(payment_ledger["totals"], {
+            "direct_paid_kop": 70000,
+            "advance_received_kop": 70000,
+            "cash_received_kop": 140000,
+            "advance_refunded_kop": 40000,
+            "cash_net_kop": 100000,
+            "advance_allocated_net_kop": 30000,
+            "invoice_applied_kop": 100000,
+        })
+        event_types = {row["event_type"] for row in payment_ledger["rows"]}
+        self.assertTrue({"direct_payment", "advance_received", "advance_refund",
+                         "advance_allocation", "allocation_reversal"}.issubset(event_types))
+        allocation_rows = [row for row in payment_ledger["rows"]
+                           if row["event_type"] == "advance_allocation"]
+        reversal_rows = [row for row in payment_ledger["rows"]
+                         if row["event_type"] == "allocation_reversal"]
+        refund_rows = [row for row in payment_ledger["rows"]
+                       if row["event_type"] == "advance_refund"]
+        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in allocation_rows],
+                         [(40000, False)])
+        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in reversal_rows],
+                         [(-10000, False)])
+        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in refund_rows],
+                         [(-40000, True)])
+        self.assertTrue(all(row["invoice_id"] == invoice["id"] for row in allocation_rows + reversal_rows))
+
         # После частичного сторно свободный остаток снова доступен к возврату.
         refund_body = {
             "request_id": "advance-refund-0001", "amount": "400",
