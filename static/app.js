@@ -2848,7 +2848,7 @@ async
 async function openStockM11HistoryModal(data, mat) {
   let moves = [];
   try {
-    const result = await api(\`/api/projects/\${data.project.id}/materials/\${mat.id}/moves\`);
+    const result = await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`);
     moves = (result.moves || []).filter(move => move.move_type === "out");
     if (state.me && state.me.role === "foreman") {
       moves = moves.filter(move => Number(move.issued_to_user_id) === Number(state.me.id));
@@ -2857,19 +2857,19 @@ async function openStockM11HistoryModal(data, mat) {
     toast(error.message, "error");
     return;
   }
-  const m = openModal(\`
-    <h2>Выдачи материала: \${esc(mat.name)}</h2>
+  const m = openModal(`
+    <h2>Выдачи материала: ${esc(mat.name)}</h2>
     <p class="muted small">М-11 формируется отдельно для каждой конкретной выдачи. Возврат не изменяет ранее сформированную накладную.</p>
-    \${moves.length ? moves.map(move => \`
+    ${moves.length ? moves.map(move => `
       <div class="doc-line">
         <span>
-          <b>Выдача №\${move.id} · \${qty(move.qty_milli)} \${esc(mat.unit)}</b>
-          <div class="muted small">\${fmtDate(move.created_at)} · получатель: \${esc(move.issued_to_user_name || "не указан")}</div>
-          <div class="muted small">Отпустил: \${esc(move.created_by_name_snapshot || "Пользователь")}\${move.comment ? " · " + esc(move.comment) : ""}</div>
+          <b>Выдача №${move.id} · ${qty(move.qty_milli)} ${esc(mat.unit)}</b>
+          <div class="muted small">${fmtDate(move.created_at)} · получатель: ${esc(move.issued_to_user_name || "не указан")}</div>
+          <div class="muted small">Отпустил: ${esc(move.created_by_name_snapshot || "Пользователь")}${move.comment ? " · " + esc(move.comment) : ""}</div>
         </span>
-        <a class="btn btn-ghost btn-sm" href="/api/stock-moves/\${move.id}/m11.xlsx">Скачать М-11 XLSX</a>
-      </div>\`).join("") : '<p class="muted small">Выдач, доступных для формирования М-11, пока нет.</p>'}
-    <div class="modal-actions"><button type="button" class="btn btn-primary" id="m11-close">Закрыть</button></div>\`);
+        <a class="btn btn-ghost btn-sm" href="/api/stock-moves/${move.id}/m11.xlsx">Скачать М-11 XLSX</a>
+      </div>`).join("") : '<p class="muted small">Выдач, доступных для формирования М-11, пока нет.</p>'}
+    <div class="modal-actions"><button type="button" class="btn btn-primary" id="m11-close">Закрыть</button></div>`);
   m.querySelector("#m11-close").onclick = closeModal;
 }
 
