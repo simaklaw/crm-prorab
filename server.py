@@ -772,11 +772,31 @@ def _migration_004_customer_advance_allocation_reversals(conn):
     """)
 
 
+def _migration_005_session_token_hash(conn):
+    """Replace plaintext session tokens with SHA-256 digests and invalidate old sessions."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+    if "token_hash" in columns and "token" not in columns:
+        return
+    conn.execute("""
+        CREATE TABLE sessions_new (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    # Existing raw tokens are intentionally not migrated: every pre-v5 session
+    # is invalidated so no plaintext bearer token survives in the active DB.
+    conn.execute("DROP TABLE sessions")
+    conn.execute("ALTER TABLE sessions_new RENAME TO sessions")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
     (3, "customer_advance_ledger", _migration_003_customer_advance_ledger),
     (4, "customer_advance_allocation_reversals", _migration_004_customer_advance_allocation_reversals),
+    (5, "session_token_hash", _migration_005_session_token_hash),
 ]
 
 
