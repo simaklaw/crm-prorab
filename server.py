@@ -4494,6 +4494,240 @@ def export_document_ks3_xlsx(h, conn, did):
     h.wfile.write(payload)
 
 
+
+def _build_m29_working_xlsx(project, company, period_start, period_end, reports, missing_date_count):
+    """Build a traceable M-29 working workbook from accepted foreman reports."""
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "М-29"
+    ws.sheet_view.showGridLines = False
+    ws.freeze_panes = "A9"
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A3
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+    dark, copper = "244B38", "7E4920"
+    thin = Side(style="thin", color="C8C2B8")
+    medium = Side(style="medium", color=dark)
+
+    def safe(value):
+        value = str(value or "")
+        return "'" + value if value[:1] in ("=", "+", "-", "@") else value
+
+    warnings = []
+    if missing_date_count:
+        warnings.append(
+            f"В истории объекта есть {missing_date_count} принятых отчётов без даты выполнения. "
+            "Их нельзя достоверно отнести к выбранному периоду.")
+    missing_actual = sum(
+        1 for report in reports for usage in report["usage"]
+        if usage["norm_qty_per_unit_milli_snapshot"] is not None and usage["actual_qty_milli"] is None)
+    if missing_actual:
+        warnings.append(f"По {missing_actual} строкам с заданным нормативом фактический расход не указан.")
+    missing_norm = sum(
+        1 for report in reports for usage in report["usage"]
+        if usage["norm_qty_per_unit_milli_snapshot"] is None and usage["actual_qty_milli"] is not None)
+    if missing_norm:
+        warnings.append(f"По {missing_norm} строкам указан факт без норматива.")
+    no_usage_reports = sum(1 for report in reports if not report["usage"])
+    if no_usage_reports:
+        warnings.append(f"У {no_usage_reports} принятых отчётов нет снимка расхода материалов.")
+
+    ws.merge_cells("A1:L1")
+    ws["A1"] = "ОТЧЁТ О РАСХОДЕ МАТЕРИАЛОВ — РАБОЧАЯ ФОРМА М-29"
+    ws["A1"].font = Font(name="Arial", size=14, bold=True, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", fgColor=dark)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 30
+    warning_text = ("Рабочая аналитическая форма CRM. Основание — принятые отчёты прорабов и снимки "
+                    "нормативов/фактического расхода. Выдачи М-11 не используются как расход.")
+    if warnings:
+        warning_text += " НЕПОЛНОТА ДАННЫХ: " + " ".join(warnings)
+    ws.merge_cells("A2:L2")
+    ws["A2"] = warning_text
+    ws["A2"].font = Font(name="Arial", size=9, italic=True, color=copper)
+    ws["A2"].fill = PatternFill("solid", fgColor="F7EBDD")
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[2].height = 62 if warnings else 42
+
+    meta = [
+        ("Исполнитель", company.get("name", ""), "ИНН", company.get("inn", "")),
+        ("Объект", project.get("name", ""), "Адрес", project.get("address", "")),
+        ("Период с", period_start, "по", period_end),
+        ("Принятых отчётов", len(reports), "Без даты в истории", missing_date_count),
+    ]
+    for row_no, values in enumerate(meta, 4):
+        for col in (1, 3):
+            ws.cell(row_no, col, values[col - 1]).font = Font(bold=True, color=dark)
+        ws.merge_cells(start_row=row_no, start_column=2, end_row=row_no, end_column=2)
+        ws.cell(row_no, 2, safe(values[1]))
+        ws.cell(row_no, 4, values[3])
+        ws.cell(row_no, 4).alignment = Alignment(wrap_text=True)
+    headers = [
+        "Дата работ", "Отчёт №", "Вид работы", "Ед. работы",
+        "Сдано", "Принято", "Материал", "Ед. материала",
+        "Норма на ед. работы", "Норматив на сданный объём",
+        "Фактический расход", "Отклонение факт − норматив",
+    ]
+    header_row = 8
+    for col, value in enumerate(headers, 1):
+        cell = ws.cell(header_row, col, value)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = Border(top=medium, bottom=medium, left=thin, right=thin)
+    ws.row_dimensions[header_row].height = 46
+
+    detail_rows = []
+    summary = {}
+    for report in reports:
+        if not report["usage"]:
+            detail_rows.append([
+                report["work_date"], report["id"], safe(report["item_name"]), safe(report["work_unit"]),
+                report["qty_milli"] / 1000, (report["accepted_milli"] or 0) / 1000,
+                "Расход не зафиксирован", "", None, None, None, None,
+            ])
+        for usage in report["usage"]:
+            rate = usage["norm_qty_per_unit_milli_snapshot"]
+            expected = ((int(report["qty_milli"]) * int(rate) + 500) // 1000) if rate is not None else None
+            actual = usage["actual_qty_milli"]
+            variance = int(actual) - expected if actual is not None and expected is not None else None
+            detail_rows.append([
+                report["work_date"], report["id"], safe(report["item_name"]), safe(report["work_unit"]),
+                report["qty_milli"] / 1000, (report["accepted_milli"] or 0) / 1000,
+                safe(usage["material_name_snapshot"]), safe(usage["material_unit_snapshot"]),
+                (int(rate) / 1000) if rate is not None else None,
+                (expected / 1000) if expected is not None else None,
+                (int(actual) / 1000) if actual is not None else None,
+                (variance / 1000) if variance is not None else None,
+            ])
+            key = (usage["material_name_snapshot"], usage["material_unit_snapshot"])
+            agg = summary.setdefault(key, {"expected": 0, "actual": 0, "has_norm": True,
+                                           "missing_actual": 0, "without_norm": 0, "reports": 0})
+            agg["reports"] += 1
+            if rate is None:
+                agg["has_norm"] = False
+                agg["without_norm"] += 1
+            else:
+                agg["expected"] += expected
+                if actual is None:
+                    agg["missing_actual"] += 1
+            if actual is not None:
+                agg["actual"] += int(actual)
+
+    for index, values in enumerate(detail_rows, 1):
+        row_no = header_row + index
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row_no, col, value)
+            cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            cell.alignment = Alignment(vertical="top", wrap_text=(col in (3, 7)))
+            if col in (5, 6, 9, 10, 11, 12) and value is not None:
+                cell.number_format = '#,##0.000'
+                cell.alignment = Alignment(horizontal="right", vertical="top")
+        if index % 2 == 0:
+            for col in range(1, 13):
+                ws.cell(row_no, col).fill = PatternFill("solid", fgColor="F8F7F2")
+    widths = [13, 10, 30, 12, 12, 12, 28, 14, 16, 20, 18, 20]
+    for index, width in enumerate(widths, 1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(index)].width = width
+    ws.auto_filter.ref = f"A{header_row}:L{header_row + max(1, len(detail_rows))}"
+
+    summary_ws = wb.create_sheet("Свод по материалам")
+    summary_ws.sheet_view.showGridLines = False
+    summary_ws.freeze_panes = "A5"
+    summary_ws.merge_cells("A1:G1")
+    summary_ws["A1"] = "СВОДНЫЕ ДАННЫЕ ПО МАТЕРИАЛАМ"
+    summary_ws["A1"].font = Font(bold=True, size=13, color="FFFFFF")
+    summary_ws["A1"].fill = PatternFill("solid", fgColor=dark)
+    summary_headers = ["Материал", "Ед.", "Норматив", "Факт (известная часть)",
+                       "Отклонение", "Строк без факта", "Строк без нормы"]
+    for col, value in enumerate(summary_headers, 1):
+        cell = summary_ws.cell(4, col, value)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+        cell.alignment = Alignment(wrap_text=True, horizontal="center")
+        cell.border = Border(top=medium, bottom=medium, left=thin, right=thin)
+    for index, (key, agg) in enumerate(sorted(summary.items()), 1):
+        row_no = 4 + index
+        expected = agg["expected"] / 1000 if agg["has_norm"] else None
+        actual = agg["actual"] / 1000
+        variance = actual - expected if expected is not None and not agg["missing_actual"] else None
+        values = [safe(key[0]), safe(key[1]), expected, actual, variance,
+                  agg["missing_actual"], agg["without_norm"]]
+        for col, value in enumerate(values, 1):
+            cell = summary_ws.cell(row_no, col, value)
+            cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            if col in (3, 4, 5) and value is not None:
+                cell.number_format = '#,##0.000'
+        if index % 2 == 0:
+            for col in range(1, 8):
+                summary_ws.cell(row_no, col).fill = PatternFill("solid", fgColor="F8F7F2")
+    for col, width in enumerate([32, 12, 18, 22, 18, 18, 18], 1):
+        summary_ws.column_dimensions[openpyxl.utils.get_column_letter(col)].width = width
+    summary_ws.auto_filter.ref = f"A4:G{4 + max(1, len(summary))}"
+
+    source = wb.create_sheet("Источники")
+    source.append(["Отчёт №", "Дата работ", "Работа", "Сдано", "Принято", "Статус", "Комментарий"])
+    for report in reports:
+        source.append([report["id"], report["work_date"], safe(report["item_name"]),
+                       report["qty_milli"] / 1000, (report["accepted_milli"] or 0) / 1000,
+                       report["status"], safe(report["comment"])])
+    for cell in source[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+    for col, width in enumerate([12, 14, 34, 14, 14, 14, 50], 1):
+        source.column_dimensions[openpyxl.utils.get_column_letter(col)].width = width
+    source.freeze_panes = "A2"
+    output = io.BytesIO()
+    wb.save(output)
+    return output.getvalue()
+
+
+@route("GET", r"/api/projects/(?P<pid>\\d+)/m29.xlsx")
+def export_project_m29_xlsx(h, conn, pid):
+    user, project = get_project_owner(conn, h, pid)
+    query = parse_qs(urlparse(h.path).query)
+    period_start = valid_date_str((query.get("start") or [""])[0], "Начало периода")
+    period_end = valid_date_str((query.get("end") or [""])[0], "Окончание периода")
+    if period_start > period_end:
+        raise ApiError(400, "Начало периода не может быть позже окончания")
+    company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
+    reports = [dict(row) for row in conn.execute(
+        "SELECT r.id, r.work_date, r.qty_milli, r.accepted_milli, r.status, r.comment, "
+        "e.name item_name, e.unit work_unit "
+        "FROM reports r JOIN tasks t ON t.id=r.task_id "
+        "JOIN estimate_items e ON e.id=t.estimate_item_id "
+        "WHERE t.project_id=? AND r.status='accepted' AND r.work_date>=? AND r.work_date<=? "
+        "ORDER BY r.work_date, r.id",
+        (project["id"], period_start, period_end))]
+    for report in reports:
+        report["usage"] = [dict(row) for row in conn.execute(
+            "SELECT material_name_snapshot, material_unit_snapshot, "
+            "norm_qty_per_unit_milli_snapshot, actual_qty_milli "
+            "FROM report_material_usage WHERE report_id=? ORDER BY material_name_snapshot",
+            (report["id"],))]
+    missing_date_count = conn.execute(
+        "SELECT COUNT(*) FROM reports r JOIN tasks t ON t.id=r.task_id "
+        "WHERE t.project_id=? AND r.status='accepted' AND (r.work_date IS NULL OR r.work_date='')",
+        (project["id"],)).fetchone()[0]
+    payload = _build_m29_working_xlsx(project, company, period_start, period_end,
+                                      reports, int(missing_date_count))
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    h.send_header("Content-Disposition",
+                  f'attachment; filename="M-29-working-{project["id"]}-{period_start}-{period_end}.xlsx"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/documents/export\.csv")
 def export_documents_registry(h, conn, pid):
     user, p = get_project_owner(conn, h, pid)
