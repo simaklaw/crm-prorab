@@ -4915,8 +4915,10 @@ def _material_row(conn, m):
     transfer_in = conn.execute(
         "SELECT COALESCE(SUM(total_cost_kop),0) q FROM stock_transfers "
         "WHERE destination_material_id=? AND status='received'", (m["id"],)).fetchone()["q"]
+    available = max(0, balance - reserved)
     return {**dict(m), "balance_milli": balance,
-            "reserved_milli": reserved, "available_milli": max(0, balance - reserved),
+            "reserved_milli": reserved, "available_milli": available,
+            "available_low_stock": bool(m["min_qty_milli"] > 0 and available <= m["min_qty_milli"]),
             "purchased_kop": int(spent + transport_spent),
             "transport_kop": int(transport_spent),
             "transferred_in_kop": int(transfer_in),
