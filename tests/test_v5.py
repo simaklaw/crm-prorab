@@ -536,6 +536,9 @@ class V5Test(unittest.TestCase):
         self.assertEqual(allocation["paid_kop"], 40000)
         self.assertEqual(allocation["debt_kop"], 60000)
         self.assertEqual(allocation["advance_available_kop"], 30000)
+        st, void_allocated_invoice = self.owner.json(
+            "POST", f"/api/documents/{invoice['id']}/void", {"reason": "Проверка зачтённого аванса"})
+        self.assertEqual(st, 409, void_allocated_invoice)
 
         st, duplicate_allocation = self.owner.json(
             "POST", f"/api/customer-advances/{advance_id}/allocations", allocation_body)
