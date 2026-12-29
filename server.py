@@ -1173,7 +1173,8 @@ def ensure_project_archive_triggers(conn):
     direct_tables = (
         "project_members", "estimate_items", "imports", "tasks", "doc_batches", "change_orders",
         "project_files", "snags", "shifts", "time_entries", "materials", "stock_moves",
-        "purchase_requests",
+        "purchase_requests", "construction_journals", "construction_journal_entries",
+        "construction_journal_events",
     )
     for table in direct_tables:
         for event in ("INSERT", "UPDATE", "DELETE"):
