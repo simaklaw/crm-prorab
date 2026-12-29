@@ -480,6 +480,25 @@ class V5Test(unittest.TestCase):
                 "document_date": executive_document["document_date"], "work_type": "Гидроизоляция",
                 "work_location": "Оси 1–2", "signers": "Заказчик — Петров; подрядчик — Иванов",
                 "confirmed_signed": True, "executive_document_id": executive_document["id"]}}
+        # Без подписанного оригинала запись раздела 5 не принимается.
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", linked_entry)
+        self.assertEqual(st, 400, error)
+        self.assertIn("подписанный оригинал", str(error))
+
+        # Подписанный оригинал хранится как приложение карточки документа
+        # с SHA-256; запись журнала ссылается на конкретный файл.
+        signed_bytes = b"%PDF-1.4\nSigned AOSR original"
+        st, attached = self.owner.json(
+            "POST", f"/api/executive-documents/{executive_document['id']}/attachments", {
+                "request_id": "signedorig-" + suffix,
+                "filename": "АОСР-signed.pdf",
+                "content_b64": base64.b64encode(signed_bytes).decode("ascii"),
+                "category": "other", "doc_number": executive_document["doc_number"],
+                "doc_date": "2026-12-04", "pages": 2})
+        self.assertEqual(st, 201, attached)
+        signed_attachment = attached["attachment"]
+        linked_entry["payload"]["signed_original_file_id"] = signed_attachment["file_id"]
         st, signed_result = self.owner.json("POST",
             f"/api/construction-journals/{journal['id']}/entries", linked_entry)
         self.assertEqual(st, 201, signed_result)
@@ -488,6 +507,16 @@ class V5Test(unittest.TestCase):
         self.assertEqual(stored_payload["executive_document_type"], "AOSR")
         self.assertEqual(stored_payload["executive_document_version"], 1)
         self.assertIn("Петров", stored_payload["executive_document_signers_snapshot"])
+        self.assertEqual(stored_payload["signed_original_file_id"], signed_attachment["file_id"])
+        self.assertEqual(stored_payload["signed_original_name"], "АОСР-signed.pdf")
+        self.assertEqual(stored_payload["signed_original_sha256"], signed_attachment["sha256"])
+        self.assertEqual(stored_payload["signed_original_size_bytes"], len(signed_bytes))
+        foreign_file = {**linked_entry, "request_id": "execforeign-" + suffix,
+                        "payload": {**linked_entry["payload"],
+                                    "signed_original_file_id": signed_attachment["file_id"] + 999999}}
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", foreign_file)
+        self.assertEqual(st, 400, error)
         wrong_number = {**linked_entry, "request_id": "execwrong-" + suffix,
                         "payload": {**linked_entry["payload"], "document_number": "АОСР-XXX"}}
         st, error = self.owner.json("POST",

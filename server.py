@@ -3320,6 +3320,11 @@ def _render_construction_journal_print(data, project, title_versions):
         "executive_document_version": "Редакция документа в реестре CRM",
         "executive_document_signers_snapshot": "Подписанты из карточки документа CRM",
         "executive_document_attachments_count": "Приложений в карточке документа CRM",
+        "signed_original_file_id": "Подписанный оригинал, файл №",
+        "signed_original_name": "Подписанный оригинал, имя файла",
+        "signed_original_sha256": "Подписанный оригинал, SHA-256",
+        "signed_original_size_bytes": "Подписанный оригинал, размер, байт",
+        "signed_original_uploaded_at": "Подписанный оригинал, загружен",
     }
     section_titles = {
         1: "Раздел 1. Список инженерно-технического персонала лица, осуществляющего строительство",
@@ -3791,8 +3796,31 @@ def create_construction_journal_entry(h, conn, jid):
         clean["executive_document_type"] = str(executive_document["doc_type"])
         clean["executive_document_version"] = int(executive_document["version"] or 1)
         clean["executive_document_signers_snapshot"] = stored_signers[:1500]
-        clean["executive_document_attachments_count"] = len(json.loads(
-            executive_document["attachments_json"] or "[]"))
+        attachments = json.loads(executive_document["attachments_json"] or "[]")
+        clean["executive_document_attachments_count"] = len(attachments)
+        raw_file_id = payload.get("signed_original_file_id")
+        if raw_file_id in (None, ""):
+            raise ApiError(400, "Укажите подписанный оригинал документа — приложение из карточки исполнительного документа")
+        try:
+            signed_file_id = int(raw_file_id)
+        except (TypeError, ValueError):
+            raise ApiError(400, "Некорректный идентификатор подписанного оригинала")
+        if isinstance(raw_file_id, bool) or signed_file_id < 1:
+            raise ApiError(400, "Некорректный идентификатор подписанного оригинала")
+        original = next((item for item in attachments
+                         if isinstance(item, dict) and item.get("file_id") == signed_file_id), None)
+        if not original:
+            raise ApiError(400, "Подписанный оригинал не найден среди приложений этого исполнительного документа")
+        stored_file = conn.execute(
+            "SELECT id, name, size_bytes FROM project_files WHERE id=? AND company_id=? AND project_id=?",
+            (signed_file_id, user["company_id"], journal["project_id"])).fetchone()
+        if not stored_file:
+            raise ApiError(404, "Файл подписанного оригинала не найден на этом объекте")
+        clean["signed_original_file_id"] = signed_file_id
+        clean["signed_original_name"] = str(original.get("name") or stored_file["name"])[:200]
+        clean["signed_original_sha256"] = str(original.get("sha256") or "")[:64]
+        clean["signed_original_size_bytes"] = int(original.get("size_bytes") or stored_file["size_bytes"] or 0)
+        clean["signed_original_uploaded_at"] = str(original.get("uploaded_at") or "")[:40]
     if section_no == 1 and not (clean.get("start_date") or clean.get("end_date")):
         raise ApiError(400, "Для раздела 1 укажите дату начала или окончания работы специалиста")
     if section_no == 1 and clean.get("start_date") and clean.get("end_date") and clean["end_date"] < clean["start_date"]:

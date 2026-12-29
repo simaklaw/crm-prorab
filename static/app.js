@@ -1853,7 +1853,7 @@ function renderConstructionJournalWorkspace(body, data) {
             <div class="muted small">${j.entries.length} записей · разделы: ${Object.entries(j.sections).map(([k,v]) => k + " — " + v).join(" · ") || "пока пусто"}</div>
             <div class="muted small">Режим: ${esc(j.mode_label)}. Это не XML-журнал по приказу № 1026/пр и не электронный документ с юридически значимой подписью.</div>
             <details><summary>Записи журнала</summary>
-              ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id : ""}<br>${Object.entries(e.payload || {}).filter(([,v]) => v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
+              ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id : ""}<br>${Object.entries(e.payload || {}).filter(([,v]) => v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM",signed_original_file_id:"Подписанный оригинал, файл №",signed_original_name:"Подписанный оригинал",signed_original_sha256:"SHA-256 оригинала",signed_original_size_bytes:"Размер оригинала, байт",signed_original_uploaded_at:"Оригинал загружен"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
             </details>
           </div>
           <div class="actions doc-actions">
@@ -1942,7 +1942,7 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
     ${sectionNo === 5 ? '<p class="muted small">Запись можно внести только по существующему исполнительному документу из реестра этого объекта. Номер и дата подписания подставятся из его карточки и должны совпасть с подписанным документом.</p>' : ""}
     <form id="construction-journal-entry-form" class="form-grid">
       <label>Дата события<input name="entry_date" type="date" required></label>
-      ${sectionNo === 5 ? '<label class="full">Исполнительный документ из реестра CRM<select name="executive_document_id" required><option value="">Загрузка документов…</option></select></label>' : ""}
+      ${sectionNo === 5 ? '<label class="full">Исполнительный документ из реестра CRM<select name="executive_document_id" required><option value="">Загрузка документов…</option></select></label><label class="full">Подписанный оригинал документа (приложение из карточки документа)<select name="signed_original_file_id" required><option value="">Сначала выберите документ выше</option></select></label>' : ""}
       ${schema.fields.map(([name,label,type,required]) => `<label class="full">${label}${type === "date" ? `<input name="${name}" type="date" ${required ? "required" : ""}>` : type === "checkbox" ? `<input name="${name}" type="checkbox" ${required ? "required" : ""}>` : `<textarea name="${name}" rows="2" maxlength="4000" ${required ? "required" : ""}></textarea>`}</label>`).join("")}
       <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-entry-cancel">Отмена</button><button class="btn btn-primary" type="submit">Добавить запись</button></div>
     </form>`);
@@ -1950,6 +1950,7 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
   const form = m.querySelector("#construction-journal-entry-form");
   if (sectionNo === 5) {
     const select = form.elements.executive_document_id;
+    const originalSelect = form.elements.signed_original_file_id;
     const numberInput = form.elements.document_number;
     const dateInput = form.elements.document_date;
     const signersInput = form.elements.signers;
@@ -1969,6 +1970,10 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
           form.elements.document_name.value = doc.doc_type === "AOOK" ? "АООК" : "АОСР";
           form.elements.work_type.value = doc.work_name || "";
           form.elements.work_location.value = doc.work_location || "";
+          const attachments = doc.attachments || [];
+          originalSelect.innerHTML = attachments.length
+            ? '<option value="">Выберите подписанный оригинал…</option>' + attachments.map(a => `<option value="${a.file_id}">${esc(a.name)} · ${esc(a.category || "")}${a.doc_number ? " · " + esc(a.doc_number) : ""}</option>`).join("")
+            : '<option value="">У документа нет приложений — загрузите подписанный оригинал в его карточку</option>';
         };
       } catch (error) {
         select.innerHTML = `<option value="">Не удалось загрузить: ${esc(error.message)}</option>`;
@@ -1978,7 +1983,10 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
   form.onsubmit = async event => {
     event.preventDefault(); const f = form.elements; const payload = {};
     for (const [name,,type] of schema.fields) payload[name] = type === "checkbox" ? f[name].checked : f[name].value;
-    if (sectionNo === 5) payload.executive_document_id = Number(f.executive_document_id.value || 0);
+    if (sectionNo === 5) {
+      payload.executive_document_id = Number(f.executive_document_id.value || 0);
+      payload.signed_original_file_id = Number(f.signed_original_file_id.value || 0);
+    }
     const button = form.querySelector('[type="submit"]'); busy(button,true);
     try {
       await api(`/api/construction-journals/${Number(journalId)}/entries`, {method:"POST",body:{
