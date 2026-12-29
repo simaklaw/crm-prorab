@@ -3095,6 +3095,13 @@ def export_project_payment_ledger(h, conn, pid):
     query = parse_qs(urlparse(h.path).query)
     date_from = (query.get("from") or [""])[0].strip()
     date_to = (query.get("to") or [""])[0].strip()
+    event_type = (query.get("type") or [""])[0].strip()
+    allowed_event_types = {
+        "direct_payment", "advance_received", "advance_refund",
+        "advance_allocation", "allocation_reversal",
+    }
+    if event_type and event_type not in allowed_event_types:
+        raise ApiError(400, "Неизвестный тип операции для экспорта")
     for label, value in (("Начальная дата", date_from), ("Конечная дата", date_to)):
         if value:
             try:
@@ -3105,7 +3112,8 @@ def export_project_payment_ledger(h, conn, pid):
         raise ApiError(400, "Начальная дата не может быть позже конечной")
     rows = [row for row in payload["rows"]
             if (not date_from or row["event_date"] >= date_from)
-            and (not date_to or row["event_date"] <= date_to)]
+            and (not date_to or row["event_date"] <= date_to)
+            and (not event_type or row["event_type"] == event_type)]
     buf = io.StringIO(newline="")
     writer = csv.writer(buf, delimiter=";", lineterminator="\r\n")
     writer.writerow([
