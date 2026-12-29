@@ -231,6 +231,25 @@ class StockTransferTests(unittest.TestCase):
             "qty": "1", "request_id": "reserve-foreman-0001",
         })[0], 403)
 
+    def test_active_reservation_blocks_archiving_until_released(self):
+        status, reservation = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
+                "qty": "2", "request_id": "reserve-archive-0001",
+            })
+        self.assertEqual(status, 201, reservation)
+        archived = self.owner.json("POST", f"/api/projects/{self.source_id}/archive", {
+            "reason": "Проверка активного резерва",
+        })
+        self.assertEqual(archived[0], 409, archived)
+        self.assertIn("active_stock_reservations",
+                      [item["code"] for item in archived[1].get("blockers", [])])
+        released = self.owner.json("POST", f"/api/stock-reservations/{reservation['id']}/release")
+        self.assertEqual(released[0], 200, released)
+        archived = self.owner.json("POST", f"/api/projects/{self.source_id}/archive", {
+            "reason": "После освобождения резерва",
+        })
+        self.assertEqual(archived[0], 200, archived)
+
     def test_reservation_release_is_idempotent_and_company_scoped(self):
         status, reservation = self.owner.json("POST",
             f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
