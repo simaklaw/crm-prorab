@@ -367,6 +367,8 @@ async function renderOverview() {
   const totalInv = data.projects.reduce((s, p) => s + p.invoiced_total_kop, 0);
   const totalAcc = data.projects.reduce((s, p) => s + (p.accepted_total_kop || 0), 0);
   const totalUnb = data.projects.reduce((s, p) => s + (p.unbilled_kop || 0), 0);
+  const totalPaid = data.projects.reduce((s, p) => s + (p.paid_kop || 0), 0);
+  const totalDebt = data.projects.reduce((s, p) => s + (p.debt_kop || 0), 0);
   const cards = data.projects.map(p => `
     <a class="card project-card" href="#/project/${p.id}">
       <div class="pc-head"><h3>${esc(p.name)}</h3>
@@ -381,6 +383,8 @@ async function renderOverview() {
       <div class="kv">
         <div><span class="muted">Стоимость сметы</span><b>${money(p.estimate_total_kop)}</b></div>
         <div><span class="muted">Выставлено счетов</span><b>${money(p.invoiced_total_kop)}</b></div>
+        <div><span class="muted">Оплачено</span><b>${money(p.paid_kop || 0)}</b></div>
+        <div><span class="muted">Долг по счетам</span><b class="${Number(p.debt_kop || 0) > 0 ? "debt-value" : ""}">${money(p.debt_kop || 0)}</b></div>
         ${p.billing_variance_kop ? `<div><span class="muted">Отклонение ставок</span><b>${money(p.billing_variance_kop)}</b></div>` : ""}
         <div><span class="muted">Позиций сметы</span><b>${p.items_count}</b></div>
         <div><span class="muted">Задач</span><b>${p.tasks_count}</b></div>
@@ -406,9 +410,11 @@ async function renderOverview() {
       <div class="page-heading-meta"><span class="summary-chip">${data.projects.length} ${data.projects.length === 1 ? "объект" : data.projects.length > 1 && data.projects.length < 5 ? "объекта" : "объектов"}</span></div>
     </section>
     <div class="stats">
-      <div class="stat card"><span class="muted">Стоимость сметы (все объекты)</span><b>${money(totalEst)}</b></div>
+      <div class="stat card"><span class="muted">Стоимость сметы</span><b>${money(totalEst)}</b></div>
       <div class="stat card"><span class="muted">Принято работ</span><b>${money(totalAcc)}</b></div>
       <div class="stat card"><span class="muted">Выставлено счетов</span><b>${money(totalInv)}</b></div>
+      <div class="stat card"><span class="muted">Оплачено заказчиками</span><b>${money(totalPaid)}</b></div>
+      <div class="stat card ${totalDebt > 0 ? "stat-debt" : ""}"><span class="muted">Долг по счетам</span><b>${money(totalDebt)}</b></div>
       <div class="stat card"><span class="muted">Принято, но ещё не выставлено</span><b>${money(totalUnb)}</b></div>
     </div>
     <div class="section-heading">
