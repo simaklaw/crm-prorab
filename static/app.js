@@ -1747,10 +1747,10 @@ function paymentLedgerMarkup(ledger) {
       <div><h3>Журнал расчётов</h3><p class="muted small">Поступления и возвраты показывают реальные движения денег. Зачёты и их сторно уменьшают или восстанавливают долг по счёту, но не являются повторным движением денег.</p></div>
     </div>
     <div class="payment-ledger-summary" aria-label="Итоги расчётов">
-      <div><span>Получено денег</span><b>${money(totals.cash_received_kop || 0)}</b><small>Прямые оплаты + авансы</small></div>
-      <div><span>Возвращено</span><b>${money(totals.advance_refunded_kop || 0)}</b><small>Возвраты авансов</small></div>
-      <div><span>Чистый денежный поток</span><b>${money(totals.cash_net_kop || 0)}</b><small>Получено минус возвращено</small></div>
-      <div><span>Погашено по счетам</span><b>${money(totals.invoice_applied_kop || 0)}</b><small>Оплаты + чистые зачёты</small></div>
+      <div><span>Получено денег</span><b id="ledger-cash-received">${money(totals.cash_received_kop || 0)}</b><small>Прямые оплаты + авансы</small></div>
+      <div><span>Возвращено</span><b id="ledger-cash-refunded">${money(totals.advance_refunded_kop || 0)}</b><small>Возвраты авансов</small></div>
+      <div><span>Чистый денежный поток</span><b id="ledger-cash-net">${money(totals.cash_net_kop || 0)}</b><small>Получено минус возвращено</small></div>
+      <div><span>Погашено по счетам</span><b id="ledger-invoice-applied">${money(totals.invoice_applied_kop || 0)}</b><small>Оплаты + чистые зачёты</small></div>
     </div>
     <div class="payment-ledger-filters">
       <label>С даты<input type="date" id="ledger-from"></label>
@@ -1803,6 +1803,18 @@ function bindPaymentLedgerFilters(panel, rows) {
         <td class="num ${amount < 0 ? "ledger-amount-out" : "ledger-amount-in"}"><b>${money(Math.abs(amount))}</b>${amount < 0 ? " · расход" : ""}</td>
       </tr>`;
     }).join("") : '<tr><td colspan="4" class="muted">Нет операций по выбранным условиям.</td></tr>';
+    const sumType = eventType => filtered
+      .filter(row => row.event_type === eventType)
+      .reduce((sum, row) => sum + Number(row.amount_kop || 0), 0);
+    const direct = sumType("direct_payment");
+    const advances = sumType("advance_received");
+    const refunds = -sumType("advance_refund");
+    const allocations = sumType("advance_allocation") + sumType("allocation_reversal");
+    const cashReceived = direct + advances;
+    panel.querySelector("#ledger-cash-received").textContent = money(cashReceived);
+    panel.querySelector("#ledger-cash-refunded").textContent = money(refunds);
+    panel.querySelector("#ledger-cash-net").textContent = money(cashReceived - refunds);
+    panel.querySelector("#ledger-invoice-applied").textContent = money(direct + allocations);
     count.textContent = `Показано ${filtered.length} из ${rows.length} операций. Суммы зачётов не включены в денежные поступления.`;
   };
   [from, to, type].forEach(control => control.addEventListener("change", render));
