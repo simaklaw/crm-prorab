@@ -463,6 +463,30 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
   comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
   request_id TEXT
 );
+CREATE TABLE IF NOT EXISTS project_expenses (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  expense_date TEXT NOT NULL, category TEXT NOT NULL,
+  payee TEXT NOT NULL DEFAULT '',
+  amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
+  method TEXT NOT NULL DEFAULT 'bank' CHECK (method IN ('bank','cash','card','other')),
+  comment TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','voided')),
+  void_reason TEXT NOT NULL DEFAULT '', voided_at TEXT,
+  voided_by INTEGER REFERENCES users(id),
+  UNIQUE (company_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS ix_project_expenses_project
+  ON project_expenses(company_id, project_id, expense_date, id);
+CREATE INDEX IF NOT EXISTS ix_project_expenses_status
+  ON project_expenses(company_id, project_id, status);
+CREATE TRIGGER IF NOT EXISTS trg_project_expenses_no_delete
+  BEFORE DELETE ON project_expenses
+  BEGIN SELECT RAISE(ABORT, 'PROJECT_EXPENSE_IMMUTABLE'); END;
 CREATE TABLE IF NOT EXISTS purchase_requests (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -1423,16 +1447,133 @@ def project_detail(h, conn, pid):
         "SELECT id, name, username, is_active FROM users "
         "WHERE company_id=? AND role='foreman' AND is_active=1 ORDER BY id",
         (user["company_id"],))]
+    project_expenses = [dict(r) for r in conn.execute(
+        "SELECT * FROM project_expenses WHERE company_id=? AND project_id=? "
+        "ORDER BY expense_date DESC, id DESC",
+        (user["company_id"], pid))]
+    project_expenses_total_kop = sum(
+        int(r["amount_kop"]) for r in project_expenses if r["status"] == "active")
     company = conn.execute("SELECT * FROM companies WHERE id=?", (user["company_id"],)).fetchone()
     h.send_json({"project": dict(p), "company": dict(company),
                  "estimate": items, "tasks": tasks, "reports": reports,
                  "documents": docs, "foremen": foremen,
+                 "project_expenses": project_expenses,
+                 "project_expenses_total_kop": project_expenses_total_kop,
                  "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
                  "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
                  "billing_variance_kop": variance_kop,
                  "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
                   "work_progress_pct": project_work_progress(conn, pid)})
 
+
+
+# ---------- прямые расходы объекта ----------
+def _project_expense_project(conn, user, pid):
+    project = conn.execute(
+        "SELECT * FROM projects WHERE id=? AND company_id=?",
+        (int(pid), user["company_id"])).fetchone()
+    if not project:
+        raise ApiError(404, "Объект не найден")
+    return project
+
+
+def _project_expense_row(conn, user, expense_id):
+    row = conn.execute(
+        "SELECT * FROM project_expenses WHERE id=? AND company_id=?",
+        (int(expense_id), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Расход не найден")
+    return row
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/expenses")
+def list_project_expenses(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _project_expense_project(conn, user, pid)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM project_expenses WHERE company_id=? AND project_id=? "
+        "ORDER BY expense_date DESC, id DESC",
+        (user["company_id"], project["id"]))]
+    total = sum(int(r["amount_kop"]) for r in rows if r["status"] == "active")
+    h.send_json({"expenses": rows, "active_total_kop": total,
+                 "voided_total_kop": sum(int(r["amount_kop"]) for r in rows if r["status"] == "voided")})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/expenses")
+def create_project_expense(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _project_expense_project(conn, user, pid)
+    body = h.json_body()
+    expense_date = valid_date_str(body.get("expense_date"), "Дата расхода")
+    category = str(body.get("category") or "").strip()
+    if not category or len(category) > 80:
+        raise ApiError(400, "Укажите категорию расхода (до 80 символов)")
+    payee = str(body.get("payee") or "").strip()
+    if len(payee) > 160:
+        raise ApiError(400, "Получатель платежа не должен превышать 160 символов")
+    amount_kop = price_to_kop(body.get("amount"), "Сумма расхода")
+    method = str(body.get("method") or "bank").strip()
+    if method not in ("bank", "cash", "card", "other"):
+        raise ApiError(400, "Способ оплаты: банк, наличные, карта или другое")
+    comment = str(body.get("comment") or "").strip()
+    if len(comment) > 1000:
+        raise ApiError(400, "Комментарий не должен превышать 1000 символов")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа для защиты от повторной записи")
+    fingerprint = hashlib.sha256(json.dumps({
+        "project_id": int(project["id"]), "expense_date": expense_date,
+        "category": category, "payee": payee, "amount_kop": amount_kop,
+        "method": method, "comment": comment,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        current = _project_expense_project(conn, user, pid)
+        if current["archived_at"]:
+            raise ApiError(409, "Архивный объект доступен только для чтения")
+        existing = conn.execute(
+            "SELECT * FROM project_expenses WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["created_by"] != user["id"] or existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другой записи")
+            h.send_json({"id": existing["id"], "status": existing["status"], "duplicate": True})
+            return
+        cur = conn.execute(
+            "INSERT INTO project_expenses (company_id, project_id, expense_date, category, payee, "
+            "amount_kop, method, comment, created_by, created_by_name, created_at, request_id, "
+            "request_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], expense_date, category, payee, amount_kop,
+             method, comment, user["id"], user.get("name", ""), now_iso(),
+             request_id, fingerprint))
+        log_audit(conn, user, "project_expense_created", "project_expense", cur.lastrowid,
+                  f"{fmt_money(amount_kop)} · {category} · {payee or 'получатель не указан'}",
+                  project_id=project["id"])
+    h.send_json({"id": cur.lastrowid, "status": "active", "duplicate": False}, status=201)
+
+
+@route("POST", r"/api/project-expenses/(?P<eid>\d+)/void")
+def void_project_expense(h, conn, eid):
+    user = h.require_user(conn, "owner")
+    expense = _project_expense_row(conn, user, eid)
+    body = h.json_body()
+    reason = str(body.get("reason") or "").strip()
+    if not reason or len(reason) > 500:
+        raise ApiError(400, "Укажите причину аннулирования (до 500 символов)")
+    with write_transaction(conn):
+        current = _project_expense_row(conn, user, eid)
+        if current["status"] == "voided":
+            if current["void_reason"] != reason:
+                raise ApiError(409, "Расход уже аннулирован с другой причиной")
+            h.send_json({"id": current["id"], "status": "voided", "duplicate": True})
+            return
+        conn.execute(
+            "UPDATE project_expenses SET status='voided', void_reason=?, voided_at=?, voided_by=? "
+            "WHERE id=? AND company_id=? AND status='active'",
+            (reason, now_iso(), user["id"], current["id"], user["company_id"]))
+        log_audit(conn, user, "project_expense_voided", "project_expense", current["id"],
+                  f"{fmt_money(current['amount_kop'])} · {reason}",
+                  project_id=current["project_id"])
+    h.send_json({"id": current["id"], "status": "voided", "duplicate": False})
 
 
 # ---------- согласование дополнительных работ ----------
