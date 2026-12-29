@@ -977,6 +977,29 @@ def main():
             expect("Платёж E2E" in owner.locator('.document-payment-history').inner_text(),
                    "повторное открытие показывает загруженную историю без потери данных")
 
+            owner.click("#payment-ledger-toggle")
+            owner.wait_for_function("() => document.querySelector('#project-payment-ledger')?.innerText.includes('Журнал расчётов')")
+            payment_ledger_text = " ".join(owner.locator("#project-payment-ledger").inner_text().split())
+            expect("Получено денег" in payment_ledger_text and "Чистый денежный поток" in payment_ledger_text,
+                   "журнал расчётов отдельно показывает денежные поступления и чистый поток")
+            expect("Поступил аванс заказчика" in payment_ledger_text
+                   and "Возврат аванса заказчику" in payment_ledger_text
+                   and "Зачёт аванса в счёт" in payment_ledger_text,
+                   "журнал объединяет поступления, возвраты и внутренние зачёты")
+            expect("Движение денег" in payment_ledger_text and "Внутренний зачёт" in payment_ledger_text,
+                   "журнал явно отличает денежные операции от неденежных зачётов")
+            owner.locator("#ledger-type").select_option("advance_allocation")
+            expect(owner.locator("#payment-ledger-rows tr[data-ledger-type]").count() >= 1,
+                   "фильтр журнала оставляет только выбранный тип операции")
+            expect(all(value == "advance_allocation" for value in owner.locator(
+                "#payment-ledger-rows tr[data-ledger-type]").evaluate_all(
+                    "(rows) => rows.map(row => row.dataset.ledgerType)")),
+                   "фильтр по типу исключает остальные операции")
+            owner.locator("#ledger-type").select_option("")
+            owner.click("#payment-ledger-toggle")
+            expect(owner.locator("#project-payment-ledger").is_hidden(),
+                   "журнал расчётов можно свернуть")
+
             # --- печать каждого документа отдельно ---
             hrefs = owner.eval_on_selector_all("#tab-body .doc-row a[href*='/print']", "els => els.map(e => e.getAttribute('href'))")
             expect(len(hrefs) == 2, "у каждого документа своя страница печати")
