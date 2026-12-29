@@ -3081,6 +3081,77 @@ def allocate_customer_advance(h, conn, aid):
                  "advance_available_kop": available - amount_kop}, status=201)
 
 
+@route("POST", r"/api/customer-advance-allocations/(?P<allocation_id>\d+)/reverse")
+def reverse_customer_advance_allocation(h, conn, allocation_id):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    reason = str(body.get("reason") or "").strip()
+    if not reason:
+        raise ApiError(400, "Укажите причину сторно зачёта")
+    if len(reason) > 500:
+        raise ApiError(400, "Причина сторно не должна превышать 500 символов")
+    reversal_date = valid_date_str(body.get("reversal_date"), "Дата сторно")
+    amount_kop = _amount_kop_from_body(body, "Сумма сторно")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint = hashlib.sha256(json.dumps({
+        "allocation_id": int(allocation_id), "amount_kop": amount_kop,
+        "reversal_date": reversal_date, "reason": reason,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM customer_advance_allocation_reversals WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["created_by"] != user["id"] or existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого сторно")
+            allocation = conn.execute(
+                "SELECT * FROM customer_advance_allocations WHERE id=? AND company_id=?",
+                (int(allocation_id), user["company_id"])).fetchone()
+            if not allocation:
+                raise ApiError(404, "Зачёт аванса не найден")
+            paid = _invoice_paid_kop(conn, allocation["invoice_document_id"])
+            invoice = conn.execute(
+                "SELECT total_kop FROM documents WHERE id=?", (allocation["invoice_document_id"],)).fetchone()
+            h.send_json({"id": existing["id"], "idempotent": True, "paid_kop": paid,
+                         "debt_kop": max(0, int(invoice["total_kop"]) - paid),
+                         "advance_available_kop": _advance_available_kop(conn, allocation["advance_id"])})
+            return
+        allocation = conn.execute(
+            "SELECT a.*, d.total_kop invoice_total_kop, d.number invoice_number, d.status invoice_status "
+            "FROM customer_advance_allocations a JOIN documents d ON d.id=a.invoice_document_id "
+            "WHERE a.id=? AND a.company_id=? AND d.company_id=?",
+            (int(allocation_id), user["company_id"], user["company_id"])).fetchone()
+        if not allocation:
+            raise ApiError(404, "Зачёт аванса не найден")
+        project = _customer_advance_project(conn, user, allocation["project_id"])
+        if allocation["invoice_status"] != "issued":
+            raise ApiError(409, "Сторно зачёта по аннулированному счёту запрещено")
+        reversed_kop = conn.execute(
+            "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advance_allocation_reversals "
+            "WHERE allocation_id=?", (allocation["id"],)).fetchone()["s"]
+        remaining_kop = int(allocation["amount_kop"]) - int(reversed_kop)
+        if amount_kop > remaining_kop:
+            raise ApiError(400, "Сумма сторно превышает не сторнированный остаток зачёта")
+        cur = conn.execute(
+            "INSERT INTO customer_advance_allocation_reversals "
+            "(company_id, project_id, allocation_id, amount_kop, reversal_date, reason, "
+            "created_by, created_by_name, created_at, request_id, request_fingerprint) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], allocation["id"], amount_kop, reversal_date,
+             reason, user["id"], user.get("name", ""), now_iso(), request_id, fingerprint))
+        log_audit(conn, user, "customer_advance_allocation_reversed", "customer_advance_allocation",
+                  allocation["id"],
+                  f"Сторно зачёта {fmt_money(amount_kop)} по счёту {allocation['invoice_number']}: {reason}",
+                  project_id=project["id"])
+        paid = _invoice_paid_kop(conn, allocation["invoice_document_id"])
+        available = _advance_available_kop(conn, allocation["advance_id"])
+    h.send_json({"id": cur.lastrowid, "paid_kop": paid,
+                 "debt_kop": max(0, int(allocation["invoice_total_kop"]) - paid),
+                 "advance_available_kop": available}, status=201)
+
+
 @route("POST", r"/api/customer-advances/(?P<aid>\d+)/refunds")
 def refund_customer_advance(h, conn, aid):
     user = h.require_user(conn, "owner")
