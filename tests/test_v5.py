@@ -425,6 +425,24 @@ class V5Test(unittest.TestCase):
             {**special, "request_id": "special-fm-" + suffix})
         self.assertEqual(st, 403, error)
 
+        executive_entry = {"section_no": 5, "entry_date": "2026-12-04",
+            "request_id": "execdoc-" + suffix,
+            "payload": {"document_name": "АОСР", "document_number": "АОСР-17",
+                "document_date": "2026-12-04", "work_type": "Гидроизоляция",
+                "work_location": "Оси 1–2", "signers": "Заказчик — Петров; подрядчик — Иванов"}}
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", executive_entry)
+        self.assertEqual(st, 400, error)
+        signed_entry = {**executive_entry, "request_id": "execsigned-" + suffix,
+                        "payload": {**executive_entry["payload"], "confirmed_signed": True}}
+        st, signed_result = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", signed_entry)
+        self.assertEqual(st, 201, signed_result)
+        st, error = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries",
+            {**signed_entry, "request_id": "execforeman-" + suffix})
+        self.assertEqual(st, 403, error)
+
         work = {"section_no": 3, "entry_date": "2026-12-02",
                 "request_id": "work-" + suffix,
                 "payload": {"conditions": "Работа в дневную смену",
