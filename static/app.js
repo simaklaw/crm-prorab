@@ -1940,7 +1940,7 @@ function openAosrDraftModal(data, onSuccess) {
 
 
 function openAosrAttachmentModal(data, documentId, onSuccess) {
-  const m = openModal(\`
+  const m = openModal(`
     <h2>Приложение к АОСР</h2>
     <p class="muted small">Файл сохраняется в хранилище объекта, связывается с черновиком и получает SHA-256. Допустимы PDF, PNG, JPG, WEBP, DOCX и XLSX; максимум 25 МБ.</p>
     <form id="aosr-attachment-form" class="form-grid">
@@ -1960,7 +1960,7 @@ function openAosrAttachmentModal(data, documentId, onSuccess) {
         <button class="btn btn-ghost" type="button" id="aosr-attachment-cancel">Отмена</button>
         <button class="btn btn-primary" type="submit">Загрузить и прикрепить</button>
       </div>
-    </form>\`);
+    </form>`);
   m.querySelector("#aosr-attachment-cancel").onclick = closeModal;
   const form = m.querySelector("#aosr-attachment-form");
   form.onsubmit = async event => {
@@ -1981,7 +1981,7 @@ function openAosrAttachmentModal(data, documentId, onSuccess) {
         reader.readAsDataURL(file);
       });
       const requestId = "aosr-file-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
-      await api(\`/api/executive-documents/\${Number(documentId)}/attachments\`, {
+      await api(`/api/executive-documents/${Number(documentId)}/attachments`, {
         method: "POST",
         body: {
           request_id: requestId, filename: file.name, content_b64: content,
