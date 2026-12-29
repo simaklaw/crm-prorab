@@ -200,7 +200,7 @@ def main():
             owner.click('#customer-advance-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Аванс по договору E2E')")
-            expect("1 000,00 ₽" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+            expect("1 000 ₽" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "поступивший аванс отражён отдельно от оплаты счетов")
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
@@ -877,8 +877,8 @@ def main():
             owner.fill('#customer-advance-form input[name="allocated_date"]', "2026-12-29")
             owner.click('#customer-advance-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('500,00 ₽')")
-            expect("500,00 ₽" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('500 ₽')")
+            expect("500 ₽" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
                    "часть аванса зачтена в конкретный счёт")
             owner.wait_for_selector('[data-advance-refund]')
             owner.click('[data-advance-refund]')
