@@ -2051,6 +2051,7 @@ async function renderStockTab(body, data) {
         ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button><button class="btn btn-ghost btn-sm" data-reserve="${m.id}">Резервировать</button><button class="btn btn-ghost btn-sm" data-inventory-count="${m.id}">Инвентаризация</button><button class="btn btn-ghost btn-sm" data-cost-ledger="${m.id}">Себестоимость</button>` : ""}
         <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
+        <button class="btn btn-ghost btn-sm" data-m11-history="${m.id}">Выдачи / М-11</button>
       </div></div>`;
     }).join("") : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
     <section class="card stock-transfer-panel">
@@ -2165,6 +2166,10 @@ async function renderStockTab(body, data) {
     const [type, mid] = b.dataset.move.split(":");
     const mat = mats.find(x => x.id === Number(mid));
     await openStockMoveModal(data, mat, type);
+  });
+  body.querySelectorAll("[data-m11-history]").forEach(b => b.onclick = async () => {
+    const mat = mats.find(x => x.id === Number(b.dataset.m11History));
+    if (mat) await openStockM11HistoryModal(data, mat);
   });
   const transferAdd = document.getElementById("stock-transfer-add");
   if (transferAdd) transferAdd.onclick = () => openStockTransferModal(data, mats, companyProjects);
@@ -2839,7 +2844,36 @@ async function openStockCostLedgerModal(data, mat) {
   m.querySelector("#stock-cost-ledger-close").onclick = closeModal;
 }
 
-async function openStockMoveModal(data, mat, moveType) {
+async 
+async function openStockM11HistoryModal(data, mat) {
+  let moves = [];
+  try {
+    const result = await api(\`/api/projects/\${data.project.id}/materials/\${mat.id}/moves\`);
+    moves = (result.moves || []).filter(move => move.move_type === "out");
+    if (state.me && state.me.role === "foreman") {
+      moves = moves.filter(move => Number(move.issued_to_user_id) === Number(state.me.id));
+    }
+  } catch (error) {
+    toast(error.message, "error");
+    return;
+  }
+  const m = openModal(\`
+    <h2>Выдачи материала: \${esc(mat.name)}</h2>
+    <p class="muted small">М-11 формируется отдельно для каждой конкретной выдачи. Возврат не изменяет ранее сформированную накладную.</p>
+    \${moves.length ? moves.map(move => \`
+      <div class="doc-line">
+        <span>
+          <b>Выдача №\${move.id} · \${qty(move.qty_milli)} \${esc(mat.unit)}</b>
+          <div class="muted small">\${fmtDate(move.created_at)} · получатель: \${esc(move.issued_to_user_name || "не указан")}</div>
+          <div class="muted small">Отпустил: \${esc(move.created_by_name_snapshot || "Пользователь")}\${move.comment ? " · " + esc(move.comment) : ""}</div>
+        </span>
+        <a class="btn btn-ghost btn-sm" href="/api/stock-moves/\${move.id}/m11.xlsx">Скачать М-11 XLSX</a>
+      </div>\`).join("") : '<p class="muted small">Выдач, доступных для формирования М-11, пока нет.</p>'}
+    <div class="modal-actions"><button type="button" class="btn btn-primary" id="m11-close">Закрыть</button></div>\`);
+  m.querySelector("#m11-close").onclick = closeModal;
+}
+
+function openStockMoveModal(data, mat, moveType) {
   // /api/projects/{id} is owner-only; the foremen roster is therefore a safe
   // fallback when session UI state is being refreshed after a mutation.
   const isOwner = Boolean((state.me && state.me.role === "owner") || Array.isArray(data.foremen));
