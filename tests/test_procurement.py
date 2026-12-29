@@ -310,5 +310,57 @@ class ProcurementApiTest(unittest.TestCase):
 
 
 
+    def test_supplier_received_value_aggregates_all_partial_receipts(self):
+        status, supplier = self.request("POST", "/api/suppliers", {
+            "name": "ООО Агрегатор поставок", "inn": "7701234567",
+        }, self.owner)
+        self.assertEqual(status, 201, supplier)
+
+        status, project = self.request("POST", "/api/projects", {
+            "name": "Объект для суммы поставок",
+        }, self.owner)
+        self.assertEqual(status, 201, project)
+        status, material = self.request("POST", f"/api/projects/{project['id']}/materials", {
+            "name": "Крепёж", "unit": "шт",
+        }, self.owner)
+        self.assertEqual(status, 201, material)
+
+        status, purchase = self.request("POST", f"/api/projects/{project['id']}/purchase-requests", {
+            "request_id": "supplier-total-01", "need_by": "2027-01-20",
+            "items": [{"material_id": material["id"], "qty": "3"}],
+        }, self.foreman)
+        self.assertEqual(status, 201, purchase)
+        request_id = purchase["request"]["id"]
+        line_id = purchase["request"]["lines"][0]["id"]
+
+        status, decision = self.request("POST", f"/api/purchase-requests/{request_id}/decision", {
+            "action": "approve", "comment": "Согласовано",
+            "items": [{"material_id": material["id"], "qty": "3"}],
+        }, self.owner)
+        self.assertEqual(status, 200, decision)
+
+        status, order = self.request("PATCH", f"/api/purchase-requests/{request_id}/order", {
+            "supplier": "ООО Агрегатор поставок", "order_number": "AGG-001",
+        }, self.owner)
+        self.assertEqual(status, 200, order)
+
+        status, first = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": line_id, "qty": "1", "price": "10.01",
+            "request_id": "supplier-receipt-01",
+        }, self.owner)
+        self.assertEqual(status, 201, first)
+        status, second = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
+            "line_id": line_id, "qty": "2", "price": "10.02",
+            "request_id": "supplier-receipt-02",
+        }, self.owner)
+        self.assertEqual(status, 201, second)
+
+        status, listing = self.request("GET", "/api/suppliers", cookie=self.owner)
+        self.assertEqual(status, 200, listing)
+        row = next(x for x in listing["suppliers"] if x["id"] == supplier["supplier"]["id"])
+        self.assertEqual(row["order_count"], 1)
+        self.assertEqual(row["received_value_kop"], 3005)
+
+
 if __name__ == "__main__":
     unittest.main()
