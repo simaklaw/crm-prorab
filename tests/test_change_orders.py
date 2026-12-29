@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 import time
 import unittest
 import urllib.error
@@ -190,6 +191,31 @@ class ChangeOrderTests(unittest.TestCase):
         self.assertEqual(row["status"], "pending")
         self.assertIsNone(row["estimate_item_id"])
         self.assertIsNone(row["task_id"])
+
+    def test_parallel_approval_creates_only_one_estimate_item_and_task(self):
+        oid = self.create_request("parallel-approval")
+        owner_a, owner_b = Client(self.base), Client(self.base)
+        self.assertEqual(owner_a.login("owner", "owner123")[0], 200)
+        self.assertEqual(owner_b.login("owner", "owner123")[0], 200)
+        body = {
+            "action": "approve", "price": "275", "assignee_id": 2,
+            "due_date": "2027-03-20", "customer_confirmed": True,
+            "customer_confirmation_ref": "Письмо заказчика № 8",
+        }
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(owner_a.json, "POST", f"/api/change-orders/{oid}/decision", body),
+                pool.submit(owner_b.json, "POST", f"/api/change-orders/{oid}/decision", body),
+            ]
+            results = [future.result() for future in futures]
+        self.assertEqual(sorted(status for status, _ in results), [200, 409], results)
+        rows = [payload for status, payload in results if status == 200]
+        self.assertEqual(len(rows), 1)
+        project = self.owner.json("GET", "/api/projects/1")[1]
+        self.assertEqual(sum(1 for item in project["estimate"]
+                             if item["name"] == "Дополнительная гидроизоляция parallel-approval"), 1)
+        self.assertEqual(sum(1 for task in project["tasks"]
+                             if task["item_name"] == "Дополнительная гидроизоляция parallel-approval"), 1)
 
     def test_foreman_sees_only_own_requests(self):
         oid = self.create_request("visibility")
