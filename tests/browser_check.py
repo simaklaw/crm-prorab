@@ -437,6 +437,8 @@ def main():
             expect("Выдача №" in return_selector_text and "Первая выдача для возврата" in return_selector_text
                    and "Вторая выдача для возврата" in return_selector_text,
                    "возврат предлагает выбрать конкретную исходную выдачу")
+            expect("стоимость остатка" in return_selector_text,
+                   "вариант возврата показывает зафиксированную стоимость оставшейся выдачи")
             owner.select_option('#move-form select[name="return_of_move_id"]',
                                 value=str(first_issue["issue_move_id"]))
             owner.fill('#move-form input[name="qty"]', "2")
