@@ -248,6 +248,17 @@ CREATE TABLE IF NOT EXISTS reports (
   request_id TEXT,
   created_at TEXT NOT NULL, decided_at TEXT
 );
+CREATE TABLE IF NOT EXISTS work_material_norms (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  estimate_item_id INTEGER NOT NULL REFERENCES estimate_items(id),
+  material_id INTEGER NOT NULL REFERENCES materials(id),
+  qty_per_unit_milli INTEGER NOT NULL CHECK (qty_per_unit_milli > 0),
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE (estimate_item_id, material_id)
+);
+CREATE INDEX IF NOT EXISTS ix_work_material_norms_project
+  ON work_material_norms(company_id, project_id, estimate_item_id);
 CREATE TABLE IF NOT EXISTS doc_batches (
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id),
   request_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
@@ -6611,6 +6622,98 @@ def _material_row(conn, m):
             "transferred_in_kop": int(transfer_in),
             "transferred_out_kop": int(transfer_out),
             "low_stock": bool(m["min_qty_milli"] > 0 and balance <= m["min_qty_milli"])}
+
+
+# ---------- нормативы расхода материалов по сметным работам ----------
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/work-material-norms")
+def list_work_material_norms(h, conn, pid):
+    user = h.require_user(conn)
+    project = _project_member(conn, user, pid)
+    rows = conn.execute(
+        "SELECT n.id, n.estimate_item_id, e.name AS work_name, e.unit AS work_unit, "
+        "n.material_id, m.name AS material_name, m.unit AS material_unit, "
+        "n.qty_per_unit_milli, n.updated_at "
+        "FROM work_material_norms n "
+        "JOIN estimate_items e ON e.id=n.estimate_item_id AND e.project_id=n.project_id "
+        "JOIN materials m ON m.id=n.material_id AND m.project_id=n.project_id "
+        "WHERE n.company_id=? AND n.project_id=? "
+        "ORDER BY e.name, m.name, m.unit",
+        (user["company_id"], project["id"])).fetchall()
+    h.send_json({"norms": [dict(row) for row in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\d+)/work-material-norms")
+def upsert_work_material_norm(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _project_member(conn, user, pid)
+    body = h.json_body()
+    try:
+        estimate_item_id = int(body.get("estimate_item_id"))
+        material_id = int(body.get("material_id"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Выберите позицию сметы и материал")
+    qty = qty_to_milli(body.get("qty_per_unit"), "Норма расхода")
+    if qty > 10 ** 12:
+        raise ApiError(400, "Норма расхода слишком велика")
+    with write_transaction(conn):
+        fresh_project = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (project["id"], user["company_id"])).fetchone()
+        if not fresh_project:
+            raise ApiError(404, "Объект не найден")
+        if fresh_project["archived_at"]:
+            raise ApiError(409, "Архивный объект доступен только для чтения")
+        item = conn.execute(
+            "SELECT id FROM estimate_items WHERE id=? AND project_id=?",
+            (estimate_item_id, project["id"])).fetchone()
+        material = conn.execute(
+            "SELECT id, name, unit FROM materials WHERE id=? AND project_id=? AND company_id=?",
+            (material_id, project["id"], user["company_id"])).fetchone()
+        if not item:
+            raise ApiError(400, "Позиция сметы не относится к выбранному объекту")
+        if not material:
+            raise ApiError(400, "Материал не относится к выбранному объекту")
+        existing = conn.execute(
+            "SELECT id FROM work_material_norms WHERE estimate_item_id=? AND material_id=?",
+            (estimate_item_id, material_id)).fetchone()
+        stamp = now_iso()
+        if existing:
+            conn.execute(
+                "UPDATE work_material_norms SET qty_per_unit_milli=?, updated_at=? WHERE id=?",
+                (qty, stamp, existing["id"]))
+            norm_id = existing["id"]
+            event = "work_material_norm_updated"
+        else:
+            cur = conn.execute(
+                "INSERT INTO work_material_norms "
+                "(company_id, project_id, estimate_item_id, material_id, qty_per_unit_milli, "
+                "created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                (user["company_id"], project["id"], estimate_item_id, material_id,
+                 qty, user["id"], stamp, stamp))
+            norm_id = cur.lastrowid
+            event = "work_material_norm_created"
+        log_audit(conn, user, event, "work_material_norm", norm_id,
+                  f"Норма: {fmt_qty(qty)} {material['unit']} на единицу сметной работы",
+                  project_id=project["id"])
+    h.send_json({"id": norm_id, "estimate_item_id": estimate_item_id,
+                 "material_id": material_id, "qty_per_unit_milli": qty})
+
+
+@route("DELETE", r"/api/projects/(?P<pid>\d+)/work-material-norms/(?P<nid>\d+)")
+def delete_work_material_norm(h, conn, pid, nid):
+    user = h.require_user(conn, "owner")
+    project = _project_member(conn, user, pid)
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT id FROM work_material_norms WHERE id=? AND company_id=? AND project_id=?",
+            (int(nid), user["company_id"], project["id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Норматив не найден")
+        conn.execute("DELETE FROM work_material_norms WHERE id=?", (row["id"],))
+        log_audit(conn, user, "work_material_norm_deleted", "work_material_norm",
+                  row["id"], "Норматив расхода удалён", project_id=project["id"])
+    h.send_json({"ok": True})
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/materials")
