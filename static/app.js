@@ -1440,8 +1440,7 @@ async function renderStockTab(body, data) {
         <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
       </div></div>`;
-    }).join("")}
-      : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
+    }).join("") : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
     ${isOwner ? `<div class="row-between"><h3>Поставщики</h3><button class="btn btn-primary btn-sm" id="supplier-add-btn">Добавить поставщика</button></div><div class="card">
       ${suppliers.length ? suppliers.map(s => `<div class="doc-line"><span><b>${esc(s.name)}</b> ${s.is_active ? "" : '<span class="badge">Неактивен</span>'}<span class="muted small"> · заказов: ${s.order_count || 0} · закуплено на ${money(s.received_value_kop || 0)}</span>
         <span class="muted small">${esc(s.inn || "")}${s.phone ? " · " + esc(s.phone) : ""}</span></span>
