@@ -322,7 +322,7 @@ class V5Test(unittest.TestCase):
         for text_value in ("АКТ ОСВИДЕТЕЛЬСТВОВАНИЯ ОТВЕТСТВЕННЫХ КОНСТРУКЦИЙ",
                            "ПРОЕКТ. НЕ ПОДТВЕРЖДАЕТ ФАКТИЧЕСКОЕ ОСВИДЕТЕЛЬСТВОВАНИЕ",
                            "Скрытые работы", "Решение комиссии", "Иванов Иван Иванович",
-                           "Подписи проставляются уполномоченными лицами"):
+                           "Подписи проставляются уполномоченными лицами", "Подпись"):
             self.assertIn(text_value, xml)
         st, _, _ = self.foreman.raw("GET", f"/api/executive-documents/{document['id']}/aook.docx")
         self.assertEqual(st, 403)
