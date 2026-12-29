@@ -131,6 +131,42 @@ class StockTransferTests(unittest.TestCase):
         row = next(t for t in history if t["id"] == result["id"])
         self.assertEqual([x["event"] for x in row["history"]], ["dispatched", "received"])
 
+    def test_issue_cost_is_frozen_and_partial_returns_restore_exact_original_cost(self):
+        issue_status, issue = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "out", "qty": "3", "issued_to_user_id": 1,
+                "request_id": "cost-issue-frozen-0001",
+            })
+        self.assertEqual(issue_status, 201, issue)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            issue_row = db.execute(
+                "SELECT cost_total_kop FROM stock_moves WHERE id=?", (issue["id"],)).fetchone()
+        self.assertEqual(issue_row["cost_total_kop"], 30000)
+
+        first_status, first = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "return", "qty": "1.333",
+                "return_of_move_id": issue["id"],
+                "request_id": "cost-return-part-0001",
+            })
+        self.assertEqual(first_status, 201, first)
+        second_status, second = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "return", "qty": "1.667",
+                "return_of_move_id": issue["id"],
+                "request_id": "cost-return-part-0002",
+            })
+        self.assertEqual(second_status, 201, second)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            returns = db.execute(
+                "SELECT qty_milli, cost_total_kop FROM stock_moves "
+                "WHERE return_of_move_id=? ORDER BY id", (issue["id"],)).fetchall()
+        self.assertEqual([(r["qty_milli"], r["cost_total_kop"]) for r in returns],
+                         [(1333, 13330), (1667, 16670)])
+        self.assertEqual(sum(r["cost_total_kop"] for r in returns), issue_row["cost_total_kop"])
+
     def test_purchased_total_is_historical_and_not_current_stock_valuation(self):
         # purchased_kop — накопленная стоимость приходов, а не стоимость остатка.
         issue_status, issue = self.owner.json(
