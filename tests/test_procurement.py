@@ -270,6 +270,92 @@ class ProcurementApiTest(unittest.TestCase):
         self.assertEqual(second_line_receipt["status"], "received")
 
 
+    def test_delivery_transport_allocation_preserves_every_kopeck_and_is_idempotent(self):
+        status, project = self.request("POST", "/api/projects", {
+            "name": "Объект для распределения доставки",
+        }, self.owner)
+        self.assertEqual(status, 201, project)
+        status, membership = self.request(
+            "POST", f"/api/projects/{project['id']}/members", {"user_id": 2}, self.owner)
+        self.assertEqual(status, 201, membership)
+
+        material_ids = []
+        for name in ("Материал А", "Материал Б"):
+            status, material = self.request(
+                "POST", f"/api/projects/{project['id']}/materials",
+                {"name": name, "unit": "шт"}, self.owner)
+            self.assertEqual(status, 201, material)
+            material_ids.append(material["id"])
+
+        status, purchase = self.request(
+            "POST", f"/api/projects/{project['id']}/purchase-requests", {
+                "request_id": "delivery-allocation-01",
+                "need_by": "2027-01-20",
+                "items": [{"material_id": mid, "qty": "1"} for mid in material_ids],
+            }, self.foreman)
+        self.assertEqual(status, 201, purchase)
+        request_id = purchase["request"]["id"]
+        lines = purchase["request"]["lines"]
+
+        status, decision = self.request(
+            "POST", f"/api/purchase-requests/{request_id}/decision", {
+                "action": "approve", "comment": "Согласовано",
+                "items": [{"material_id": mid, "qty": "1"} for mid in material_ids],
+            }, self.owner)
+        self.assertEqual(status, 200, decision)
+        status, order = self.request(
+            "PATCH", f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "Поставщик для проверки доставки",
+                "order_number": "DELIVERY-001",
+            }, self.owner)
+        self.assertEqual(status, 200, order)
+
+        for index, line in enumerate(lines, start=1):
+            status, receipt = self.request(
+                "POST", f"/api/purchase-requests/{request_id}/receive", {
+                    "line_id": line["id"], "qty": "1", "price": "10.00",
+                    "request_id": f"delivery-receipt-0{index}",
+                    "delivery_ref": "ONE-DELIVERY",
+                }, self.owner)
+            self.assertEqual(status, 201, receipt)
+
+        status, details = self.request(
+            "GET", f"/api/projects/{project['id']}/purchase-requests", cookie=self.owner)
+        self.assertEqual(status, 200, details)
+        delivery = details["requests"][0]["deliveries"][0]
+        self.assertEqual(delivery["receipt_count"], 2)
+
+        status, allocated = self.request(
+            "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
+            {"transport_cost": "0.01"}, self.owner)
+        self.assertEqual(status, 200, allocated)
+        self.assertEqual(allocated["transport_cost_kop"], 1)
+        self.assertEqual(sum(x["transport_cost_kop"] for x in allocated["allocations"]), 1)
+        self.assertEqual(
+            [x["transport_cost_kop"] for x in allocated["allocations"]], [1, 0])
+
+        status, replay = self.request(
+            "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
+            {"transport_cost": "0.01"}, self.owner)
+        self.assertEqual(status, 200, replay)
+        self.assertTrue(replay["idempotent"])
+        self.assertEqual(replay["transport_cost_kop"], 1)
+
+        status, conflict = self.request(
+            "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
+            {"transport_cost": "0.02"}, self.owner)
+        self.assertEqual(status, 409, conflict)
+
+        conn = server.connect()
+        try:
+            rows = conn.execute(
+                "SELECT transport_cost_kop FROM purchase_delivery_allocations "
+                "WHERE delivery_id=? ORDER BY receipt_id", (delivery["id"],)).fetchall()
+            self.assertEqual([int(row["transport_cost_kop"]) for row in rows], [1, 0])
+            self.assertEqual(sum(int(row["transport_cost_kop"]) for row in rows), 1)
+        finally:
+            conn.close()
+
     def test_supplier_active_flag_requires_json_boolean(self):
         status, created = self.request("POST", "/api/suppliers", {
             "name": "ООО Поставщик для проверки",
