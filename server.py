@@ -711,14 +711,6 @@ def _migration_003_customer_advance_ledger(conn):
     """)
 
 
-SCHEMA_MIGRATIONS = [
-    (1, "legacy_schema_baseline", lambda conn: None),
-    (2, "project_expenses_ledger", _migration_002_project_expenses),
-    (3, "customer_advance_ledger", _migration_003_customer_advance_ledger),
-    (4, "customer_advance_allocation_reversals", _migration_004_customer_advance_allocation_reversals),
-]
-
-
 def _migration_004_customer_advance_allocation_reversals(conn):
     """Append-only сторно ошибочных зачётов авансов заказчика."""
     conn.execute("""
@@ -778,6 +770,14 @@ def _migration_004_customer_advance_allocation_reversals(conn):
         BEFORE DELETE ON customer_advance_allocation_reversals
         BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_REVERSAL_IMMUTABLE'); END
     """)
+
+
+SCHEMA_MIGRATIONS = [
+    (1, "legacy_schema_baseline", lambda conn: None),
+    (2, "project_expenses_ledger", _migration_002_project_expenses),
+    (3, "customer_advance_ledger", _migration_003_customer_advance_ledger),
+    (4, "customer_advance_allocation_reversals", _migration_004_customer_advance_allocation_reversals),
+]
 
 
 def apply_schema_migrations(conn):
