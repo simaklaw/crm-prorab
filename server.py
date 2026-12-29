@@ -1121,6 +1121,54 @@ def _migration_011_construction_journals(conn):
         conn.execute(statement)
 
 
+def _migration_012_construction_journal_title_versions(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(construction_journals)").fetchall()}
+    additions = (
+        ("title_version", "INTEGER NOT NULL DEFAULT 1"),
+        ("actual_end_date", "TEXT NOT NULL DEFAULT ''"),
+        ("closed_at", "TEXT NOT NULL DEFAULT ''"),
+        ("closed_by", "INTEGER NOT NULL DEFAULT 0"),
+        ("closed_by_name", "TEXT NOT NULL DEFAULT ''"),
+        ("close_reason", "TEXT NOT NULL DEFAULT ''"),
+    )
+    for column, ddl in additions:
+        if column not in columns:
+            conn.execute(f"ALTER TABLE construction_journals ADD COLUMN {column} {ddl}")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS construction_journal_title_versions (
+            id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
+            journal_id INTEGER NOT NULL REFERENCES construction_journals(id),
+            version INTEGER NOT NULL, snapshot_json TEXT NOT NULL, change_summary TEXT NOT NULL DEFAULT '',
+            request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+            actor_id INTEGER NOT NULL, actor_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+            UNIQUE(journal_id, version), UNIQUE(company_id, request_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_construction_journal_title_versions_journal "
+                 "ON construction_journal_title_versions(company_id, journal_id, version)")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_construction_journal_title_version_no_update
+        BEFORE UPDATE ON construction_journal_title_versions
+        BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_TITLE_VERSION_IMMUTABLE'); END""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_construction_journal_title_version_no_delete
+        BEFORE DELETE ON construction_journal_title_versions
+        BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_TITLE_VERSION_IMMUTABLE'); END""")
+    for row in conn.execute("SELECT * FROM construction_journals").fetchall():
+        snapshot = {key: row[key] for key in (
+            "journal_number", "construction_type", "start_date", "end_date",
+            "permit_number", "permit_date", "parties_json", "status", "mode")}
+        request_id = "journal-title-v1-" + str(row["id"])
+        fingerprint = hashlib.sha256(json.dumps(
+            snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        conn.execute(
+            "INSERT OR IGNORE INTO construction_journal_title_versions "
+            "(company_id, project_id, journal_id, version, snapshot_json, change_summary, "
+            "request_id, request_fingerprint, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,?,?,'Исходная редакция титульных сведений',?,?,?,?,?)",
+            (row["company_id"], row["project_id"], row["id"], 1,
+             json.dumps(snapshot, ensure_ascii=False), request_id, fingerprint,
+             row["created_by"], row["created_by_name"], row["created_at"]))
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1133,6 +1181,7 @@ SCHEMA_MIGRATIONS = [
     (9, "executive_document_versions", _migration_009_executive_document_versions),
     (10, "aook_structured_payload", _migration_010_aook_payload),
     (11, "construction_journals", _migration_011_construction_journals),
+    (12, "construction_journal_title_versions", _migration_012_construction_journal_title_versions),
 ]
 
 
@@ -1174,7 +1223,7 @@ def ensure_project_archive_triggers(conn):
         "project_members", "estimate_items", "imports", "tasks", "doc_batches", "change_orders",
         "project_files", "snags", "shifts", "time_entries", "materials", "stock_moves",
         "purchase_requests", "construction_journals", "construction_journal_entries",
-        "construction_journal_events",
+        "construction_journal_events", "construction_journal_title_versions",
     )
     existing_tables = {row["name"] for row in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -3205,6 +3254,7 @@ def _construction_journal_payload(row, conn):
     data["sections"] = {str(section): sum(1 for entry in data["entries"] if entry["section_no"] == section)
                         for section in (1, 2, 3, 5)}
     data["mode_label"] = "Рабочий реестр / бумажная заготовка"
+    data["title_version"] = int(data.get("title_version") or 1)
     return data
 
 
@@ -3215,6 +3265,44 @@ def _journal_text(payload, key, label, limit=4000, required=False):
     if len(value) > limit:
         raise ApiError(400, f"Поле «{label}» превышает {limit} символов")
     return value
+
+
+def _clean_journal_parties(parties):
+    if not isinstance(parties, dict):
+        raise ApiError(400, "Сведения о сторонах должны быть объектом")
+    clean_parties = {}
+    for key in ("developer", "technical_customer", "operating_entity", "regional_operator",
+                "design_organization", "construction_organization"):
+        item = parties.get(key) or {}
+        if not isinstance(item, dict):
+            raise ApiError(400, "Некорректные сведения о стороне строительства")
+        clean_parties[key] = {
+            "organization": _journal_text(item, "organization", "Организация", 250),
+            "representative": _journal_text(item, "representative", "Представитель", 200),
+            "position": _journal_text(item, "position", "Должность", 200),
+            "authority": _journal_text(item, "authority", "Основание полномочий", 500),
+        }
+    return clean_parties
+
+
+def _journal_title_snapshot(journal_number, construction_type, start_date, end_date,
+                            permit_number, permit_date, clean_parties, status="active"):
+    return {
+        "journal_number": journal_number,
+        "construction_type": construction_type,
+        "start_date": start_date,
+        "end_date": end_date,
+        "permit_number": permit_number,
+        "permit_date": permit_date,
+        "parties_json": json.dumps(clean_parties, ensure_ascii=False),
+        "status": status,
+        "mode": "paper_working",
+    }
+
+
+def _journal_fingerprint(payload):
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/construction-journals")
@@ -3244,28 +3332,14 @@ def create_construction_journal(h, conn, pid):
     permit_number = _journal_text(body, "permit_number", "Номер разрешения", 120)
     permit_date = valid_date_str(body.get("permit_date"), "Дата разрешения") if body.get("permit_date") else ""
     parties = body.get("parties") or {}
-    if not isinstance(parties, dict):
-        raise ApiError(400, "Сведения о сторонах должны быть объектом")
-    clean_parties = {}
-    for key in ("developer", "technical_customer", "operating_entity", "regional_operator",
-                "design_organization", "construction_organization"):
-        item = parties.get(key) or {}
-        if not isinstance(item, dict):
-            raise ApiError(400, "Некорректные сведения о стороне строительства")
-        clean_parties[key] = {
-            "organization": _journal_text(item, "organization", "Организация", 250),
-            "representative": _journal_text(item, "representative", "Представитель", 200),
-            "position": _journal_text(item, "position", "Должность", 200),
-            "authority": _journal_text(item, "authority", "Основание полномочий", 500),
-        }
+    clean_parties = _clean_journal_parties(parties)
     request_id = str(body.get("request_id") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
         raise ApiError(400, "Нужен request_id длиной 8–64 символа")
     fingerprint_payload = {"project_id": int(project["id"]), "journal_number": journal_number,
         "construction_type": construction_type, "start_date": start_date, "end_date": end_date,
         "permit_number": permit_number, "permit_date": permit_date, "parties": clean_parties}
-    fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True,
-        separators=(",", ":")).encode("utf-8")).hexdigest()
+    fingerprint = _journal_fingerprint(fingerprint_payload)
     with write_transaction(conn):
         existing = conn.execute("SELECT * FROM construction_journals WHERE company_id=? AND request_id=?",
                                  (user["company_id"], request_id)).fetchone()
@@ -3282,6 +3356,18 @@ def create_construction_journal(h, conn, pid):
              permit_number, permit_date, json.dumps(clean_parties, ensure_ascii=False), request_id,
              fingerprint, user["id"], str(user.get("name") or ""), now_iso()))
         jid = cur.lastrowid
+        title_snapshot = _journal_title_snapshot(
+            journal_number, construction_type, start_date, end_date,
+            permit_number, permit_date, clean_parties)
+        conn.execute(
+            "INSERT INTO construction_journal_title_versions "
+            "(company_id, project_id, journal_id, version, snapshot_json, change_summary, "
+            "request_id, request_fingerprint, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,?,?,'Первоначальная редакция титульных сведений',?,?,?,?,?)",
+            (user["company_id"], project["id"], jid, 1,
+             json.dumps(title_snapshot, ensure_ascii=False),
+             "journal-title-v1-" + str(jid), _journal_fingerprint(title_snapshot),
+             user["id"], str(user.get("name") or ""), now_iso()))
         conn.execute(
             "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
             "actor_id, actor_name, created_at) VALUES (?,?,?,'created','Создан рабочий реестр общего журнала',?,?,?)",
@@ -3290,6 +3376,153 @@ def create_construction_journal(h, conn, pid):
                   "Создан рабочий журнал № " + journal_number, project_id=project["id"])
     row = conn.execute("SELECT * FROM construction_journals WHERE id=?", (jid,)).fetchone()
     h.send_json({"journal": _construction_journal_payload(row, conn), "idempotent": False}, status=201)
+
+
+@route("GET", r"/api/construction-journals/(?P<jid>\d+)/title-versions")
+def list_construction_journal_title_versions(h, conn, jid):
+    user = h.require_user(conn)
+    journal = _construction_journal_row(conn, user, jid)
+    _change_order_project(conn, user, journal["project_id"], allow_foreman=True)
+    rows = conn.execute(
+        "SELECT * FROM construction_journal_title_versions WHERE company_id=? AND journal_id=? ORDER BY version DESC",
+        (user["company_id"], journal["id"])).fetchall()
+    versions = []
+    for row in rows:
+        item = dict(row)
+        snapshot = json.loads(item.pop("snapshot_json") or "{}")
+        if "parties_json" in snapshot:
+            snapshot["parties"] = json.loads(snapshot.pop("parties_json") or "{}")
+        item["snapshot"] = snapshot
+        versions.append(item)
+    h.send_json({"versions": versions})
+
+
+@route("PUT", r"/api/construction-journals/(?P<jid>\d+)/title")
+def update_construction_journal_title(h, conn, jid):
+    user, journal_project = None, None
+    user = h.require_user(conn, "owner")
+    journal = _construction_journal_row(conn, user, jid)
+    project = _change_order_project(conn, user, journal["project_id"])
+    if project["archived_at"]:
+        raise ApiError(409, "Объект находится в архиве")
+    if journal["status"] != "active":
+        raise ApiError(409, "Закрытый журнал нельзя изменять")
+    body = h.json_body()
+    try:
+        expected_version = int(body.get("expected_version"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Укажите ожидаемую редакцию титульных сведений")
+    if expected_version < 1:
+        raise ApiError(400, "Некорректная редакция титульных сведений")
+    journal_number = _journal_text(body, "journal_number", "Номер журнала", 100, True)
+    construction_type = str(body.get("construction_type") or "").strip()
+    if construction_type not in ("construction", "reconstruction", "capital_repair"):
+        raise ApiError(400, "Выберите вид строительства, реконструкции или капитального ремонта")
+    start_date = valid_date_str(body.get("start_date"), "Дата начала работ")
+    end_date = valid_date_str(body.get("end_date"), "Дата окончания работ") if body.get("end_date") else ""
+    if end_date and end_date < start_date:
+        raise ApiError(400, "Дата окончания не может быть раньше даты начала")
+    permit_number = _journal_text(body, "permit_number", "Номер разрешения", 120)
+    permit_date = valid_date_str(body.get("permit_date"), "Дата разрешения") if body.get("permit_date") else ""
+    clean_parties = _clean_journal_parties(body.get("parties") or {})
+    change_summary = _journal_text(body, "change_summary", "Основание изменения титульных сведений", 500, True)
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    snapshot = _journal_title_snapshot(
+        journal_number, construction_type, start_date, end_date,
+        permit_number, permit_date, clean_parties, status="active")
+    fingerprint = _journal_fingerprint({
+        "journal_id": journal["id"], "expected_version": expected_version,
+        "snapshot": snapshot, "change_summary": change_summary})
+    with write_transaction(conn):
+        duplicate = conn.execute(
+            "SELECT * FROM construction_journal_title_versions WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if duplicate:
+            if duplicate["request_fingerprint"] != fingerprint or duplicate["journal_id"] != journal["id"]:
+                raise ApiError(409, "Этот request_id уже использован для другой редакции титульных сведений")
+            current = _construction_journal_row(conn, user, jid)
+            h.send_json({"journal": _construction_journal_payload(current, conn), "idempotent": True})
+            return
+        current = _construction_journal_row(conn, user, jid)
+        if current["status"] != "active":
+            raise ApiError(409, "Закрытый журнал нельзя изменять")
+        if int(current["title_version"] or 1) != expected_version:
+            raise ApiError(409, "Титульные сведения уже изменены. Обновите карточку журнала и повторите действие")
+        next_version = expected_version + 1
+        conn.execute(
+            "UPDATE construction_journals SET journal_number=?, construction_type=?, start_date=?, end_date=?, "
+            "permit_number=?, permit_date=?, parties_json=?, title_version=? WHERE id=? AND company_id=?",
+            (journal_number, construction_type, start_date, end_date, permit_number, permit_date,
+             json.dumps(clean_parties, ensure_ascii=False), next_version, journal["id"], user["company_id"]))
+        conn.execute(
+            "INSERT INTO construction_journal_title_versions "
+            "(company_id, project_id, journal_id, version, snapshot_json, change_summary, "
+            "request_id, request_fingerprint, actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], journal["id"], next_version,
+             json.dumps(snapshot, ensure_ascii=False), change_summary, request_id, fingerprint,
+             user["id"], str(user.get("name") or ""), now_iso()))
+        conn.execute(
+            "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
+            "actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], journal["id"], "title_changed",
+             f"Титульные сведения, редакция {next_version}: {change_summary}",
+             user["id"], str(user.get("name") or ""), now_iso()))
+        log_audit(conn, user, "construction_journal_title_changed", "construction_journal", journal["id"],
+                  f"Редакция титульных сведений {next_version}", project_id=project["id"])
+    updated = _construction_journal_row(conn, user, jid)
+    h.send_json({"journal": _construction_journal_payload(updated, conn), "idempotent": False})
+
+
+@route("POST", r"/api/construction-journals/(?P<jid>\d+)/close")
+def close_construction_journal(h, conn, jid):
+    user = h.require_user(conn, "owner")
+    journal = _construction_journal_row(conn, user, jid)
+    project = _change_order_project(conn, user, journal["project_id"])
+    if project["archived_at"]:
+        raise ApiError(409, "Объект находится в архиве")
+    body = h.json_body()
+    actual_end_date = valid_date_str(body.get("actual_end_date"), "Дата фактического окончания работ")
+    if actual_end_date < journal["start_date"]:
+        raise ApiError(400, "Дата фактического окончания не может быть раньше даты начала работ")
+    close_reason = _journal_text(body, "close_reason", "Основание закрытия журнала", 500, True)
+    if body.get("confirmed_closed") is not True:
+        raise ApiError(400, "Подтвердите закрытие журнала отдельной отметкой")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint = _journal_fingerprint({
+        "journal_id": journal["id"], "actual_end_date": actual_end_date,
+        "close_reason": close_reason, "confirmed_closed": True})
+    with write_transaction(conn):
+        current = _construction_journal_row(conn, user, jid)
+        if current["status"] == "closed":
+            stored = _journal_fingerprint({
+                "journal_id": current["id"], "actual_end_date": current["actual_end_date"],
+                "close_reason": current["close_reason"], "confirmed_closed": True})
+            if stored == fingerprint:
+                h.send_json({"journal": _construction_journal_payload(current, conn), "idempotent": True})
+                return
+            raise ApiError(409, "Журнал уже закрыт")
+        if current["status"] != "active":
+            raise ApiError(409, "Журнал уже закрыт")
+        now = now_iso()
+        conn.execute(
+            "UPDATE construction_journals SET status='closed', actual_end_date=?, end_date=?, "
+            "closed_at=?, closed_by=?, closed_by_name=?, close_reason=? WHERE id=? AND company_id=? AND status='active'",
+            (actual_end_date, actual_end_date, now, user["id"],
+             str(user.get("name") or ""), close_reason, journal["id"], user["company_id"]))
+        conn.execute(
+            "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
+            "actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], journal["id"], "closed",
+             f"Журнал закрыт. Дата фактического окончания: {actual_end_date}. {close_reason}",
+             user["id"], str(user.get("name") or ""), now))
+        log_audit(conn, user, "construction_journal_closed", "construction_journal", journal["id"],
+                  f"Закрыт журнал № {current['journal_number']}", project_id=project["id"])
+    updated = _construction_journal_row(conn, user, jid)
+    h.send_json({"journal": _construction_journal_payload(updated, conn), "idempotent": False})
 
 
 @route("POST", r"/api/construction-journals/(?P<jid>\d+)/entries")
@@ -3320,8 +3553,15 @@ def create_construction_journal_entry(h, conn, jid):
             ("position","Должность",200,True),("work_type","Вид выполняемых работ",500,True),
             ("start_date","Дата начала работы на объекте",10,False),("end_date","Дата окончания работы на объекте",10,False)),
         2: (("journal_name","Наименование специального журнала",300,True),("issued_date","Дата выдачи",10,True),
-            ("organization","Организация",250,True),("representative","Представитель",200,True),
-            ("handover_date","Дата передачи заказчику",10,True),("receiver","Получатель",200,True)),
+            ("organization","Организация, ведущая журнал",250,True),
+            ("representative","Представитель, ведущий журнал",200,True),
+            ("representative_position","Должность представителя, ведущего журнал",200,False),
+            ("handover_date","Дата передачи заказчику",10,True),
+            ("receiver_organization","Организация получателя",250,True),
+            ("receiver","Получатель",200,True),
+            ("receiver_position","Должность получателя",200,False),
+            ("handover_basis","Основание передачи / реквизиты выдачи",500,False),
+            ("link_or_file","Ссылка на электронный журнал или файл",500,False)),
         3: (("conditions","Условия производства работ",1500,False),("work_name","Наименование и описание работ",4000,True),
             ("work_location","Место работ: оси, отметки, этаж/участок",1500,True),("method","Методы выполнения",1500,False),
             ("materials","Материалы, изделия и конструкции",2000,False),("tests","Испытания и опробования",2000,False)),
@@ -3333,10 +3573,49 @@ def create_construction_journal_entry(h, conn, jid):
         clean[key] = _journal_text(payload, key, label, limit, required)
         if key in ("start_date","end_date","issued_date","handover_date","document_date") and clean[key]:
             clean[key] = valid_date_str(clean[key], label)
+    if section_no == 2 and clean["handover_date"] < clean["issued_date"]:
+        raise ApiError(400, "Дата передачи специального журнала не может быть раньше даты его выдачи")
     if section_no == 5:
         if payload.get("confirmed_signed") is not True:
             raise ApiError(400, "Подтвердите, что исполнительный документ фактически подписан всеми необходимыми лицами")
         clean["confirmed_signed"] = True
+        raw_document_id = payload.get("executive_document_id")
+        if raw_document_id in (None, ""):
+            raise ApiError(400, "Укажите исполнительный документ из реестра CRM")
+        try:
+            executive_document_id = int(raw_document_id)
+        except (TypeError, ValueError):
+            raise ApiError(400, "Некорректный идентификатор исполнительного документа")
+        if isinstance(raw_document_id, bool) or executive_document_id < 1:
+            raise ApiError(400, "Некорректный идентификатор исполнительного документа")
+        executive_document = conn.execute(
+            "SELECT * FROM executive_documents WHERE id=? AND company_id=? AND project_id=?",
+            (executive_document_id, user["company_id"], journal["project_id"])).fetchone()
+        if not executive_document:
+            raise ApiError(404, "Исполнительный документ не найден на этом объекте")
+        if executive_document["status"] != "draft":
+            raise ApiError(409, "Нельзя включать аннулированный исполнительный документ")
+        stored_number = str(executive_document["doc_number"] or "").strip()
+        stored_date = str(executive_document["document_date"] or "").strip()
+        if not stored_number or not stored_date:
+            raise ApiError(409, "В карточке исполнительного документа не заполнены номер и дата подписания")
+        if clean["document_number"] != stored_number or clean["document_date"] != stored_date:
+            raise ApiError(400, "Номер и дата подписания должны совпадать с карточкой исполнительного документа")
+        participants = json.loads(executive_document["participants_json"] or "[]")
+        stored_signers = "; ".join(
+            " — ".join(part for part in (
+                str(item.get("organization") or "").strip(),
+                str(item.get("position") or "").strip(),
+                str(item.get("name") or "").strip()) if part)
+            for item in participants if isinstance(item, dict))
+        if not stored_signers:
+            raise ApiError(409, "В карточке исполнительного документа не заполнены подписанты")
+        clean["executive_document_id"] = executive_document_id
+        clean["executive_document_type"] = str(executive_document["doc_type"])
+        clean["executive_document_version"] = int(executive_document["version"] or 1)
+        clean["executive_document_signers_snapshot"] = stored_signers[:1500]
+        clean["executive_document_attachments_count"] = len(json.loads(
+            executive_document["attachments_json"] or "[]"))
     if section_no == 1 and not (clean.get("start_date") or clean.get("end_date")):
         raise ApiError(400, "Для раздела 1 укажите дату начала или окончания работы специалиста")
     if section_no == 1 and clean.get("start_date") and clean.get("end_date") and clean["end_date"] < clean["start_date"]:

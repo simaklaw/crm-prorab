@@ -384,9 +384,25 @@ class V5Test(unittest.TestCase):
         journal = created["journal"]
         self.assertEqual(journal["mode"], "paper_working")
         self.assertEqual(journal["mode_label"], "Рабочий реестр / бумажная заготовка")
+        self.assertEqual(journal["title_version"], 1)
+        self.assertEqual(journal["status"], "active")
         st, duplicate = self.owner.json("POST", "/api/projects/1/construction-journals", payload)
         self.assertEqual(st, 200, duplicate)
         self.assertTrue(duplicate["idempotent"])
+        # Прораб видит журнал только после явного назначения на объект.
+        # Используем свежесозданного прораба: основной тестовый прораб мог быть
+        # назначен на объект 1 другим тестом, и проверка стала бы зависимой от порядка.
+        st, outsider_user = self.owner.json("POST", "/api/users", {
+            "username": "journal-outsider-" + suffix, "name": "Посторонний прораб",
+            "role": "foreman", "password": "outsider123"})
+        self.assertEqual(st, 201, outsider_user)
+        outsider = Client(self.base)
+        st, _ = outsider.login("journal-outsider-" + suffix, "outsider123")
+        self.assertEqual(st, 200)
+        st, error = outsider.json("GET", "/api/projects/1/construction-journals")
+        self.assertEqual(st, 404, error)
+        st, assigned = self.owner.json("POST", "/api/projects/1/members", {"user_id": 2})
+        self.assertIn(st, (200, 201), assigned)
         st, listed = self.foreman.json("GET", "/api/projects/1/construction-journals")
         self.assertEqual(st, 200, listed)
         self.assertTrue(any(x["id"] == journal["id"] for x in listed["journals"]))
@@ -415,32 +431,71 @@ class V5Test(unittest.TestCase):
                    "request_id": "special-" + suffix,
                    "payload": {"journal_name": "Журнал сварочных работ",
                        "issued_date": "2026-12-01", "organization": "ООО Подрядчик",
-                       "representative": "Иванов И.И.", "handover_date": "2026-12-03",
-                       "receiver": "Петров П.П."}}
+                       "representative": "Иванов И.И.", "representative_position": "Начальник участка",
+                       "handover_date": "2026-12-03", "receiver_organization": "ООО Заказчик",
+                       "receiver": "Петров П.П.", "receiver_position": "Директор",
+                       "handover_basis": "Акт выдачи спецжурнала № 3", "link_or_file": "Журнал сварочных работ.pdf"}}
         st, special_entry = self.owner.json("POST",
             f"/api/construction-journals/{journal['id']}/entries", special)
         self.assertEqual(st, 201, special_entry)
+        self.assertEqual(special_entry["entry"]["payload"]["receiver_organization"], "ООО Заказчик")
         st, error = self.foreman.json("POST",
             f"/api/construction-journals/{journal['id']}/entries",
             {**special, "request_id": "special-fm-" + suffix})
         self.assertEqual(st, 403, error)
+        bad_handover = {**special, "request_id": "special-bad-" + suffix,
+                        "payload": {**special["payload"], "handover_date": "2026-11-30"}}
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", bad_handover)
+        self.assertEqual(st, 400, error)
 
-        executive_entry = {"section_no": 5, "entry_date": "2026-12-04",
-            "request_id": "execdoc-" + suffix,
+        # Раздел 5 теперь требует реальный исполнительный документ CRM:
+        # свободный текст без executive_document_id отклоняется.
+        free_entry = {"section_no": 5, "entry_date": "2026-12-04",
+            "request_id": "execfree-" + suffix,
             "payload": {"document_name": "АОСР", "document_number": "АОСР-17",
                 "document_date": "2026-12-04", "work_type": "Гидроизоляция",
-                "work_location": "Оси 1–2", "signers": "Заказчик — Петров; подрядчик — Иванов"}}
+                "work_location": "Оси 1–2", "signers": "Заказчик — Петров; подрядчик — Иванов",
+                "confirmed_signed": True}}
         st, error = self.owner.json("POST",
-            f"/api/construction-journals/{journal['id']}/entries", executive_entry)
+            f"/api/construction-journals/{journal['id']}/entries", free_entry)
         self.assertEqual(st, 400, error)
-        signed_entry = {**executive_entry, "request_id": "execsigned-" + suffix,
-                        "payload": {**executive_entry["payload"], "confirmed_signed": True}}
+        self.assertIn("исполнительный документ из реестра CRM", str(error))
+
+        st, created_doc = self.owner.json("POST", "/api/projects/1/executive-documents", {
+            "doc_type": "AOSR", "request_id": "aosr-journal-" + suffix,
+            "doc_number": "АОСР-" + suffix, "document_date": "2026-12-04",
+            "inspection_date": "2026-12-04", "work_name": "Гидроизоляция фундаментной плиты",
+            "work_location": "Оси 1–2, отметка -3.200", "project_document": "КЖ-1, лист 4",
+            "participants": [
+                {"name": "Петров П.П.", "role": "Представитель заказчика",
+                 "organization": "ООО Заказчик", "position": "Директор"},
+                {"name": "Иванов И.И.", "role": "Представитель подрядчика",
+                 "organization": "ООО Подрядчик", "position": "Начальник участка"}]})
+        self.assertEqual(st, 201, created_doc)
+        executive_document = created_doc["document"]
+        linked_entry = {"section_no": 5, "entry_date": "2026-12-04",
+            "request_id": "execlinked-" + suffix,
+            "payload": {"document_name": "АОСР", "document_number": executive_document["doc_number"],
+                "document_date": executive_document["document_date"], "work_type": "Гидроизоляция",
+                "work_location": "Оси 1–2", "signers": "Заказчик — Петров; подрядчик — Иванов",
+                "confirmed_signed": True, "executive_document_id": executive_document["id"]}}
         st, signed_result = self.owner.json("POST",
-            f"/api/construction-journals/{journal['id']}/entries", signed_entry)
+            f"/api/construction-journals/{journal['id']}/entries", linked_entry)
         self.assertEqual(st, 201, signed_result)
+        stored_payload = signed_result["entry"]["payload"]
+        self.assertEqual(stored_payload["executive_document_id"], executive_document["id"])
+        self.assertEqual(stored_payload["executive_document_type"], "AOSR")
+        self.assertEqual(stored_payload["executive_document_version"], 1)
+        self.assertIn("Петров", stored_payload["executive_document_signers_snapshot"])
+        wrong_number = {**linked_entry, "request_id": "execwrong-" + suffix,
+                        "payload": {**linked_entry["payload"], "document_number": "АОСР-XXX"}}
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", wrong_number)
+        self.assertEqual(st, 400, error)
         st, error = self.foreman.json("POST",
             f"/api/construction-journals/{journal['id']}/entries",
-            {**signed_entry, "request_id": "execforeman-" + suffix})
+            {**linked_entry, "request_id": "execforeman-" + suffix})
         self.assertEqual(st, 403, error)
 
         work = {"section_no": 3, "entry_date": "2026-12-02",
@@ -491,6 +546,63 @@ class V5Test(unittest.TestCase):
                    "journal_number": "ОЖР-BAD-" + suffix, "end_date": "2026-11-30"}
         st, error = self.owner.json("POST", "/api/projects/1/construction-journals", invalid)
         self.assertEqual(st, 400, error)
+
+        # Титульные изменения: optimistic locking + обязательное основание.
+        title_body = {
+            "journal_number": payload["journal_number"], "construction_type": "construction",
+            "start_date": "2026-12-01", "permit_number": "25-ВЛ-001", "permit_date": "2026-11-20",
+            "parties": payload["parties"], "expected_version": 1,
+            "change_summary": "Уточнён номер разрешения", "request_id": "titlechg-" + suffix}
+        st, error = self.foreman.json("PUT",
+            f"/api/construction-journals/{journal['id']}/title", title_body)
+        self.assertEqual(st, 403, error)
+        st, error = self.owner.json("PUT",
+            f"/api/construction-journals/{journal['id']}/title",
+            {**title_body, "request_id": "titlebad-" + suffix, "expected_version": 99})
+        self.assertEqual(st, 409, error)
+        st, retitled = self.owner.json("PUT",
+            f"/api/construction-journals/{journal['id']}/title", title_body)
+        self.assertEqual(st, 200, retitled)
+        self.assertEqual(retitled["journal"]["title_version"], 2)
+        st, versions = self.owner.json("GET",
+            f"/api/construction-journals/{journal['id']}/title-versions")
+        self.assertEqual(st, 200, versions)
+        self.assertEqual([v["version"] for v in versions["versions"]], [2, 1])
+        self.assertEqual(versions["versions"][0]["snapshot"]["parties"]["developer"]["organization"],
+                         "ООО Заказчик")
+
+        # Закрытие: идемпотентно, необратимо для записей и титула.
+        close_body = {"actual_end_date": "2026-12-28", "close_reason": "Работы завершены",
+                      "confirmed_closed": True, "request_id": "close-" + suffix}
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/close",
+            {**close_body, "confirmed_closed": False, "request_id": "closebad-" + suffix})
+        self.assertEqual(st, 400, error)
+        st, closed = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/close", close_body)
+        self.assertEqual(st, 200, closed)
+        self.assertEqual(closed["journal"]["status"], "closed")
+        self.assertEqual(closed["journal"]["actual_end_date"], "2026-12-28")
+        st, duplicate_close = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/close", close_body)
+        self.assertEqual(st, 200, duplicate_close)
+        self.assertTrue(duplicate_close["idempotent"])
+        st, error = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries",
+            {**work, "request_id": "afterclose-" + suffix})
+        self.assertEqual(st, 409, error)
+        st, error = self.owner.json("PUT",
+            f"/api/construction-journals/{journal['id']}/title",
+            {**title_body, "request_id": "titleclosed-" + suffix, "expected_version": 2})
+        self.assertEqual(st, 409, error)
+        conn = sqlite3.connect(self.db)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE construction_journal_title_versions SET change_summary='rewrite' WHERE journal_id=?",
+                    (journal["id"],))
+        finally:
+            conn.close()
 
 
     def _accepted_report_and_docs(self, suffix, period_start=None, period_end=None):
@@ -1076,7 +1188,8 @@ class V5Test(unittest.TestCase):
                               (5, "session_token_hash"), (6, "stock_cost_events"),
                               (7, "stock_inventory_adjustments"),
                               (8, "executive_documents"), (9, "executive_document_versions"),
-                              (10, "aook_structured_payload"), (11, "construction_journals")])
+                              (10, "aook_structured_payload"), (11, "construction_journals"),
+                              (12, "construction_journal_title_versions")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
@@ -1136,7 +1249,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 11)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 12)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
