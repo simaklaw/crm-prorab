@@ -6295,9 +6295,11 @@ def add_stock_move(h, conn, pid, mid):
                         state["unknown_qty_milli"], qty)
                 except ValueError as exc:
                     raise ApiError(409, "Не удалось оценить выдачу по стоимостному регистру: " + str(exc)) from exc
-                cost_total_kop = issue_cost_allocation["cost_total_kop"]
+                cost_total_kop = (
+                    None if issue_cost_allocation["unknown_qty_milli"] > 0
+                    else issue_cost_allocation["cost_total_kop"])
             elif move_type == "return":
-                if issue_row and issue_row["cost_total_kop"] is not None:
+                if issue_row:
                     issue_cost_event = conn.execute(
                         "SELECT * FROM stock_cost_events WHERE company_id=? AND material_id=? "
                         "AND source_type='stock_move' AND source_id=? AND event_type='issue' "
@@ -6321,7 +6323,9 @@ def add_stock_move(h, conn, pid, mid):
                             returned_qty, returned_unknown, returned_known, returned_cost, qty)
                     except ValueError as exc:
                         raise ApiError(409, "Не удалось распределить возврат по исходной себестоимости: " + str(exc)) from exc
-                    cost_total_kop = issue_cost_allocation["cost_total_kop"]
+                    cost_total_kop = (
+                        None if issue_cost_allocation["unknown_qty_milli"] > 0
+                        else issue_cost_allocation["cost_total_kop"])
                 else:
                     _ensure_stock_cost_opening(conn, user, p["id"], m["id"], event_at)
             cur = conn.execute(
@@ -6606,6 +6610,8 @@ def consume_stock_reservation(h, conn, rid):
         except ValueError as exc:
             raise ApiError(409, "Не удалось оценить выдачу из резерва по стоимостному регистру: " + str(exc)) from exc
         issue_cost_kop = issue_allocation["cost_total_kop"]
+        issue_move_cost_kop = (
+            None if issue_allocation["unknown_qty_milli"] > 0 else issue_cost_kop)
         cur = conn.execute(
             "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
             "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
@@ -6613,7 +6619,7 @@ def consume_stock_reservation(h, conn, rid):
             "VALUES (?,?,?,'out',?,0,?,?,?,?,?,?,?)",
             (user["company_id"], row["project_id"], row["material_id"], qty,
              comment, user["id"], event_at, request_id, recipient_id, int(rid),
-             issue_cost_kop))
+             issue_move_cost_kop))
         _append_stock_cost_event(
             conn, user, row["project_id"], row["material_id"], "issue",
             -qty, -issue_allocation["unknown_qty_milli"], -issue_cost_kop,
