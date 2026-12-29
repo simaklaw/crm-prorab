@@ -538,6 +538,37 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(foreign_return[0], 404, foreign_return)
 
 
+    def test_transfer_uses_weighted_landed_price_and_rounds_fractional_quantity_once(self):
+        # Вторая партия меняет средневзвешенную цену с 100 до 150 за единицу.
+        status, receipt = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "in", "qty": "10", "price": "200",
+                "request_id": "weighted-price-receipt-01",
+                "comment": "Вторая партия по иной закупочной цене",
+            })
+        self.assertEqual(status, 201, receipt)
+
+        status, transfer = self.dispatch("1.333", "weighted-price-transfer-01")
+        self.assertEqual(status, 201, transfer)
+        self.assertEqual(transfer["unit_cost_kop"], 15000)
+        # 1,333 × 150,00 = 199,95; денежный итог рассчитывается целыми копейками.
+        self.assertEqual(transfer["total_cost_kop"], 19995)
+
+        source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(source["balance_milli"], 18667)
+        self.assertEqual(source["transferred_out_kop"], 19995)
+
+        received_status, received = self.owner.json(
+            "POST", f"/api/stock-transfers/{transfer['id']}/receive")
+        self.assertEqual(received_status, 200, received)
+        destination = next(
+            m for m in self.materials(self.destination_id) if m["name"] == "Цемент М500")
+        self.assertEqual(destination["balance_milli"], 1333)
+        self.assertEqual(destination["transferred_in_kop"], 19995)
+        self.assertEqual(destination["purchased_kop"], 0)
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
