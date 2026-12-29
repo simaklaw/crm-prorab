@@ -964,8 +964,9 @@ def main():
             owner.click('[data-payment-history]')
             owner.wait_for_function("() => document.querySelector('.document-payment-history:not([hidden])')?.innerText.includes('Платёж E2E')")
             history_text = " ".join(owner.locator('.document-payment-history').inner_text().split())
-            expect("Прямые оплаты" in history_text and "1 250,00" in history_text
-                   and "Платёж E2E" in history_text, "история отдельно показывает прямой платёж, дату и комментарий")
+            expect("Прямые платежи" in history_text, "история выделяет раздел прямых платежей")
+            expect("1 250,00" in history_text, "история показывает сумму прямого платежа")
+            expect("Платёж E2E" in history_text, "история показывает комментарий прямого платежа")
             expect("Зачёты авансов" in history_text and "500,00" in history_text
                    and "Аванс №1" in history_text, "история отдельно показывает зачёт аванса и его источник")
             expect("Погашено всего" in history_text and "Остаток долга" in history_text,
