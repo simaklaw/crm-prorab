@@ -758,6 +758,17 @@ def _migration_004_customer_advance_allocation_reversals(conn):
         BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_REVERSAL_SCOPE'); END
     """)
     conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_customer_advance_reversal_amount
+        BEFORE INSERT ON customer_advance_allocation_reversals
+        WHEN NEW.amount_kop + COALESCE((
+            SELECT SUM(amount_kop) FROM customer_advance_allocation_reversals
+            WHERE allocation_id=NEW.allocation_id
+        ),0) > COALESCE((
+            SELECT amount_kop FROM customer_advance_allocations WHERE id=NEW.allocation_id
+        ),0)
+        BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_REVERSAL_AMOUNT'); END
+    """)
+    conn.execute("""
         CREATE TRIGGER IF NOT EXISTS trg_customer_advance_reversal_no_update
         BEFORE UPDATE ON customer_advance_allocation_reversals
         BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_REVERSAL_IMMUTABLE'); END
