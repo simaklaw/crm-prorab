@@ -448,6 +448,15 @@ class V5Test(unittest.TestCase):
             # Старый формат: актуальные на тот момент таблицы, но журнала версий ещё нет.
             conn.executescript(server.SCHEMA)
             server.ensure_columns(conn)
+            conn.execute("INSERT INTO companies (id, name) VALUES (1, 'Test company')")
+            conn.execute(
+                "INSERT INTO users (id, company_id, username, name, role, salt, password_hash) "
+                "VALUES (1, 1, 'migration-owner', 'Owner', 'owner', 'salt', 'hash')")
+            conn.execute(
+                "INSERT INTO projects (id, company_id, name) VALUES (1, 1, 'Test project')")
+            conn.execute(
+                "INSERT INTO materials (id, company_id, project_id, name, unit, created_at) "
+                "VALUES (1, 1, 1, 'Cement', 'bag', '2026-01-01')")
             conn.execute(
                 "INSERT INTO sessions (token, user_id, created_at, expires_at) "
                 "VALUES ('legacy-plaintext-session', 1, '2026-01-01', '2999-01-01')")
@@ -471,7 +480,7 @@ class V5Test(unittest.TestCase):
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
             for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds",
-                          "customer_advance_allocation_reversals"):
+                          "customer_advance_allocation_reversals", "stock_cost_events"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
@@ -481,12 +490,35 @@ class V5Test(unittest.TestCase):
             self.assertNotIn("token", session_columns)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
 
+            # Стоимостной регистр пуст после миграции: историческая себестоимость
+            # не реконструируется и не подставляется автоматически.
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_cost_events").fetchone()[0], 0)
+            event_id = conn.execute(
+                "INSERT INTO stock_cost_events (company_id, project_id, material_id, event_type, "
+                "qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop, effective_at, recorded_at, "
+                "source_type, source_id, request_key, actor_id, actor_name_snapshot) "
+                "VALUES (1, 1, 1, 'receipt', 1000, 0, 2500, '2026-01-02T00:00:00Z', "
+                "'2026-01-03T00:00:00Z', 'test_receipt', 1, 'migration-test-receipt', 1, 'Owner')"
+            ).lastrowid
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE stock_cost_events SET cost_delta_kop=0 WHERE id=?", (event_id,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("DELETE FROM stock_cost_events WHERE id=?", (event_id,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO stock_cost_events (company_id, project_id, material_id, event_type, "
+                    "qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop, effective_at, recorded_at, "
+                    "source_type, source_id, request_key) "
+                    "VALUES (1, 1, 1, 'receipt', 1000, 1500, NULL, '2026-01-02', '2026-01-03', "
+                    "'invalid', 2, 'migration-test-invalid')"
+                )
+
             # Повторный запуск не добавляет повторные записи и не меняет даты применения.
             applied_at = conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 5)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 6)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
