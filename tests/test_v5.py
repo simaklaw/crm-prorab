@@ -462,6 +462,10 @@ class V5Test(unittest.TestCase):
 
 
     def test_customer_advance_receipt_allocation_refund_and_invoice_reconciliation(self):
+        st, baseline_project = self.owner.json("GET", "/api/projects/1")
+        self.assertEqual(st, 200, baseline_project)
+        baseline_paid_kop = baseline_project["paid_kop"]
+        baseline_debt_kop = baseline_project["debt_kop"]
         report_id, doc_ids, docs = self._accepted_report_and_docs("advance-ledger")
         invoice = next(d for d in docs if d["kind"] == "invoice")
         self.assertEqual(invoice["total_kop"], 100000)
@@ -550,8 +554,8 @@ class V5Test(unittest.TestCase):
 
         st, project = self.owner.json("GET", "/api/projects/1")
         self.assertEqual(st, 200, project)
-        self.assertEqual(project["paid_kop"], 100000)
-        self.assertEqual(project["debt_kop"], 0)
+        self.assertEqual(project["paid_kop"], baseline_paid_kop + 100000)
+        self.assertEqual(project["debt_kop"], baseline_debt_kop)
 
         # Аванс не становится прямой оплатой: это отдельный регистр и отдельный зачёт.
         db = sqlite3.connect(self.db)
