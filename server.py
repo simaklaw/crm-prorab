@@ -2968,7 +2968,7 @@ def _executive_document_payload(row):
     return data
 
 
-@route("GET", r"/api/projects/(?P<pid>\\d+)/executive-documents")
+@route("GET", r"/api/projects/(?P<pid>\d+)/executive-documents")
 def list_executive_documents(h, conn, pid):
     user = h.require_user(conn)
     project = _change_order_project(conn, user, pid, allow_foreman=True)
@@ -2978,7 +2978,7 @@ def list_executive_documents(h, conn, pid):
     h.send_json({"documents": [_executive_document_payload(row) for row in rows]})
 
 
-@route("POST", r"/api/projects/(?P<pid>\\d+)/executive-documents")
+@route("POST", r"/api/projects/(?P<pid>\d+)/executive-documents")
 def create_executive_document(h, conn, pid):
     user, project = get_project_owner(conn, h, pid)
     if project["archived_at"]:
@@ -3028,7 +3028,7 @@ def create_executive_document(h, conn, pid):
         clean_participants.append(participant)
     if any(len(fields[k]) > 0 for k in ("document_date", "inspection_date")):
         for key in ("document_date", "inspection_date"):
-            if fields[key] and not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", fields[key]):
+            if fields[key] and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fields[key]):
                 raise ApiError(400, "Даты должны быть в формате ГГГГ-ММ-ДД")
     fingerprint_payload = {"project_id": int(project["id"]), "doc_type": doc_type,
                            **fields, "participants": clean_participants}
@@ -3068,7 +3068,7 @@ def create_executive_document(h, conn, pid):
     h.send_json({"document": _executive_document_payload(row), "idempotent": False}, status=201)
 
 
-@route("GET", r"/api/executive-documents/(?P<did>\\d+)/aosr\\.docx")
+@route("GET", r"/api/executive-documents/(?P<did>\d+)/aosr\.docx")
 def export_aosr_docx(h, conn, did):
     user = h.require_user(conn, "owner")
     row = _executive_document_row(conn, user, did)
