@@ -438,7 +438,7 @@ class V5Test(unittest.TestCase):
         stored = next(x for x in refreshed["journals"] if x["id"] == journal["id"])
         self.assertEqual(stored["sections"]["1"], 1)
         self.assertEqual(stored["sections"]["3"], 2)
-        conn = server.connect()
+        conn = sqlite3.connect(self.db)
         try:
             with self.assertRaises(sqlite3.IntegrityError):
                 conn.execute("UPDATE construction_journal_entries SET correction_reason='rewrite' WHERE id=?",
