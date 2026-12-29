@@ -633,7 +633,7 @@ def main():
             expect(received_stock["Кабель для E2E"]["balance"] == 5000
                    and received_stock["Кабель для E2E"]["purchased"] == 20444
                    and received_stock["Кабель для E2E"]["transport"] == 444,
-                   "себестоимость кабеля включает его долю общей доставки до копейки; складской баланс учитывает межобъектную отправку")
+                   "себестоимость кабеля включает его долю общей доставки до копейки; складской баланс учитывает межобъектную отправку; фактически: " + repr(received_stock["Кабель для E2E"]))
             expect(received_stock["Крепёж для E2E"]["balance"] == 5000
                    and received_stock["Крепёж для E2E"]["purchased"] == 25556
                    and received_stock["Крепёж для E2E"]["transport"] == 556,
