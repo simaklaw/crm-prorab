@@ -1440,10 +1440,27 @@ async function renderStockTab(body, data) {
           ${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""}</div>
         <div class="muted small">Закуплено на ${money(m.purchased_kop || 0)}${m.transport_kop ? ` · доставка ${money(m.transport_kop)}` : ""}</div>
         ${reservations.length ? `<details class="stock-reservations"><summary>Резервы и история (${reservations.length})</summary>
-          ${reservations.map(r => `<div class="doc-line"><span><b>${qty(r.qty_milli)} ${esc(m.unit)}</b> · ${r.status === "active" ? "активен" : "освобождён"}
-            <div class="muted small">${esc(r.comment || "Без комментария")} · ${esc(r.created_by_name || "Пользователь")} · ${fmtDate(r.created_at)}</div>
-            ${r.released_at ? `<div class="muted small">Освобождён: ${fmtDate(r.released_at)}</div>` : ""}</span>
-            ${isOwner && r.status === "active" ? `<button class="btn btn-ghost btn-sm" data-reservation-release="${r.id}">Освободить</button>` : ""}</div>`).join("")}
+          ${reservations.map(r => {
+            const consumed = Math.max(0, Number(r.consumed_milli || 0));
+            const remaining = Math.max(0, Number(r.qty_milli || 0) - consumed);
+            const task = (data.tasks || []).find(t => Number(t.id) === Number(r.task_id));
+            const statusLabel = r.close_reason === "consumed" || consumed >= Number(r.qty_milli)
+              ? "израсходован" : r.status === "active" ? "активен" : "освобождён";
+            return `<div class="doc-line"><span><b>${qty(r.qty_milli)} ${esc(m.unit)}</b> · ${statusLabel}
+              <div class="muted small">Выдано: ${qty(consumed)} из ${qty(r.qty_milli)} ${esc(m.unit)} · ${r.status === "active" ? `остаток к выдаче: ${qty(remaining)}` : `неиспользовано: ${qty(remaining)}`}</div>
+              ${task ? `<div class="muted small">Задача: ${esc(task.item_name)} · ${esc(task.assignee_name || "")}</div>`
+                : r.task_id ? `<div class="muted small">Задача №${Number(r.task_id)}</div>` : ""}
+              <div class="muted small">${esc(r.comment || "Без комментария")} · ${esc(r.created_by_name || "Пользователь")} · ${fmtDate(r.created_at)}</div>
+              ${r.released_at ? `<div class="muted small">${r.close_reason === "consumed" ? "Полностью израсходован" : "Освобождён"}: ${fmtDate(r.released_at)}</div>` : ""}
+              ${r.issues && r.issues.length ? `<details class="reservation-issues"><summary>Выдачи (${r.issues.length})</summary>
+                ${r.issues.map(issue => `<div class="muted small">№${issue.id} · ${qty(issue.qty_milli)} ${esc(m.unit)} → ${esc(issue.issued_to_user_name || "получатель не указан")} · ${esc(issue.created_by_name || "Пользователь")} · ${fmtDate(issue.created_at)}${issue.comment ? " · " + esc(issue.comment) : ""}</div>`).join("")}
+              </details>` : ""}
+            </span>
+            ${isOwner && r.status === "active" && remaining > 0 ? `<span class="actions">
+              <button class="btn btn-primary btn-sm" data-reservation-consume="${r.id}">Выдать из резерва</button>
+              <button class="btn btn-ghost btn-sm" data-reservation-release="${r.id}">Освободить остаток</button>
+            </span>` : ""}</div>`;
+          }).join("")}
         </details>` : '<p class="muted small">Активных резервов и истории нет.</p>'}
       </div><div class="actions">
         ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button><button class="btn btn-ghost btn-sm" data-reserve="${m.id}">Резервировать</button>` : ""}
@@ -1537,12 +1554,19 @@ async function renderStockTab(body, data) {
   });
   body.querySelectorAll("[data-reservation-release]").forEach(b => b.onclick = async () => {
     const id = Number(b.dataset.reservationRelease);
-    if (!id || !confirm("Освободить этот резерв? Материал снова станет доступен для расхода и перемещения.")) return;
+    if (!id || !confirm("Освободить неиспользованный остаток резерва? Уже выданный материал останется в истории выдачи.")) return;
     busy(b, true);
     try {
       await api(`/api/stock-reservations/${id}/release`, { method: "POST", body: {} });
       toast("Резерв освобождён"); await renderProject(pid);
     } catch (err) { busy(b, false); toast(err.message, "error"); }
+  });
+  body.querySelectorAll("[data-reservation-consume]").forEach(b => b.onclick = async () => {
+    const id = Number(b.dataset.reservationConsume);
+    const reservation = mats.flatMap(material =>
+      (reservationsByMaterial[material.id]?.reservations || []).map(row => ({ ...row, material })))
+      .find(row => Number(row.id) === id);
+    if (reservation) await openStockReservationConsumeModal(data, reservation.material, reservation);
   });
   body.querySelectorAll("[data-move]").forEach(b => b.onclick = async () => {
     const [type, mid] = b.dataset.move.split(":");
@@ -1968,6 +1992,77 @@ async function openStockTransferModal(data, materials, projects) {
   };
 }
 
+async function openStockReservationConsumeModal(data, mat, reservation) {
+  if (!state.me || state.me.role !== "owner" || reservation.status !== "active") return;
+  const pid = data.project.id;
+  const remaining = Math.max(0, Number(reservation.qty_milli || 0) - Number(reservation.consumed_milli || 0));
+  if (!remaining) return;
+  let membersData;
+  try {
+    membersData = await api(`/api/projects/${pid}/members`);
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  const recipients = [{ id: Number(state.me.id), name: (state.me.name || "Владелец") + " — себе" }];
+  (membersData.members || []).filter(member => member.is_active).forEach(member => {
+    const id = Number(member.user_id);
+    if (id && !recipients.some(recipient => recipient.id === id))
+      recipients.push({ id, name: member.name + " — прораб" });
+  });
+  const task = (data.tasks || []).find(item => Number(item.id) === Number(reservation.task_id));
+  const taskLabel = task
+    ? task.item_name + (task.assignee_name ? " · " + task.assignee_name : "")
+    : reservation.task_id ? "Задача №" + reservation.task_id : "Не привязана";
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() :
+    String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  const m = openModal(`
+    <h2>Выдача из резерва</h2>
+    <p><b>${esc(mat.name)}</b> · резерв №${reservation.id}</p>
+    <p class="muted small">Выдано ранее: <b>${qty(reservation.consumed_milli || 0)} ${esc(mat.unit)}</b> · доступно в резерве: <b>${qty(remaining)} ${esc(mat.unit)}</b></p>
+    <p class="muted small">Задача: ${esc(taskLabel)}</p>
+    <div id="consume-reservation-error"></div>
+    <form id="consume-reservation-form">
+      <label>Количество, ${esc(mat.unit)}
+        <input name="qty" type="number" min="0.001" max="${(remaining / 1000).toFixed(3)}" step="0.001" inputmode="decimal" required>
+      </label>
+      <label>Кому выдаём
+        <select name="issued_to_user_id" required>
+          ${recipients.map(recipient => `<option value="${recipient.id}">${esc(recipient.name)}</option>`).join("")}
+        </select>
+      </label>
+      <label>Комментарий к выдаче<input name="comment" maxlength="500" placeholder="Например, выдано на монтаж"></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="consume-reservation-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Подтвердить выдачу</button>
+      </div>
+    </form>`);
+  m.querySelector("#consume-reservation-cancel").onclick = closeModal;
+  const form = m.querySelector("#consume-reservation-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]');
+    busy(btn, true);
+    try {
+      await api(`/api/stock-reservations/${reservation.id}/consume`, {
+        method: "POST",
+        body: {
+          qty: form.qty.value,
+          issued_to_user_id: Number(form.issued_to_user_id.value),
+          comment: form.comment.value,
+          request_id: requestId,
+        },
+      });
+      closeModal();
+      toast("Выдача из резерва зарегистрирована");
+      await renderProject(pid);
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Поля сохранены; повторная отправка использует тот же ключ.");
+    }
+  };
+}
+
 async function openStockReservationModal(data, mat) {
   const pid = data.project.id;
   const requestId = (crypto.randomUUID ? crypto.randomUUID() :
@@ -1979,6 +2074,11 @@ async function openStockReservationModal(data, mat) {
     <div id="reserve-error"></div>
     <form id="reserve-form">
       <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required></label>
+      <label>Связанная задача (необязательно)
+        <select name="task_id"><option value="">— без привязки —</option>
+          ${(data.tasks || []).map(task => `<option value="${task.id}">${esc(task.item_name)} · ${esc(task.assignee_name || "Прораб")} · срок ${esc(task.due_date)}</option>`).join("")}
+        </select>
+      </label>
       <label>Назначение / комментарий<input name="comment" maxlength="500" placeholder="Например, для монтажной бригады"></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="reserve-cancel">Отмена</button>
         <button type="submit" class="btn btn-primary">Создать резерв</button></div>
@@ -1990,7 +2090,10 @@ async function openStockReservationModal(data, mat) {
     const btn = form.querySelector('button[type="submit"]'); busy(btn, true);
     try {
       await api(`/api/projects/${pid}/materials/${mat.id}/reservations`, {
-        method: "POST", body: { qty: form.qty.value, comment: form.comment.value, request_id: requestId }
+        method: "POST", body: {
+          qty: form.qty.value, comment: form.comment.value, request_id: requestId,
+          task_id: form.task_id.value ? Number(form.task_id.value) : null,
+        }
       });
       closeModal(); toast("Материал зарезервирован"); await renderProject(pid);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены; повторная отправка использует тот же ключ."); }
