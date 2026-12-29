@@ -184,6 +184,11 @@ class V5Test(unittest.TestCase):
         st, error = self.owner.json(
             "POST", "/api/projects/1/executive-documents", invalid)
         self.assertEqual(st, 400, error)
+        invalid_calendar_date = {**payload, "request_id": "aosr-date-" + suffix,
+                                 "inspection_date": "2026-99-99"}
+        st, error = self.owner.json(
+            "POST", "/api/projects/1/executive-documents", invalid_calendar_date)
+        self.assertEqual(st, 400, error)
 
         # Приложение хранится как project_file, связано с АОСР по file_id,
         # а повторный request_id не создаёт дубликат.
