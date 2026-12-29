@@ -3347,13 +3347,22 @@ def create_construction_journal_entry(h, conn, jid):
         clean[key] = _journal_text(payload, key, label, limit, required)
         if key in ("start_date","end_date","issued_date","handover_date","document_date") and clean[key]:
             clean[key] = valid_date_str(clean[key], label)
+    if section_no == 1 and clean.get("start_date") and clean.get("end_date") and clean["end_date"] < clean["start_date"]:
+        raise ApiError(400, "Дата окончания работы специалиста не может быть раньше даты начала")
     correction_of_id = body.get("correction_of_id")
+    if correction_of_id not in (None, ""):
+        try:
+            correction_of_id = int(correction_of_id)
+        except (TypeError, ValueError):
+            raise ApiError(400, "Некорректная ссылка на исправляемую запись")
+    else:
+        correction_of_id = None
     correction_reason = _journal_text(body, "correction_reason", "Причина исправления", 500)
     if correction_of_id:
         if not correction_reason:
             raise ApiError(400, "Для исправляющей записи укажите причину")
         prior = conn.execute("SELECT * FROM construction_journal_entries WHERE id=? AND journal_id=? AND company_id=?",
-                             (int(correction_of_id), journal["id"], user["company_id"])).fetchone()
+                             (correction_of_id, journal["id"], user["company_id"])).fetchone()
         if not prior or prior["section_no"] != section_no:
             raise ApiError(400, "Исправляемая запись не найдена в этом разделе журнала")
     request_id = str(body.get("request_id") or "").strip()
