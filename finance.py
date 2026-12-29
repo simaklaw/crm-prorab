@@ -7,7 +7,9 @@
 
 def calculate_line_amount_kop(qty_milli, price_kop, max_sqlite_int):
     """Рассчитывает сумму строки с округлением half-up до копейки."""
-    amount = (int(qty_milli) * int(price_kop) + 500) // 1000
+    numerator = int(qty_milli) * int(price_kop)
+    sign = -1 if numerator < 0 else 1
+    amount = sign * ((abs(numerator) + 500) // 1000)
     if abs(amount) > int(max_sqlite_int):
         raise ValueError("Сумма строки превышает допустимый предел")
     return amount
@@ -15,9 +17,11 @@ def calculate_line_amount_kop(qty_milli, price_kop, max_sqlite_int):
 
 def fmt_money(kop):
     """Форматирует целое число копеек в рубли."""
-    rub, k = divmod(int(kop), 100)
+    value = int(kop)
+    sign = "−" if value < 0 else ""
+    rub, k = divmod(abs(value), 100)
     s = f"{rub:,}".replace(",", "\u00a0")
-    return f"{s},{k:02d}\u00a0₽"
+    return f"{sign}{s},{k:02d}\u00a0₽"
 
 
 def fmt_signed_money(kop):
@@ -66,8 +70,8 @@ def _three_digits_words(n, feminine):
 
 def amount_in_words(kop):
     """Сумма прописью по-русски для документов."""
-    rub = int(kop) // 100
-    k = int(kop) % 100
+    value = int(kop)
+    rub, k = divmod(abs(value), 100)
     if rub == 0:
         rub_words = "ноль"
     else:
@@ -86,4 +90,6 @@ def amount_in_words(kop):
         rub_words = " ".join(parts)
     result = (f"{rub_words} {_plural(rub, ('рубль', 'рубля', 'рублей'))} "
               f"{k:02d} {_plural(k, ('копейка', 'копейки', 'копеек'))}")
+    if value < 0:
+        result = "минус " + result
     return result[:1].upper() + result[1:]
