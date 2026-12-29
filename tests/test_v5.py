@@ -1861,5 +1861,64 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 403)
 
 
+    def test_work_material_norms_are_project_scoped_and_owner_managed(self):
+        st, item = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Нормативная работа", "unit": "м2", "qty": "50", "price": "250"})
+        self.assertEqual(st, 201, item)
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Цемент для норматива", "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        path = "/api/projects/1/work-material-norms"
+        st, saved = self.owner.json("POST", path, {
+            "estimate_item_id": item["id"], "material_id": material["id"],
+            "qty_per_unit": "3.25"})
+        self.assertEqual(st, 200, saved)
+        self.assertEqual(saved["qty_per_unit_milli"], 3250)
+
+        # Повторное сохранение обновляет тот же норматив, а не создаёт дубль.
+        st, updated = self.owner.json("POST", path, {
+            "estimate_item_id": item["id"], "material_id": material["id"],
+            "qty_per_unit": "3.5"})
+        self.assertEqual(st, 200, updated)
+        self.assertEqual(updated["id"], saved["id"])
+        self.assertEqual(updated["qty_per_unit_milli"], 3500)
+
+        st, listing = self.owner.json("GET", path)
+        self.assertEqual(st, 200, listing)
+        rows = [row for row in listing["norms"] if row["id"] == saved["id"]]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["work_name"], "Нормативная работа")
+        self.assertEqual(rows[0]["material_name"], "Цемент для норматива")
+        self.assertEqual(rows[0]["qty_per_unit_milli"], 3500)
+
+        # Прораб может читать нормативы своего объекта, но не менять их.
+        st, listing = self.foreman.json("GET", path)
+        self.assertEqual(st, 200, listing)
+        st, _ = self.foreman.json("POST", path, {
+            "estimate_item_id": item["id"], "material_id": material["id"],
+            "qty_per_unit": "4"})
+        self.assertEqual(st, 403)
+
+        # Нельзя связать работу или материал с другого объекта.
+        st, _ = self.owner.json("POST", path, {
+            "estimate_item_id": 999999, "material_id": material["id"],
+            "qty_per_unit": "1"})
+        self.assertEqual(st, 400)
+        st, _ = self.owner.json("POST", path, {
+            "estimate_item_id": item["id"], "material_id": 999999,
+            "qty_per_unit": "1"})
+        self.assertEqual(st, 400)
+        st, _ = self.owner.json("POST", path, {
+            "estimate_item_id": item["id"], "material_id": material["id"],
+            "qty_per_unit": "0"})
+        self.assertEqual(st, 400)
+
+        st, deleted = self.owner.json("DELETE", f"{path}/{saved['id']}")
+        self.assertEqual(st, 200, deleted)
+        st, listing = self.owner.json("GET", path)
+        self.assertEqual(st, 200)
+        self.assertFalse(any(row["id"] == saved["id"] for row in listing["norms"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
