@@ -320,6 +320,9 @@ class ProcurementApiTest(unittest.TestCase):
             "name": "Объект для суммы поставок",
         }, self.owner)
         self.assertEqual(status, 201, project)
+        status, membership = self.request(
+            "POST", f"/api/projects/{project['id']}/members", {"user_id": 2}, self.owner)
+        self.assertEqual(status, 201, membership)
         status, material = self.request("POST", f"/api/projects/{project['id']}/materials", {
             "name": "Крепёж", "unit": "шт",
         }, self.owner)
