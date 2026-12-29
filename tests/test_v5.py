@@ -354,6 +354,34 @@ class V5Test(unittest.TestCase):
         self.assertEqual(first_row["purchased_kop"], 20667)
         self.assertEqual(second_row["purchased_kop"], 10333)
 
+        # Распределённая доставка должна войти в межобъектную оценку,
+        # а не потеряться между закупкой и складским перемещением.
+        st, destination = self.owner.json("POST", "/api/projects", {
+            "name": f"Объект-получатель доставки {suffix}",
+            "address": "Тестовый адрес",
+        })
+        self.assertIn(st, (200, 201), destination)
+        st, transfer = self.owner.json("POST", "/api/projects/1/stock-transfers", {
+            "destination_project_id": destination["id"],
+            "material_id": first["id"], "qty": "1",
+            "request_id": f"freight-transfer-{suffix}",
+            "comment": "Проверка переноса полной себестоимости с доставкой",
+        })
+        self.assertEqual(st, 201, transfer)
+        self.assertEqual(transfer["unit_cost_kop"], 10334)
+        self.assertEqual(transfer["total_cost_kop"], 10334)
+        st, received_transfer = self.owner.json(
+            "POST", "/api/stock-transfers/" + str(transfer["id"]) + "/receive")
+        self.assertEqual(st, 200, received_transfer)
+        st, destination_materials = self.owner.json(
+            "GET", "/api/projects/" + str(destination["id"]) + "/materials")
+        self.assertEqual(st, 200, destination_materials)
+        moved_material = next(
+            row for row in destination_materials["materials"] if row["name"] == first_name)
+        self.assertEqual(moved_material["balance_milli"], 1000)
+        self.assertEqual(moved_material["transferred_in_kop"], 10334)
+        self.assertEqual(moved_material["purchased_kop"], 0)
+
         st, supplier_history = self.owner.json(
             "GET", f"/api/suppliers/{request['supplier_id']}/price-history")
         self.assertEqual(st, 200, supplier_history)
