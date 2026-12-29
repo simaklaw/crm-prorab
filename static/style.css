@@ -951,6 +951,41 @@ tr:hover td { background: #fcfaf5; }
 .stock-material-actions {
   flex:0 1 auto; align-self:center; justify-content:flex-end;
 }
+.stock-cost-ledger-summary {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;
+  margin:12px 0;
+}
+.stock-cost-ledger-kpi {
+  min-width:0; padding:11px 12px; border:1px solid #e8e0d4;
+  border-radius:10px; background:#faf8f2;
+}
+.stock-cost-ledger-kpi span {
+  display:block; color:#73786f; font-size:12px; line-height:1.35;
+}
+.stock-cost-ledger-kpi b {
+  display:block; margin-top:5px; color:#263b2e;
+  font-size:15px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.stock-cost-ledger-events {
+  display:flex; flex-direction:column; gap:0; max-height:360px; overflow:auto;
+  border-top:1px solid #e8e0d4;
+}
+.stock-cost-event-row {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px;
+  padding:11px 2px; border-bottom:1px solid #eee8dd; align-items:start;
+}
+.stock-cost-event-values {
+  display:flex; flex-direction:column; gap:4px; text-align:right;
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.stock-inventory-history { margin-top:14px; }
+.stock-inventory-history summary { cursor:pointer; font-weight:600; padding:8px 0; }
+@media (max-width:640px) {
+  .stock-cost-ledger-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .stock-cost-ledger-kpi { padding:9px; }
+  .stock-cost-ledger-kpi b { font-size:14px; }
+  .stock-cost-event-row { gap:8px; }
+}
 .procurement-request-card {
   margin-bottom:12px; padding:16px 18px; border-color:#e3dccf;
 }
