@@ -638,6 +638,22 @@ def main():
                    and received_stock["Крепёж для E2E"]["purchased"] == 25556
                    and received_stock["Крепёж для E2E"]["transport"] == 556,
                    "себестоимость крепежа включает остаток распределения доставки")
+            owner.click(f'button[data-cost-ledger="{material_id}"]')
+            owner.wait_for_selector("#stock-cost-ledger-close")
+            ledger_modal_text = owner.locator(".overlay").inner_text()
+            expect("Количество сверено" in ledger_modal_text
+                   and "Стоимость известной части" in ledger_modal_text
+                   and "Неизвестная стоимость" in ledger_modal_text,
+                   "журнал себестоимости показывает сверку физического и событийного остатков")
+            owner.click("#stock-cost-ledger-close")
+            owner.click(f'button[data-inventory-count="{material_id}"]')
+            owner.wait_for_selector("#inventory-adjustment-form")
+            expect(owner.input_value('#inventory-adjustment-form input[name="counted_qty"]') == "5",
+                   "инвентаризация предзаполняет текущий физический остаток")
+            expect("только для излишка" in owner.locator("#inventory-adjustment-form").inner_text(),
+                   "интерфейс объясняет, когда можно указывать оценку излишка")
+            owner.click("#inventory-adjustment-cancel")
+
             owner.locator(".purchase-history summary").first.click()
             history_text = owner.locator("#tab-body").inner_text()
             expect("Заявка создана" in history_text and "Заявка согласована" in history_text
