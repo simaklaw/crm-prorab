@@ -4676,7 +4676,7 @@ def list_suppliers(h, conn):
         (user["company_id"],)).fetchall()
     for receipt in receipt_rows:
         supplier_id = int(receipt["supplier_id"])
-        line_value = (int(receipt["qty_milli"]) * int(receipt["price_kop"]) + 500) // 1000
+        line_value = line_amount_kop(int(receipt["qty_milli"]), int(receipt["price_kop"]))
         received_by_supplier[supplier_id] = received_by_supplier.get(supplier_id, 0) + line_value
 
     out = []
