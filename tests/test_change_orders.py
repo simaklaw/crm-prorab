@@ -56,6 +56,8 @@ class ChangeOrderTests(unittest.TestCase):
         cls.owner, cls.foreman, cls.guest = Client(cls.base), Client(cls.base), Client(cls.base)
         assert cls.owner.login("owner", "owner123")[0] == 200
         assert cls.foreman.login("prorab", "prorab123")[0] == 200
+        status, assigned = cls.owner.json("POST", "/api/projects/1/members", {"user_id": 2})
+        assert status in (200, 201), assigned
 
     @classmethod
     def tearDownClass(cls):
