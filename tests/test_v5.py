@@ -423,6 +423,7 @@ class V5Test(unittest.TestCase):
             conn.execute(
                 "INSERT INTO sessions (token, user_id, created_at, expires_at) "
                 "VALUES ('legacy-plaintext-session', 1, '2026-01-01', '2999-01-01')")
+            conn.commit()
             self.assertIsNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
             ).fetchone())
