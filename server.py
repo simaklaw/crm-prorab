@@ -715,7 +715,58 @@ SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
     (3, "customer_advance_ledger", _migration_003_customer_advance_ledger),
+    (4, "customer_advance_allocation_reversals", _migration_004_customer_advance_allocation_reversals),
 ]
+
+
+def _migration_004_customer_advance_allocation_reversals(conn):
+    """Append-only сторно ошибочных зачётов авансов заказчика."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS customer_advance_allocation_reversals (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            allocation_id INTEGER NOT NULL REFERENCES customer_advance_allocations(id),
+            amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
+            reversal_date TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            UNIQUE (company_id, request_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_customer_advance_reversals_allocation ON customer_advance_allocation_reversals(company_id, allocation_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_customer_advance_reversals_project ON customer_advance_allocation_reversals(company_id, project_id, reversal_date, id)")
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_customer_advance_reversal_validate
+        BEFORE INSERT ON customer_advance_allocation_reversals
+        WHEN NOT EXISTS (
+            SELECT 1 FROM customer_advance_allocations a
+            JOIN customer_advances ca ON ca.id=a.advance_id
+            JOIN documents d ON d.id=a.invoice_document_id
+            JOIN projects p ON p.id=a.project_id
+            WHERE a.id=NEW.allocation_id
+              AND a.company_id=NEW.company_id AND a.project_id=NEW.project_id
+              AND ca.company_id=NEW.company_id AND ca.project_id=NEW.project_id
+              AND d.company_id=NEW.company_id AND d.project_id=NEW.project_id
+              AND d.kind='invoice' AND d.status='issued'
+              AND p.archived_at IS NULL
+        )
+        BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_REVERSAL_SCOPE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_customer_advance_reversal_no_update
+        BEFORE UPDATE ON customer_advance_allocation_reversals
+        BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_REVERSAL_IMMUTABLE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_customer_advance_reversal_no_delete
+        BEFORE DELETE ON customer_advance_allocation_reversals
+        BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_REVERSAL_IMMUTABLE'); END
+    """)
 
 
 def apply_schema_migrations(conn):
@@ -1403,9 +1454,10 @@ def project_totals(conn, project_id):
         "SELECT COALESCE((SELECT SUM(p.amount_kop) FROM invoice_payments p "
         "JOIN documents d ON d.id=p.document_id WHERE d.project_id=? AND d.kind='invoice' "
         "AND d.status='issued'),0) + "
-        "COALESCE((SELECT SUM(a.amount_kop) FROM customer_advance_allocations a "
-        "JOIN documents d ON d.id=a.invoice_document_id WHERE d.project_id=? "
-        "AND d.kind='invoice' AND d.status='issued'),0) s",
+        "COALESCE((SELECT SUM(a.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+        "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=a.id),0)) "
+        "FROM customer_advance_allocations a JOIN documents d ON d.id=a.invoice_document_id "
+        "WHERE d.project_id=? AND d.kind='invoice' AND d.status='issued'),0) s",
         (project_id, project_id)).fetchone()["s"]
     # Сравниваем действующие строки счетов с теми же объёмами по ставкам,
     # зафиксированным при приёмке. Сторнированные строки не участвуют.
@@ -1432,7 +1484,9 @@ def project_advance_totals(conn, project_id):
         "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advances WHERE project_id=?",
         (int(project_id),)).fetchone()["s"]
     allocated = conn.execute(
-        "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advance_allocations WHERE project_id=?",
+        "SELECT COALESCE(SUM(a.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+        "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=a.id),0)),0) s "
+        "FROM customer_advance_allocations a WHERE a.project_id=?",
         (int(project_id),)).fetchone()["s"]
     refunded = conn.execute(
         "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advance_refunds WHERE project_id=?",
@@ -2700,8 +2754,10 @@ def _invoice_paid_kop(conn, document_id):
         "SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
         (int(document_id),)).fetchone()["s"]
     allocated = conn.execute(
-        "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advance_allocations "
-        "WHERE invoice_document_id=?", (int(document_id),)).fetchone()["s"]
+        "SELECT COALESCE(SUM(a.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+        "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=a.id),0)),0) s "
+        "FROM customer_advance_allocations a WHERE a.invoice_document_id=?",
+        (int(document_id),)).fetchone()["s"]
     return int(direct) + int(allocated)
 
 
@@ -2723,10 +2779,13 @@ def list_payments(h, conn, did):
         "SELECT * FROM invoice_payments WHERE document_id=? ORDER BY paid_date, id", (d["id"],))]
     direct_paid = sum(r["amount_kop"] for r in rows)
     advance_allocations = [dict(r) for r in conn.execute(
-        "SELECT a.*, ca.receipt_date FROM customer_advance_allocations a "
-        "JOIN customer_advances ca ON ca.id=a.advance_id "
+        "SELECT a.*, ca.receipt_date, a.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+        "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=a.id),0) net_amount_kop "
+        "FROM customer_advance_allocations a JOIN customer_advances ca ON ca.id=a.advance_id "
         "WHERE a.invoice_document_id=? ORDER BY a.allocated_date, a.id", (d["id"],))]
-    advance_paid = sum(r["amount_kop"] for r in advance_allocations)
+    for allocation in advance_allocations:
+        allocation["reversed_kop"] = int(allocation["amount_kop"] - allocation["net_amount_kop"])
+    advance_paid = sum(r["net_amount_kop"] for r in advance_allocations)
     paid = direct_paid + advance_paid
     debt = (int(d["total_kop"] - paid)
             if d["kind"] == "invoice" and ("status" not in d.keys() or d["status"] != "voided")
@@ -2864,7 +2923,9 @@ def _amount_kop_from_body(body, label):
 def _advance_available_kop(conn, advance_id):
     row = conn.execute(
         "SELECT a.amount_kop "
-        "- COALESCE((SELECT SUM(x.amount_kop) FROM customer_advance_allocations x WHERE x.advance_id=a.id),0) "
+        "- COALESCE((SELECT SUM(x.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+        "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=x.id),0)) "
+        "FROM customer_advance_allocations x WHERE x.advance_id=a.id),0) "
         "- COALESCE((SELECT SUM(r.amount_kop) FROM customer_advance_refunds r WHERE r.advance_id=a.id),0) available "
         "FROM customer_advances a WHERE a.id=?", (int(advance_id),)).fetchone()
     return int(row["available"] or 0)
@@ -2876,7 +2937,9 @@ def list_customer_advances(h, conn, pid):
     project = _customer_advance_project(conn, user, pid, allow_archived=True)
     advances = [dict(r) for r in conn.execute(
         "SELECT a.*, "
-        "COALESCE((SELECT SUM(x.amount_kop) FROM customer_advance_allocations x WHERE x.advance_id=a.id),0) allocated_kop, "
+        "COALESCE((SELECT SUM(x.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+        "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=x.id),0)) "
+        "FROM customer_advance_allocations x WHERE x.advance_id=a.id),0) allocated_kop, "
         "COALESCE((SELECT SUM(r.amount_kop) FROM customer_advance_refunds r WHERE r.advance_id=a.id),0) refunded_kop "
         "FROM customer_advances a WHERE a.company_id=? AND a.project_id=? "
         "ORDER BY a.receipt_date DESC, a.id DESC",
@@ -2884,18 +2947,29 @@ def list_customer_advances(h, conn, pid):
     for row in advances:
         row["available_kop"] = int(row["amount_kop"] - row["allocated_kop"] - row["refunded_kop"])
     allocations = [dict(r) for r in conn.execute(
-        "SELECT x.*, d.number invoice_number, d.total_kop invoice_total_kop "
+        "SELECT x.*, d.number invoice_number, d.total_kop invoice_total_kop, "
+        "COALESCE((SELECT SUM(rv.amount_kop) FROM customer_advance_allocation_reversals rv "
+        "WHERE rv.allocation_id=x.id),0) reversed_kop "
         "FROM customer_advance_allocations x JOIN documents d ON d.id=x.invoice_document_id "
         "WHERE x.company_id=? AND x.project_id=? ORDER BY x.allocated_date DESC, x.id DESC",
+        (user["company_id"], project["id"]))]
+    for allocation in allocations:
+        allocation["net_amount_kop"] = int(allocation["amount_kop"] - allocation["reversed_kop"])
+    reversals = [dict(r) for r in conn.execute(
+        "SELECT rv.*, a.invoice_document_id, d.number invoice_number "
+        "FROM customer_advance_allocation_reversals rv "
+        "JOIN customer_advance_allocations a ON a.id=rv.allocation_id "
+        "JOIN documents d ON d.id=a.invoice_document_id "
+        "WHERE rv.company_id=? AND rv.project_id=? ORDER BY rv.reversal_date DESC, rv.id DESC",
         (user["company_id"], project["id"]))]
     refunds = [dict(r) for r in conn.execute(
         "SELECT * FROM customer_advance_refunds WHERE company_id=? AND project_id=? "
         "ORDER BY refund_date DESC, id DESC", (user["company_id"], project["id"]))]
     received = sum(r["amount_kop"] for r in advances)
-    allocated = sum(r["amount_kop"] for r in allocations)
+    allocated = sum(r["net_amount_kop"] for r in allocations)
     refunded = sum(r["amount_kop"] for r in refunds)
     h.send_json({
-        "advances": advances, "allocations": allocations, "refunds": refunds,
+        "advances": advances, "allocations": allocations, "allocation_reversals": reversals, "refunds": refunds,
         "received_total_kop": received, "allocated_total_kop": allocated,
         "refunded_total_kop": refunded,
         "available_total_kop": received - allocated - refunded,
@@ -3081,8 +3155,9 @@ def void_document(h, conn, did):
                 "SELECT COALESCE((SELECT SUM(ip.amount_kop) FROM invoice_payments ip "
                 "JOIN documents invoice ON invoice.id=ip.document_id WHERE invoice.batch_id=? "
                 "AND invoice.kind='invoice'),0) + "
-                "COALESCE((SELECT SUM(aa.amount_kop) FROM customer_advance_allocations aa "
-                "JOIN documents invoice ON invoice.id=aa.invoice_document_id "
+                "COALESCE((SELECT SUM(aa.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+                "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=aa.id),0)) "
+                "FROM customer_advance_allocations aa JOIN documents invoice ON invoice.id=aa.invoice_document_id "
                 "WHERE invoice.batch_id=? AND invoice.kind='invoice'),0) s",
                 (cur_d["batch_id"], cur_d["batch_id"])).fetchone()["s"]
             if paid_invoice > 0:
@@ -3609,8 +3684,9 @@ def archive_project(h, conn, pid):
             advance_balance = conn.execute(
                 "SELECT COALESCE((SELECT SUM(amount_kop) FROM customer_advances "
                 "WHERE company_id=? AND project_id=?),0) - "
-                "COALESCE((SELECT SUM(amount_kop) FROM customer_advance_allocations "
-                "WHERE company_id=? AND project_id=?),0) - "
+                "COALESCE((SELECT SUM(a.amount_kop - COALESCE((SELECT SUM(rv.amount_kop) "
+                "FROM customer_advance_allocation_reversals rv WHERE rv.allocation_id=a.id),0)) "
+                "FROM customer_advance_allocations a WHERE a.company_id=? AND a.project_id=?),0) - "
                 "COALESCE((SELECT SUM(amount_kop) FROM customer_advance_refunds "
                 "WHERE company_id=? AND project_id=?),0) balance",
                 (user["company_id"], project["id"], user["company_id"], project["id"],
