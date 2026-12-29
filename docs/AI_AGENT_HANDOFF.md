@@ -3,8 +3,8 @@
 Дата среза: 29.12.2026  
 Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
 Ветка: `main`  
-Проверенный HEAD на момент передачи: `b0cbadf` — `feat(journal): complete section 3 contractor representative fields`  
-Последний полный CI run: [52551062889](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52551062889) — success (Python 3.11/3.12/3.13 + Browser E2E). Pages: https://simakmuslim-source.github.io/crm-prorab/ — HTTP 200.
+Проверенный HEAD на момент передачи: `760b348` — `feat(estimates): add optional normative rate codes`  
+Последний полный CI run: [52556806546](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52556806546) — success (Python 3.11/3.12/3.13 + Browser E2E). Pages: https://simakmuslim-source.github.io/crm-prorab/ — HTTP 200.
 
 Документ предназначен для передачи проекта следующему ИИ-разработчику. Это не просто описание продукта: ниже зафиксированы текущая архитектура, уже реализованные функции, проверенное состояние, финансовые и юридические ограничения, открытые задачи и рекомендуемый порядок продолжения.
 
@@ -34,7 +34,7 @@
 ## 2. Состояние репозитория и проверка
 
 Последний проверенный HEAD:
-`b0cbadf` — `feat(journal): complete section 3 contractor representative fields`.
+`760b348` — `feat(estimates): add optional normative rate codes`.
 
 Последний полный Actions run:
 - Python 3.11 — success;
@@ -42,9 +42,9 @@
 - Python 3.13 — success;
 - Browser E2E — success.
 
-Ссылка: https://github.com/simakmuslim-source/crm-prorab/actions/runs/52551062889
+Ссылка: https://github.com/simakmuslim-source/crm-prorab/actions/runs/52556806546
 
-Локально перед коммитами 4d01658, 12b0105, 5c8ef0a и b0cbadf: полный unittest — 209 tests OK (2 skipped); browser_check — 180 проверок PASS; `node --check static/app.js` — OK. В sandbox зависимости для тестов ставятся в локальный каталог (`.testdeps`, не коммитится): `pip install --target .testdeps -r requirements-dev.txt`, запуск с `PYTHONPATH=.testdeps`. Без python-docx тесты экспорта DOCX падают с 500 — это окружение, а не код: в CI зависимости ставятся штатно.
+Локально перед коммитами 4d01658, 12b0105, 5c8ef0a, b0cbadf и 760b348: полный unittest — 209 tests OK (2 skipped); browser_check — 180 проверок PASS; `node --check static/app.js` — OK. В sandbox зависимости для тестов ставятся в локальный каталог (`.testdeps`, не коммитится): `pip install --target .testdeps -r requirements-dev.txt`, запуск с `PYTHONPATH=.testdeps`. Без python-docx тесты экспорта DOCX падают с 500 — это окружение, а не код: в CI зависимости ставятся штатно.
 
 В предыдущих коммитах были промежуточные CI failures. Они исправлены последующими изменениями. Ориентироваться на HEAD и актуальный run, а не объявлять старые ошибки текущими.
 
@@ -60,6 +60,7 @@
 - `docs/STOCK_COST_LEDGER_DESIGN.md` — архитектура регистра себестоимости.
 - `docs/BUILDING_DOCUMENTS_WORKFLOW.md` — документы и рабочие процессы.
 - `docs/TOOLING_SELECTION_AND_ROADMAP.md` — дорожная карта.
+- `docs/EXTERNAL_TOOLING_REVIEW_2026-12-30.md` — оценка внешних репозиториев и границы применимости.
 
 ## 3. Что уже реализовано
 
@@ -170,6 +171,12 @@
 - `PUT /api/construction-journals/{id}/title` — owner-only изменение титула: обязательные `change_summary` и `expected_version` (optimistic locking, конфликт → 409), идемпотентность по request_id+fingerprint, закрытый журнал → 409;
 - `POST /api/construction-journals/{id}/close` — owner-only закрытие: обязательные `actual_end_date`, `close_reason` и `confirmed_closed=true`, идемпотентно; после закрытия записи и титул не изменяются.
 
+Миграция 13 (коммит 760b348) — коды норм для смет:
+- в `price_book` и `estimate_items` добавлены необязательные `norm_code` и `norm_source` (например, код ФСНБ/ГЭСН и источник «ФСНБ-2022, ФГИС ЦС»);
+- код без источника отклоняется сервером; поиск по справочнику учитывает код нормы;
+- код и источник переносятся между сметой и справочником и сохраняются при добавлении позиции из справочника в смету;
+- существующие позиции не получают выдуманных кодов; полная база ФСНБ в CRM не импортирована. Подробности и границы внешних инструментов: `docs/EXTERNAL_TOOLING_REVIEW_2026-12-30.md`.
+
 API:
 - `GET /api/projects/{id}/construction-journals`;
 - `POST /api/projects/{id}/construction-journals`;
@@ -205,7 +212,7 @@ UI:
 - интеграционный тест `test_construction_journal_working_registry_roles_idempotency_and_immutable_entries`;
 - Browser E2E: создание журнала и добавление/просмотр записи о выполнении работ;
 - миграция включена в тест схемы;
-- последний CI run 52551062889 прошёл полностью (коммит b0cbadf).
+- последний CI run 52556806546 прошёл полностью (коммит 760b348).
 
 **Важно: общий журнал пока НЕ является полноценным электронным XML-журналом по приказу №1026/пр.** Нет XSD-валидируемого XML, УКЭП/УНЭП по применимым правилам, подтверждённой идентификации уполномоченных лиц, регистрационной записи органа надзора, полного lifecycle/архива, полной реализации разделов и титульных изменений. Не заявлять соответствие приказу или юридическую значимость электронной формы на основании текущего рабочего реестра.
 
@@ -258,7 +265,7 @@ https://minstroyrf.gov.ru/docs/314139/
 Рекомендуемый порядок — короткими завершёнными этапами.
 
 ### P0. Проверить и зафиксировать передачу
-- Проверить, что `main` всё ещё на SHA `b0cbadf...` или новее.
+- Проверить, что `main` всё ещё на SHA `760b348...` или новее.
 - Проверить latest Actions.
 - Прочитать этот handoff и три документа: `GENERAL_WORK_JOURNAL_SPEC.md`, `EXECUTIVE_DOCUMENTATION_SPEC.md`, `TOOLING_SELECTION_AND_ROADMAP.md`.
 
@@ -362,7 +369,9 @@ https://minstroyrf.gov.ru/docs/314139/
 - печатная рабочая форма журнала для бумажного режима (коммит `12b0105`);
 - обязательный подписанный оригинал в разделе 5 со snapshot SHA-256 (коммит `5c8ef0a`);
 - полный состав полей раздела 3 с представителем подрядчика (коммит `b0cbadf`);
-- подтверждённый зелёный CI на SHA `b0cbadf` (run 52551062889) и работающий Pages;
+- опциональные коды норм ФСНБ/ГЭСН с источником в справочнике и смете (миграция 13, коммит `760b348`);
+- обзор применимости внешних репозиториев (`docs/EXTERNAL_TOOLING_REVIEW_2026-12-30.md`);
+- подтверждённый зелёный CI на SHA `760b348` (run 52556806546) и работающий Pages;
 - список незавершённых задач и нормативные источники.
 
-Это не означает, что весь продукт или вся исполнительная документация завершены. Самые важные оставшиеся направления — официальный XSD/полноценный XML-журнал (архив Минстроя пока недоступен из sandbox и GitHub Actions), подписи и полномочия, сверка полей с элементами XSD после получения архива схемы и М-29 с фактическим расходом материалов.
+Это не означает, что весь продукт или вся исполнительная документация завершены. Самые важные оставшиеся направления — официальный XSD/полноценный XML-журнал (архив Минстроя пока недоступен из sandbox и GitHub Actions), подписи и полномочия, сверка полей с элементами XSD после получения архива схемы, возможный импорт полной базы ФСНБ из первоисточника с версией и checksum и М-29 с фактическим расходом материалов.
