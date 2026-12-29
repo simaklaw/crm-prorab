@@ -3087,6 +3087,11 @@ def _clean_aook_data(raw):
     keys = ("construction_description", "project_designers", "hidden_works_refs", "materials_quality",
             "supporting_documents", "tests", "compliance", "additional_info", "full_load_conditions", "subsequent_work")
     result = {key: str(raw.get(key) or "").strip() for key in keys}
+    nested_decision = raw.get("decision") if isinstance(raw.get("decision"), dict) else {}
+    if not result["full_load_conditions"]:
+        result["full_load_conditions"] = str(nested_decision.get("full_load_conditions") or "").strip()
+    if not result["subsequent_work"]:
+        result["subsequent_work"] = str(nested_decision.get("subsequent_work") or "").strip()
     if any(len(value) > 4000 for value in result.values()):
         raise ApiError(400, "Одно из полей АООК превышает 4000 символов")
     for key in ("start_date", "end_date"):
