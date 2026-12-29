@@ -374,6 +374,11 @@ def main():
             foreman.goto(BASE)
             foreman.click("#demo-foreman")
             foreman.wait_for_selector("h1:has-text('Мои задачи')")
+            foreman.wait_for_selector("details.foreman-stock-summary")
+            expect("Для E2E-бригады" in foreman.locator("details.foreman-stock-summary").inner_text(),
+                   "прораб видит журнал резерва своего объекта без управляющих кнопок")
+            expect(foreman.locator("details.foreman-stock-summary button").count() == 0,
+                   "прорабу не показываются действия управления резервами")
 
             # Прораб собирает две позиции в одну заявку из мобильного интерфейса.
             foreman.wait_for_selector("button[data-foreman-purchase-request]")
