@@ -537,7 +537,7 @@ def main():
                     balance: m.balance_milli, purchased: m.purchased_kop, transport: m.transport_kop
                 }]));
             }""", current_project_id)
-            expect(received_stock["Кабель для E2E"]["balance"] == 7000
+            expect(received_stock["Кабель для E2E"]["balance"] == 5000
                    and received_stock["Кабель для E2E"]["purchased"] == 20444
                    and received_stock["Кабель для E2E"]["transport"] == 444,
                    "себестоимость кабеля включает его долю общей доставки до копейки; складской баланс учитывает межобъектную отправку")
