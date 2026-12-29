@@ -885,6 +885,13 @@ def main():
             expect("АКТ-0001" in txt and "СЧЁТ-0001" in txt, "созданы акт и счёт")
             expect(owner.locator(".doc-row").count() == 2, "ровно два документа (без дублей)")
             expect("50 400" in txt, "сумма документов 50 400 ₽")
+            expect(owner.locator(".docs-overview-item").count() == 4,
+                   "реестр показывает четыре сводных показателя документов и расчётов")
+            expect(owner.locator(".document-card").count() == 2
+                   and owner.locator(".document-payment-track").count() == 1,
+                   "карточка счёта отдельно показывает прогресс оплаты, акт не маскируется под счёт")
+            expect(owner.locator(".document-payment-track").get_attribute("aria-valuenow") == "0",
+                   "неоплаченный счёт доступен вспомогательным технологиям с корректным прогрессом 0%")
             expect(owner.locator("#doc-btn").is_disabled(),
                    "повторное выставление недоступно: всё принятое уже выставлено")
             restored_price = owner.evaluate("""async () => {
