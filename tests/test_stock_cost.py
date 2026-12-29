@@ -118,19 +118,38 @@ class StockCostArithmeticTests(unittest.TestCase):
         self.assertEqual(result["total_qty_milli"], 5000)
         self.assertEqual([x["event_seq"] for x in result["history"]], [1, 2, 3, 4, 5])
 
-    def test_event_replay_rejects_negative_stock_and_duplicate_sequence(self):
-        with self.assertRaises(ValueError):
-            replay_cost_events([
-                {"id": 1, "effective_at": "2026-01-01",
-                 "qty_delta_milli": -1000, "unknown_qty_delta_milli": 0,
-                 "cost_delta_kop": -100},
-            ])
+    def test_event_replay_orders_equivalent_instants_across_timezones(self):
+        result = replay_cost_events([
+            {"id": 2, "effective_at": "2026-01-01T03:00:00+03:00",
+             "qty_delta_milli": 1000, "unknown_qty_delta_milli": 0,
+             "cost_delta_kop": 100},
+            {"id": 1, "effective_at": "2026-01-01T00:00:00Z",
+             "qty_delta_milli": 1000, "unknown_qty_delta_milli": 0,
+             "cost_delta_kop": 100},
+        ])
+        self.assertEqual([x["event_seq"] for x in result["history"]], [1, 2])
+
+    def test_event_replay_requires_timezone_aware_effective_at(self):
         with self.assertRaises(ValueError):
             replay_cost_events([
                 {"id": 1, "effective_at": "2026-01-01",
                  "qty_delta_milli": 1000, "unknown_qty_delta_milli": 0,
                  "cost_delta_kop": 100},
-                {"id": 1, "effective_at": "2026-01-02",
+            ])
+
+    def test_event_replay_rejects_negative_stock_and_duplicate_sequence(self):
+        with self.assertRaises(ValueError):
+            replay_cost_events([
+                {"id": 1, "effective_at": "2026-01-01T00:00:00Z",
+                 "qty_delta_milli": -1000, "unknown_qty_delta_milli": 0,
+                 "cost_delta_kop": -100},
+            ])
+        with self.assertRaises(ValueError):
+            replay_cost_events([
+                {"id": 1, "effective_at": "2026-01-01T00:00:00Z",
+                 "qty_delta_milli": 1000, "unknown_qty_delta_milli": 0,
+                 "cost_delta_kop": 100},
+                {"id": 1, "effective_at": "2026-01-02T00:00:00Z",
                  "qty_delta_milli": 1000, "unknown_qty_delta_milli": 0,
                  "cost_delta_kop": 100},
             ])
