@@ -1027,3 +1027,110 @@ tr:hover td { background: #fcfaf5; }
   .foreman-report-card { padding:15px; }
   .foreman-report-card .voice-box .actions .btn { min-height:44px; }
 }
+
+
+/* Project finance: grouped workflow summary with direct navigation */
+.finance-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 24px;
+}
+.finance-group {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.finance-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 28px;
+  margin: 0 0 2px;
+}
+.finance-group-heading h3 {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: -.01em;
+}
+.finance-group-index {
+  display: inline-grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 25px;
+  border-radius: 7px;
+  background: var(--surface-muted);
+  color: var(--accent-dark);
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.finance-metric {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease, transform .15s ease;
+}
+.finance-metric:hover {
+  border-color: #c9a17f;
+  background: #fffefa;
+  transform: translateY(-1px);
+}
+.finance-metric:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: 2px;
+}
+.finance-metric > span {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.finance-metric > b {
+  color: var(--deep);
+  font-size: 16px;
+  line-height: 1.25;
+  font-weight: 760;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.finance-metric > b.finance-debt { color: var(--bad); }
+.finance-metric > small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+@media (max-width: 900px) {
+  .finance-overview-grid { grid-template-columns: 1fr; gap: 9px; }
+  .finance-group { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .finance-group-heading { grid-column: 1 / -1; margin-bottom: 0; }
+}
+@media (max-width: 640px) {
+  .finance-group { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .finance-group-heading { grid-column: auto; }
+  .finance-metric { min-height: 54px; padding: 9px 10px; }
+  .finance-metric > b { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .finance-metric { transition: none; }
+}
