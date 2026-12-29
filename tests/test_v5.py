@@ -774,7 +774,7 @@ class V5Test(unittest.TestCase):
             ).fetchone())
             for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds",
                           "customer_advance_allocation_reversals", "stock_cost_events",
-                          "stock_inventory_adjustments"):
+                          "stock_inventory_adjustments", "executive_documents",\n                          "executive_document_events"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
