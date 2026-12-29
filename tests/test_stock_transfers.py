@@ -277,15 +277,19 @@ class StockTransferTests(unittest.TestCase):
                 "AND event_type='issue'", (consumed["id"],)).fetchone()
         self.assertEqual(tuple(reserved_event), (-2000, 0, -20000))
 
-        legacy_status, legacy_issue = self.owner.json(
-            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
-                "move_type": "out", "qty": "2", "issued_to_user_id": 1,
-                "request_id": "cost-legacy-issue-01",
-            })
-        self.assertEqual(legacy_status, 201, legacy_issue)
+        # Emulate a genuinely pre-ledger issue: physical movement exists,
+        # but there is deliberately no stock_cost_events source row.
         with sqlite3.connect(self.db) as db:
-            db.execute("UPDATE stock_moves SET cost_total_kop=NULL WHERE id=?", (legacy_issue["id"],))
+            cursor = db.execute(
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, "
+                "qty_milli, price_kop, comment, created_by, created_at, request_id, "
+                "issued_to_user_id, cost_total_kop) VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                (1, self.source_id, self.material_id, "out", 2000, 0,
+                 "Старая выдача до стоимостного регистра", 1,
+                 "2026-01-01T10:00:00+00:00", "cost-legacy-issue-01", 1))
+            legacy_issue_id = cursor.lastrowid
             db.commit()
+        legacy_issue = {"id": legacy_issue_id}
         return_status, returned = self.owner.json(
             "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
                 "move_type": "return", "qty": "1",
@@ -326,7 +330,7 @@ class StockTransferTests(unittest.TestCase):
                 "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
                 "FROM stock_cost_events WHERE source_type='stock_move' AND source_id=?",
                 (first["id"],)).fetchone()
-        self.assertEqual(first_row["cost_total_kop"], 0)
+        self.assertIsNone(first_row["cost_total_kop"])
         self.assertEqual(tuple(first_event), (-2000, -2000, 0))
         second_status, second = self.owner.json(
             "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
