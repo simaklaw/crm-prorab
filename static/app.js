@@ -1431,7 +1431,9 @@ async function renderStockTab(body, data) {
       const reservations = reservationData.reservations || [];
       return `
       <div class="card doc-row"><div>
-        <b>${esc(m.name)}</b> ${m.low_stock ? badge("заканчивается", "b-part") : ""}
+        <b>${esc(m.name)}</b>
+        ${m.low_stock ? badge("физический остаток низкий", "b-part") : ""}
+        ${m.available_low_stock && !m.low_stock ? badge("свободный остаток низкий", "b-part") : ""}
         <div class="muted small">Физический остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>
           · резерв: <b>${qty(m.reserved_milli || reservationData.reserved_milli || 0)} ${esc(m.unit)}</b>
           · свободно: <b>${qty(m.available_milli ?? reservationData.available_milli ?? m.balance_milli)} ${esc(m.unit)}</b>
