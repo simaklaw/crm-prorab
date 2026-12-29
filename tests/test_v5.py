@@ -630,9 +630,9 @@ class V5Test(unittest.TestCase):
         self.assertEqual(payment_list["paid_kop"], 100000)
         self.assertEqual(payment_list["debt_kop"], 0)
 
-        # Возвращать можно только незачтённый остаток; зачтённые 400 ₽ не возвращаются.
+        # После частичного сторно свободный остаток снова доступен к возврату.
         refund_body = {
-            "request_id": "advance-refund-0001", "amount": "300",
+            "request_id": "advance-refund-0001", "amount": "400",
             "refund_date": "2027-03-13", "method": "bank", "comment": "Возврат остатка",
         }
         st, refund = self.owner.json(
