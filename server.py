@@ -5261,6 +5261,89 @@ def create_stock_reservation(h, conn, pid, mid):
                                          _material_reserved(conn, material["id"]))}, status=201)
 
 
+@route("POST", r"/api/stock-reservations/(?P<rid>\d+)/consume")
+def consume_stock_reservation(h, conn, rid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    qty = qty_to_milli(body.get("qty"), "Количество")
+    if qty > MAX_QTY_MILLI:
+        raise ApiError(400, "Количество слишком большое")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    try:
+        recipient_id = int(body.get("issued_to_user_id"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Укажите получателя выдачи")
+    comment = str(body.get("comment") or "").strip()[:500]
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT sr.*, p.archived_at, m.name material_name, m.unit "
+            "FROM stock_reservations sr JOIN projects p ON p.id=sr.project_id "
+            "JOIN materials m ON m.id=sr.material_id "
+            "WHERE sr.id=? AND sr.company_id=?",
+            (int(rid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Резервирование не найдено")
+        if row["archived_at"]:
+            raise ApiError(409, "Нельзя выдавать материал с архивного объекта")
+        recipient = conn.execute(
+            "SELECT * FROM users WHERE id=? AND company_id=? AND is_active=1",
+            (recipient_id, user["company_id"])).fetchone()
+        if not recipient or recipient["role"] not in ("owner", "foreman"):
+            raise ApiError(400, "Получатель не найден среди активных сотрудников компании")
+        if recipient["role"] == "foreman":
+            project = conn.execute("SELECT * FROM projects WHERE id=?", (row["project_id"],)).fetchone()
+            _ensure_project_foreman_member(conn, user, project, recipient)
+        existing = conn.execute(
+            "SELECT * FROM stock_moves WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            same = (existing["reservation_id"] == int(rid)
+                    and existing["qty_milli"] == qty
+                    and existing["issued_to_user_id"] == recipient_id
+                    and existing["move_type"] == "out"
+                    and existing["comment"] == comment)
+            if not same:
+                raise ApiError(409, "Этот request_id уже использован для другого складского движения")
+            h.send_json({"id": existing["id"], "reservation_id": int(rid),
+                         "status": row["status"], "duplicate": True})
+            return
+        remaining = int(row["qty_milli"]) - int(row["consumed_milli"])
+        if row["status"] != "active" or remaining <= 0:
+            raise ApiError(409, "В резерве больше нет доступного количества")
+        if qty > remaining:
+            raise ApiError(400, f"Нельзя выдать больше остатка резерва: доступно {fmt_qty(remaining)} {row['unit']}")
+        if qty > _material_balance(conn, row["material_id"]):
+            raise ApiError(409, "Физический остаток меньше количества резерва; требуется сверка склада")
+        cur = conn.execute(
+            "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+            "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, reservation_id) "
+            "VALUES (?,?,?,'out',?,0,?,?,?,?,?,?)",
+            (user["company_id"], row["project_id"], row["material_id"], qty,
+             comment, user["id"], now_iso(), request_id, recipient_id, int(rid)))
+        consumed = int(row["consumed_milli"]) + qty
+        close = consumed >= int(row["qty_milli"])
+        conn.execute(
+            "UPDATE stock_reservations SET consumed_milli=?, "
+            "status=CASE WHEN ? THEN 'released' ELSE status END, "
+            "close_reason=CASE WHEN ? THEN 'consumed' ELSE close_reason END, "
+            "released_by=CASE WHEN ? THEN ? ELSE released_by END, "
+            "released_at=CASE WHEN ? THEN ? ELSE released_at END WHERE id=?",
+            (consumed, int(close), int(close), int(close), user["id"],
+             int(close), now_iso(), int(rid)))
+        log_audit(conn, user, "stock_reservation_consumed", "stock_reservation", int(rid),
+                  f"{row['material_name']}: выдано {fmt_qty(qty)} {row['unit']} "
+                  f"получателю {recipient['name']}; использовано {fmt_qty(consumed)} из {fmt_qty(row['qty_milli'])}",
+                  project_id=row["project_id"])
+    balance = _material_balance(conn, row["material_id"])
+    h.send_json({"id": cur.lastrowid, "reservation_id": int(rid),
+                 "consumed_milli": consumed, "remaining_milli": max(0, int(row["qty_milli"]) - consumed),
+                 "status": "consumed" if close else "active",
+                 "balance_milli": balance,
+                 "available_milli": max(0, balance - _material_reserved(conn, row["material_id"]))}, status=201)
+
+
 @route("POST", r"/api/stock-reservations/(?P<rid>\d+)/release")
 def release_stock_reservation(h, conn, rid):
     user = h.require_user(conn, "owner")
