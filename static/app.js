@@ -2124,24 +2124,26 @@ async function openStockMoveModal(data, mat, moveType) {
         ${(data.foremen || []).map(u => `<option value="${u.id}">${esc(u.name)} — прораб</option>`).join("")}
       </select>
     </label>` : "";
-  const ownerReturnRecipients = isOwner && openIssues.length ? `
-    <label>Чью выдачу возвращаем
-      <select name="issued_to_user_id" required>
-        ${openIssues.map(issue => `<option value="${issue.legacy ? "legacy" : issue.issued_to_user_id}">
-          ${esc(issue.recipient_name)} — доступно ${qty(issue.outstanding_milli)} ${esc(mat.unit)}
+  const returnIssueSelector = moveType === "return" && openIssues.length ? `
+    <label>Какую выдачу возвращаем?
+      <select name="return_of_move_id" required>
+        ${openIssues.map(issue => `<option value="${issue.issue_move_id}">
+          Выдача №${issue.issue_move_id} · ${esc(issue.recipient_name)} · доступно
+          ${qty(issue.outstanding_milli)} из ${qty(issue.qty_milli)} ${esc(mat.unit)}
+          · ${fmtDate(issue.issued_at)}${issue.comment ? " · " + esc(issue.comment) : ""}
         </option>`).join("")}
       </select>
     </label>` : "";
-  const foremanOwnIssue = openIssues.find(x => x.issued_to_user_id === state.me?.id);
+  const foremanReturnQty = openIssues.reduce((sum, issue) => sum + Number(issue.outstanding_milli || 0), 0);
   const noReturnBalance = moveType === "return" && openIssues.length === 0;
   const recipientHint = moveType === "out" && !isOwner
     ? `<p class="muted small">Расход будет записан на вас как получателя. Владелец сможет сверить остаток по вашей выдаче.</p>`
     : moveType === "out" && isOwner
-      ? `<p class="muted small">Выберите сотрудника, которому фактически передаётся материал. Возврат будет уменьшать именно его выдачу.</p>`
+      ? `<p class="muted small">Выберите сотрудника, которому фактически передаётся материал. Каждая выдача будет иметь собственный остаток и историю возвратов.</p>`
       : moveType === "return" && isOwner
-        ? `<p class="muted small">Возврат уменьшает только выбранную выдачу. Старые движения без получателя отмечены отдельно и доступны для сверки владельцу.</p>`
+        ? `<p class="muted small">Возврат привязывается к конкретной выдаче. Другие выдачи этого же сотрудника не изменяются.</p>`
         : moveType === "return"
-          ? `<p class="muted small">Доступно к возврату по вашим выдачам: <b>${foremanOwnIssue ? qty(foremanOwnIssue.outstanding_milli) : "0"} ${esc(mat.unit)}</b>.</p>`
+          ? `<p class="muted small">Открытых ваших выдач: <b>${openIssues.length}</b> · доступно к возврату: <b>${qty(foremanReturnQty)} ${esc(mat.unit)}</b>.</p>`
           : "";
 
   const m = openModal(`
@@ -2152,7 +2154,7 @@ async function openStockMoveModal(data, mat, moveType) {
     <div id="move-err"></div>
     <form id="move-form">
       ${moveType === "out" && isOwner ? ownerOutRecipients : ""}
-      ${moveType === "return" && isOwner ? ownerReturnRecipients : ""}
+      ${moveType === "return" ? returnIssueSelector : ""}
       <label>Количество, ${esc(mat.unit)}<input name="qty" inputmode="decimal" required ${noReturnBalance ? "disabled" : ""}></label>
       ${moveType === "in" ? `<label>Цена закупки за единицу, ₽<input name="price" inputmode="decimal" placeholder="необязательно"></label>` : ""}
       <label>Комментарий<input name="comment" placeholder="накладная, объект работ…"></label>
@@ -2168,7 +2170,9 @@ async function openStockMoveModal(data, mat, moveType) {
     try {
       await api(`/api/projects/${data.project.id}/materials/${mat.id}/moves`, { method: "POST", body: {
         request_id: requestId, move_type: moveType, qty: f.qty.value,
-        issued_to_user_id: recipientId, price: f.price ? f.price.value : undefined,
+        issued_to_user_id: moveType === "out" ? recipientId : undefined,
+        return_of_move_id: moveType === "return" ? Number(f.elements.return_of_move_id.value) : undefined,
+        price: f.price ? f.price.value : undefined,
         comment: f.comment.value } });
       closeModal(); toast("Движение проведено"); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
