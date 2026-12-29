@@ -4688,7 +4688,7 @@ def _build_m29_working_xlsx(project, company, period_start, period_end, reports,
     return output.getvalue()
 
 
-@route("GET", r"/api/projects/(?P<pid>\\d+)/m29.xlsx")
+@route("GET", r"/api/projects/(?P<pid>\d+)/m29.xlsx")
 def export_project_m29_xlsx(h, conn, pid):
     user, project = get_project_owner(conn, h, pid)
     query = parse_qs(urlparse(h.path).query)
