@@ -606,6 +606,14 @@ class V5Test(unittest.TestCase):
         self.assertEqual(reversal["paid_kop"], 30000)
         self.assertEqual(reversal["debt_kop"], 70000)
         self.assertEqual(reversal["advance_available_kop"], 40000)
+        st, invoice_history = self.owner.json("GET", f"/api/documents/{invoice['id']}/payments")
+        self.assertEqual(st, 200, invoice_history)
+        self.assertEqual(invoice_history["advance_allocated_kop"], 30000)
+        self.assertEqual(invoice_history["advance_allocations"][0]["reversed_kop"], 10000)
+        self.assertEqual(invoice_history["advance_allocations"][0]["reversals"], [{
+            "amount_kop": 10000, "reversal_date": "2027-03-12",
+            "reason": "Ошибочно указан размер зачёта",
+        }])
         st, duplicate_reversal = self.owner.json(
             "POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse", reversal_body)
         self.assertEqual(st, 200, duplicate_reversal)
