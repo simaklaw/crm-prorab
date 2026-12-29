@@ -1742,7 +1742,8 @@ async function renderStockTab(body, data) {
           · резерв: <b>${qty(m.reserved_milli || reservationData.reserved_milli || 0)} ${esc(m.unit)}</b>
           · свободно: <b>${qty(m.available_milli ?? reservationData.available_milli ?? m.balance_milli)} ${esc(m.unit)}</b>
           ${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""}</div>
-        <div class="muted small">Закуплено на ${money(m.purchased_kop || 0)}${m.transport_kop ? ` · доставка ${money(m.transport_kop)}` : ""}</div>
+        <div class="muted small">Принято закупок на ${money(m.purchased_kop || 0)}${m.transport_kop ? ` · в том числе доставка ${money(m.transport_kop)}` : ""}</div>
+        <div class="muted small">Это накопленная сумма принятых закупок, а не оценка стоимости текущего складского остатка.</div>
         ${reservations.length ? `<details class="stock-reservations"><summary>Резервы и история (${reservations.length})</summary>
           ${reservations.map(r => {
             const consumed = Math.max(0, Number(r.consumed_milli || 0));
