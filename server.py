@@ -2967,6 +2967,115 @@ def _advance_available_kop(conn, advance_id):
     return int(row["available"] or 0)
 
 
+@route("GET", r"/api/projects/(?P<pid>\\d+)/payment-ledger")
+def project_payment_ledger(h, conn, pid):
+    user = h.require_user(conn, "owner")
+    project = _customer_advance_project(conn, user, pid, allow_archived=True)
+    company_id = int(user["company_id"])
+    project_id = int(project["id"])
+    rows = []
+
+    for row in conn.execute(
+            "SELECT ip.id, ip.paid_date event_date, ip.amount_kop, ip.method, ip.comment, "
+            "d.id invoice_id, d.number invoice_number, u.name actor_name "
+            "FROM invoice_payments ip JOIN documents d ON d.id=ip.document_id "
+            "LEFT JOIN users u ON u.id=ip.created_by "
+            "WHERE ip.company_id=? AND d.company_id=? AND d.project_id=? "
+            "ORDER BY ip.paid_date, ip.id",
+            (company_id, company_id, project_id)):
+        rows.append({
+            "event_id": f"payment:{row['id']}", "event_type": "direct_payment",
+            "event_label": "Прямая оплата счёта", "event_date": row["event_date"],
+            "amount_kop": int(row["amount_kop"]), "cash_flow": True,
+            "invoice_id": int(row["invoice_id"]), "invoice_number": row["invoice_number"],
+            "advance_id": None, "method": row["method"], "comment": row["comment"],
+            "actor_name": row["actor_name"] or "",
+        })
+
+    for row in conn.execute(
+            "SELECT a.id, a.receipt_date event_date, a.amount_kop, a.method, a.comment, "
+            "a.created_by_name actor_name FROM customer_advances a "
+            "WHERE a.company_id=? AND a.project_id=? ORDER BY a.receipt_date, a.id",
+            (company_id, project_id)):
+        rows.append({
+            "event_id": f"advance:{row['id']}", "event_type": "advance_received",
+            "event_label": "Поступил аванс заказчика", "event_date": row["event_date"],
+            "amount_kop": int(row["amount_kop"]), "cash_flow": True,
+            "invoice_id": None, "invoice_number": "", "advance_id": int(row["id"]),
+            "method": row["method"], "comment": row["comment"],
+            "actor_name": row["actor_name"] or "",
+        })
+
+    for row in conn.execute(
+            "SELECT r.id, r.refund_date event_date, r.amount_kop, r.method, r.comment, "
+            "r.advance_id, r.created_by_name actor_name FROM customer_advance_refunds r "
+            "WHERE r.company_id=? AND r.project_id=? ORDER BY r.refund_date, r.id",
+            (company_id, project_id)):
+        rows.append({
+            "event_id": f"refund:{row['id']}", "event_type": "advance_refund",
+            "event_label": "Возврат аванса заказчику", "event_date": row["event_date"],
+            "amount_kop": -int(row["amount_kop"]), "cash_flow": True,
+            "invoice_id": None, "invoice_number": "", "advance_id": int(row["advance_id"]),
+            "method": row["method"], "comment": row["comment"],
+            "actor_name": row["actor_name"] or "",
+        })
+
+    for row in conn.execute(
+            "SELECT a.id, a.allocated_date event_date, a.amount_kop, a.comment, "
+            "a.advance_id, a.invoice_document_id invoice_id, d.number invoice_number, "
+            "a.created_by_name actor_name FROM customer_advance_allocations a "
+            "JOIN documents d ON d.id=a.invoice_document_id "
+            "WHERE a.company_id=? AND a.project_id=? AND d.company_id=? AND d.project_id=? "
+            "ORDER BY a.allocated_date, a.id",
+            (company_id, project_id, company_id, project_id)):
+        rows.append({
+            "event_id": f"allocation:{row['id']}", "event_type": "advance_allocation",
+            "event_label": "Зачёт аванса в счёт", "event_date": row["event_date"],
+            "amount_kop": int(row["amount_kop"]), "cash_flow": False,
+            "invoice_id": int(row["invoice_id"]), "invoice_number": row["invoice_number"],
+            "advance_id": int(row["advance_id"]), "method": "",
+            "comment": row["comment"], "actor_name": row["actor_name"] or "",
+        })
+
+    for row in conn.execute(
+            "SELECT rv.id, rv.reversal_date event_date, rv.amount_kop, rv.reason comment, "
+            "a.advance_id, a.invoice_document_id invoice_id, d.number invoice_number, "
+            "rv.created_by_name actor_name FROM customer_advance_allocation_reversals rv "
+            "JOIN customer_advance_allocations a ON a.id=rv.allocation_id "
+            "JOIN documents d ON d.id=a.invoice_document_id "
+            "WHERE rv.company_id=? AND rv.project_id=? AND a.company_id=? AND d.company_id=? "
+            "AND d.project_id=? ORDER BY rv.reversal_date, rv.id",
+            (company_id, project_id, company_id, company_id, project_id)):
+        rows.append({
+            "event_id": f"reversal:{row['id']}", "event_type": "allocation_reversal",
+            "event_label": "Сторно зачёта аванса", "event_date": row["event_date"],
+            "amount_kop": -int(row["amount_kop"]), "cash_flow": False,
+            "invoice_id": int(row["invoice_id"]), "invoice_number": row["invoice_number"],
+            "advance_id": int(row["advance_id"]), "method": "",
+            "comment": row["comment"], "actor_name": row["actor_name"] or "",
+        })
+
+    rows.sort(key=lambda item: (item["event_date"], item["event_id"]), reverse=True)
+    direct_paid = sum(r["amount_kop"] for r in rows if r["event_type"] == "direct_payment")
+    advance_received = sum(r["amount_kop"] for r in rows if r["event_type"] == "advance_received")
+    advance_refunded = -sum(r["amount_kop"] for r in rows if r["event_type"] == "advance_refund")
+    allocation_net = sum(r["amount_kop"] for r in rows
+                         if r["event_type"] in ("advance_allocation", "allocation_reversal"))
+    cash_received = direct_paid + advance_received
+    h.send_json({
+        "rows": rows,
+        "totals": {
+            "direct_paid_kop": direct_paid,
+            "advance_received_kop": advance_received,
+            "cash_received_kop": cash_received,
+            "advance_refunded_kop": advance_refunded,
+            "cash_net_kop": cash_received - advance_refunded,
+            "advance_allocated_net_kop": allocation_net,
+            "invoice_applied_kop": direct_paid + allocation_net,
+        },
+    })
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/customer-advances")
 def list_customer_advances(h, conn, pid):
     user = h.require_user(conn, "owner")
