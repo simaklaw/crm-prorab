@@ -37,7 +37,7 @@ def load_session_user(conn, token):
 
 def revoke_session(conn, token):
     """Delete one server-side session; transaction commit belongs to caller."""
-    conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+    conn.execute("DELETE FROM sessions WHERE token_hash=?", (_token_hash(token),))
 
 
 def revoke_user_sessions(conn, user_id):
