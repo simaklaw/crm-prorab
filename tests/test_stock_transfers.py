@@ -144,6 +144,14 @@ class StockTransferTests(unittest.TestCase):
                 "SELECT cost_total_kop FROM stock_moves WHERE id=?", (issue["id"],)).fetchone()
         self.assertEqual(issue_row["cost_total_kop"], 30000)
 
+        # Поздняя закупка по другой цене не должна переписать снимок уже выданной партии.
+        later_receipt_status, later_receipt = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "in", "qty": "10", "price": "200",
+                "request_id": "cost-later-receipt-01",
+            })
+        self.assertEqual(later_receipt_status, 201, later_receipt)
+
         first_status, first = self.owner.json(
             "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
                 "move_type": "return", "qty": "1.333",
