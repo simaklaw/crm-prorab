@@ -590,7 +590,7 @@ def main():
                    "аналитика закупок сравнивает фактические цены двух материалов")
 
             # Сбой необязательной аналитики не должен скрывать основные данные склада.
-            owner.route("**/api/procurement/analytics", lambda route: route.fulfill(
+            owner.route("**/api/procurement/analytics**", lambda route: route.fulfill(
                 status=503, content_type="application/json", body='{"error":"E2E: analytics unavailable"}'))
             owner.click('[data-tab="tasks"]')
             owner.click('[data-tab="stock"]')
@@ -599,7 +599,7 @@ def main():
                    "остатки материалов доступны при недоступности общей аналитики закупок")
             expect("сравнение закупочных цен" in owner.locator("#tab-body").inner_text(),
                    "интерфейс сообщает о недоступности необязательной аналитики")
-            owner.unroute("**/api/procurement/analytics")
+            owner.unroute("**/api/procurement/analytics**")
             owner.click('[data-tab="tasks"]')
             owner.click('[data-tab="stock"]')
             owner.wait_for_selector(".stock-material-row")
