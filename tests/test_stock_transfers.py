@@ -429,5 +429,110 @@ class StockTransferTests(unittest.TestCase):
 
 
 
+    def test_return_is_limited_to_the_selected_issue_and_is_idempotent(self):
+        path = f"/api/projects/{self.source_id}/materials/{self.material_id}/moves"
+        first_status, first_issue = self.owner.json("POST", path, {
+            "move_type": "out", "qty": "4", "issued_to_user_id": 2,
+            "request_id": "issue-return-first-01", "comment": "Первая выдача",
+        })
+        second_status, second_issue = self.owner.json("POST", path, {
+            "move_type": "out", "qty": "3", "issued_to_user_id": 2,
+            "request_id": "issue-return-second-01", "comment": "Вторая выдача",
+        })
+        self.assertEqual(first_status, 201, first_issue)
+        self.assertEqual(second_status, 201, second_issue)
+
+        body = {
+            "move_type": "return", "qty": "3",
+            "return_of_move_id": first_issue["id"],
+            "request_id": "return-first-issue-01", "comment": "Часть первой выдачи",
+        }
+        returned_status, returned = self.owner.json("POST", path, body)
+        self.assertEqual(returned_status, 201, returned)
+        self.assertEqual(returned["return_of_move_id"], first_issue["id"])
+        duplicate_status, duplicate = self.owner.json("POST", path, body)
+        self.assertEqual(duplicate_status, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+
+        conflict = self.owner.json("POST", path, {
+            **body, "return_of_move_id": second_issue["id"],
+        })
+        self.assertEqual(conflict[0], 409, conflict)
+        over_return = self.owner.json("POST", path, {
+            "move_type": "return", "qty": "2",
+            "return_of_move_id": first_issue["id"],
+            "request_id": "return-first-over-01",
+        })
+        self.assertEqual(over_return[0], 400, over_return)
+
+        status, movements = self.owner.json(
+            "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves")
+        self.assertEqual(status, 200, movements)
+        by_issue = {row["issue_move_id"]: row for row in movements["open_issues"]}
+        self.assertEqual(by_issue[first_issue["id"]]["outstanding_milli"], 1000)
+        self.assertEqual(by_issue[first_issue["id"]]["returned_milli"], 3000)
+        self.assertEqual(by_issue[second_issue["id"]]["outstanding_milli"], 3000)
+        returned_move = next(row for row in movements["moves"] if row["id"] == returned["id"])
+        self.assertEqual(returned_move["return_of_move_id"], first_issue["id"])
+
+    def test_legacy_aggregate_return_is_allocated_fifo_and_foreman_cannot_return_other_issue(self):
+        path = f"/api/projects/{self.source_id}/materials/{self.material_id}/moves"
+        first_status, first_issue = self.owner.json("POST", path, {
+            "move_type": "out", "qty": "2", "issued_to_user_id": 2,
+            "request_id": "legacy-fifo-issue-01",
+        })
+        second_status, second_issue = self.owner.json("POST", path, {
+            "move_type": "out", "qty": "3", "issued_to_user_id": 2,
+            "request_id": "legacy-fifo-issue-02",
+        })
+        self.assertEqual(first_status, 201, first_issue)
+        self.assertEqual(second_status, 201, second_issue)
+        legacy_status, legacy_return = self.owner.json("POST", path, {
+            "move_type": "return", "qty": "4", "issued_to_user_id": 2,
+            "request_id": "legacy-fifo-return-01",
+        })
+        self.assertEqual(legacy_status, 201, legacy_return)
+        status, movements = self.owner.json(
+            "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves")
+        self.assertEqual(status, 200, movements)
+        self.assertEqual(
+            [(row["issue_move_id"], row["outstanding_milli"]) for row in movements["open_issues"]],
+            [(second_issue["id"], 1000)],
+        )
+
+        assigned = self.owner.json("POST", f"/api/projects/{self.source_id}/members", {"user_id": 2})
+        self.assertIn(assigned[0], (200, 201), assigned)
+        owner_issue_status, owner_issue = self.owner.json("POST", path, {
+            "move_type": "out", "qty": "1", "issued_to_user_id": 1,
+            "request_id": "foreman-return-guard-01",
+        })
+        self.assertEqual(owner_issue_status, 201, owner_issue)
+        forbidden = self.foreman.json("POST", path, {
+            "move_type": "return", "qty": "1",
+            "return_of_move_id": owner_issue["id"],
+            "request_id": "foreman-return-other-01",
+        })
+        self.assertEqual(forbidden[0], 403, forbidden)
+
+        foreign_material_status, foreign_material = self.owner.json(
+            "POST", f"/api/projects/{self.destination_id}/materials", {
+                "name": "Чужой материал", "unit": "шт",
+            })
+        self.assertEqual(foreign_material_status, 201, foreign_material)
+        foreign_issue_status, foreign_issue = self.owner.json("POST",
+            f"/api/projects/{self.destination_id}/materials/{foreign_material['id']}/moves", {
+                "move_type": "out", "qty": "1", "issued_to_user_id": 2,
+                "request_id": "foreign-return-issue-01",
+            })
+        self.assertEqual(foreign_issue_status, 201, foreign_issue)
+        foreign_return = self.owner.json("POST", path, {
+            "move_type": "return", "qty": "1",
+            "return_of_move_id": foreign_issue["id"],
+            "request_id": "foreign-return-guard-01",
+        })
+        self.assertEqual(foreign_return[0], 404, foreign_return)
+
+
+
 if __name__ == "__main__":
     unittest.main()
