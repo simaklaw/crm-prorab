@@ -431,17 +431,21 @@ class V5Test(unittest.TestCase):
             rows = conn.execute(
                 "SELECT version, name FROM schema_migrations ORDER BY version").fetchall()
             self.assertEqual([(row["version"], row["name"]) for row in rows],
-                             [(1, "legacy_schema_baseline"), (2, "project_expenses_ledger")])
+                             [(1, "legacy_schema_baseline"), (2, "project_expenses_ledger"), (3, "customer_advance_ledger")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
+            for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds"):
+                self.assertIsNotNone(conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone())
 
             # Повторный запуск не добавляет повторные записи и не меняет даты применения.
             applied_at = conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 2)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 3)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
@@ -454,6 +458,125 @@ class V5Test(unittest.TestCase):
                 server.apply_schema_migrations(conn)
         finally:
             conn.close()
+
+
+
+    def test_customer_advance_receipt_allocation_refund_and_invoice_reconciliation(self):
+        report_id, doc_ids, docs = self._accepted_report_and_docs("advance-ledger")
+        invoice = next(d for d in docs if d["kind"] == "invoice")
+        self.assertEqual(invoice["total_kop"], 100000)
+
+        receipt_body = {
+            "request_id": "advance-receipt-0001", "amount": "700",
+            "receipt_date": "2027-03-10", "method": "bank", "comment": "Аванс по договору",
+        }
+        st, receipt = self.owner.json("POST", "/api/projects/1/customer-advances", receipt_body)
+        self.assertEqual(st, 201, receipt)
+        advance_id = receipt["id"]
+        self.assertEqual(receipt["available_kop"], 70000)
+
+        # Потерянный ответ не должен создавать повторное поступление.
+        st, duplicate = self.owner.json("POST", "/api/projects/1/customer-advances", receipt_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        st, conflict = self.owner.json("POST", "/api/projects/1/customer-advances", {
+            **receipt_body, "amount": "701"})
+        self.assertEqual(st, 409, conflict)
+
+        st, ledger = self.owner.json("GET", "/api/projects/1/customer-advances")
+        self.assertEqual(st, 200, ledger)
+        self.assertEqual(ledger["received_total_kop"], 70000)
+        self.assertEqual(ledger["available_total_kop"], 70000)
+
+        allocation_body = {
+            "request_id": "advance-alloc-0001", "invoice_document_id": invoice["id"],
+            "amount": "400", "allocated_date": "2027-03-11", "comment": "Частичный зачёт",
+        }
+        st, allocation = self.owner.json(
+            "POST", f"/api/customer-advances/{advance_id}/allocations", allocation_body)
+        self.assertEqual(st, 201, allocation)
+        self.assertEqual(allocation["paid_kop"], 40000)
+        self.assertEqual(allocation["debt_kop"], 60000)
+        self.assertEqual(allocation["advance_available_kop"], 30000)
+
+        st, duplicate_allocation = self.owner.json(
+            "POST", f"/api/customer-advances/{advance_id}/allocations", allocation_body)
+        self.assertEqual(st, 200, duplicate_allocation)
+        self.assertTrue(duplicate_allocation["idempotent"])
+        st, conflict_allocation = self.owner.json(
+            "POST", f"/api/customer-advances/{advance_id}/allocations", {
+                **allocation_body, "amount": "401"})
+        self.assertEqual(st, 409, conflict_allocation)
+
+        # Обычный платёж учитывает уже зачтённый аванс и не допускает переплату.
+        st, payment = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "request_id": "advance-direct-pay-01", "amount": "600",
+            "paid_date": "2027-03-12", "method": "bank"})
+        self.assertEqual(st, 201, payment)
+        self.assertEqual(payment["paid_kop"], 100000)
+        self.assertEqual(payment["debt_kop"], 0)
+        st, overpay = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
+            "request_id": "advance-direct-pay-02", "amount": "0.01",
+            "paid_date": "2027-03-12", "method": "bank"})
+        self.assertEqual(st, 400, overpay)
+
+        st, payment_list = self.owner.json("GET", f"/api/documents/{invoice['id']}/payments")
+        self.assertEqual(st, 200, payment_list)
+        self.assertEqual(payment_list["direct_paid_kop"], 60000)
+        self.assertEqual(payment_list["advance_allocated_kop"], 40000)
+        self.assertEqual(payment_list["paid_kop"], 100000)
+        self.assertEqual(payment_list["debt_kop"], 0)
+
+        # Возвращать можно только незачтённый остаток; зачтённые 400 ₽ не возвращаются.
+        refund_body = {
+            "request_id": "advance-refund-0001", "amount": "300",
+            "refund_date": "2027-03-13", "method": "bank", "comment": "Возврат остатка",
+        }
+        st, refund = self.owner.json(
+            "POST", f"/api/customer-advances/{advance_id}/refunds", refund_body)
+        self.assertEqual(st, 201, refund)
+        self.assertEqual(refund["available_kop"], 0)
+        st, excess_refund = self.owner.json(
+            "POST", f"/api/customer-advances/{advance_id}/refunds", {
+                **refund_body, "request_id": "advance-refund-0002", "amount": "0.01"})
+        self.assertEqual(st, 400, excess_refund)
+
+        st, ledger = self.owner.json("GET", "/api/projects/1/customer-advances")
+        self.assertEqual(st, 200, ledger)
+        self.assertEqual(ledger["received_total_kop"], 70000)
+        self.assertEqual(ledger["allocated_total_kop"], 40000)
+        self.assertEqual(ledger["refunded_total_kop"], 30000)
+        self.assertEqual(ledger["available_total_kop"], 0)
+
+        st, project = self.owner.json("GET", "/api/projects/1")
+        self.assertEqual(st, 200, project)
+        self.assertEqual(project["paid_kop"], 100000)
+        self.assertEqual(project["debt_kop"], 0)
+
+        # Аванс не становится прямой оплатой: это отдельный регистр и отдельный зачёт.
+        db = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM invoice_payments WHERE document_id=?", (invoice["id"],)
+            ).fetchone()[0], 1)
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM customer_advance_allocations WHERE invoice_document_id=?",
+                (invoice["id"],)).fetchone()[0], 1)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM customer_advances WHERE id=?", (advance_id,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE customer_advance_allocations SET amount_kop=1 WHERE advance_id=?",
+                           (advance_id,))
+            db.rollback()
+        finally:
+            db.close()
+
+        # Ни гость, ни прораб не могут управлять авансами.
+        st, _ = self.foreman.json("GET", "/api/projects/1/customer-advances")
+        self.assertEqual(st, 403)
+        st, _ = self.foreman.json("POST", "/api/projects/1/customer-advances", {
+            "request_id": "advance-foreman-01", "amount": "1", "receipt_date": "2027-03-10"})
+        self.assertEqual(st, 403)
 
     def test_doc_batch_fingerprint_migration_preserves_existing_batches(self):
         # Имитируем базу предыдущей версии: doc_batches существует, но нового
