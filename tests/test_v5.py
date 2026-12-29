@@ -431,11 +431,14 @@ class V5Test(unittest.TestCase):
             rows = conn.execute(
                 "SELECT version, name FROM schema_migrations ORDER BY version").fetchall()
             self.assertEqual([(row["version"], row["name"]) for row in rows],
-                             [(1, "legacy_schema_baseline"), (2, "project_expenses_ledger"), (3, "customer_advance_ledger")])
+                             [(1, "legacy_schema_baseline"), (2, "project_expenses_ledger"),
+                              (3, "customer_advance_ledger"),
+                              (4, "customer_advance_allocation_reversals")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
-            for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds"):
+            for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds",
+                          "customer_advance_allocation_reversals"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
@@ -445,7 +448,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 3)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 4)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
@@ -554,9 +557,42 @@ class V5Test(unittest.TestCase):
                 **allocation_body, "amount": "401"})
         self.assertEqual(st, 409, conflict_allocation)
 
-        # Обычный платёж учитывает уже зачтённый аванс и не допускает переплату.
+        # Сторно может быть частичным; исходный зачёт остаётся неизменным.
+        reversal_body = {
+            "request_id": "advance-reversal-0001", "amount": "100",
+            "reversal_date": "2027-03-12", "reason": "Ошибочно указан размер зачёта",
+        }
+        st, reversal = self.owner.json(
+            "POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse", reversal_body)
+        self.assertEqual(st, 201, reversal)
+        self.assertEqual(reversal["paid_kop"], 30000)
+        self.assertEqual(reversal["debt_kop"], 70000)
+        self.assertEqual(reversal["advance_available_kop"], 40000)
+        st, duplicate_reversal = self.owner.json(
+            "POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse", reversal_body)
+        self.assertEqual(st, 200, duplicate_reversal)
+        self.assertTrue(duplicate_reversal["idempotent"])
+        st, conflict_reversal = self.owner.json(
+            "POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse",
+            {**reversal_body, "amount": "101"})
+        self.assertEqual(st, 409, conflict_reversal)
+        st, excessive_reversal = self.owner.json(
+            "POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse", {
+                **reversal_body, "request_id": "advance-reversal-0002", "amount": "301"})
+        self.assertEqual(st, 400, excessive_reversal)
+        st, ledger_after_reversal = self.owner.json("GET", "/api/projects/1/customer-advances")
+        self.assertEqual(st, 200, ledger_after_reversal)
+        self.assertEqual(ledger_after_reversal["allocated_total_kop"], 30000)
+        self.assertEqual(len(ledger_after_reversal["allocation_reversals"]), 1)
+        self.assertEqual(ledger_after_reversal["allocations"][0]["amount_kop"], 40000)
+        self.assertEqual(ledger_after_reversal["allocations"][0]["net_amount_kop"], 30000)
+        st, immutable = self.owner.json("POST", f"/api/customer-advance-allocations/{allocation['id']}/reverse", {
+            **reversal_body, "request_id": "advance-reversal-0003", "amount": "1", "reason": ""})
+        self.assertEqual(st, 400, immutable)
+
+        # Обычный платёж учитывает только чистый зачёт после сторно.
         st, payment = self.owner.json("POST", f"/api/documents/{invoice['id']}/payments", {
-            "request_id": "advance-direct-pay-01", "amount": "600",
+            "request_id": "advance-direct-pay-01", "amount": "700",
             "paid_date": "2027-03-12", "method": "bank"})
         self.assertEqual(st, 201, payment)
         self.assertEqual(payment["paid_kop"], 100000)
@@ -568,8 +604,9 @@ class V5Test(unittest.TestCase):
 
         st, payment_list = self.owner.json("GET", f"/api/documents/{invoice['id']}/payments")
         self.assertEqual(st, 200, payment_list)
-        self.assertEqual(payment_list["direct_paid_kop"], 60000)
-        self.assertEqual(payment_list["advance_allocated_kop"], 40000)
+        self.assertEqual(payment_list["direct_paid_kop"], 70000)
+        self.assertEqual(payment_list["advance_allocated_kop"], 30000)
+        self.assertEqual(payment_list["advance_allocations"][0]["reversed_kop"], 10000)
         self.assertEqual(payment_list["paid_kop"], 100000)
         self.assertEqual(payment_list["debt_kop"], 0)
 
