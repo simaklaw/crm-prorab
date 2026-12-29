@@ -81,6 +81,18 @@ class StockCostArithmeticTests(unittest.TestCase):
         self.assertEqual(first["unknown_qty_milli"] + second["unknown_qty_milli"], 2000)
         self.assertEqual(first["known_qty_milli"] + second["known_qty_milli"], 1000)
 
+    def test_partial_return_rejects_inconsistent_previous_cost_history(self):
+        with self.assertRaises(ValueError):
+            allocate_return_cost(
+                issue_qty_milli=3000, issue_unknown_qty_milli=2000,
+                issue_known_qty_milli=1000, issue_cost_kop=10001,
+                already_returned_qty_milli=1000,
+                already_returned_unknown_qty_milli=667,
+                already_returned_known_qty_milli=333,
+                already_returned_cost_kop=3331,
+                return_qty_milli=1000,
+            )
+
     def test_rejects_issue_overdraw_and_return_overdraw(self):
         with self.assertRaises(ValueError):
             issue_cost_split(1000, 100, 0, 1001)
