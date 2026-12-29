@@ -3153,8 +3153,8 @@ def upload_executive_document_attachment(h, conn, did):
             "uploaded_at": now_iso()
         }
         attachments.append(attachment)
-        conn.execute("UPDATE executive_documents SET attachments_json=?, updated_at=? WHERE id=?",
-                     (json.dumps(attachments, ensure_ascii=False), now_iso(), current["id"]))
+        conn.execute("UPDATE executive_documents SET attachments_json=? WHERE id=?",
+                     (json.dumps(attachments, ensure_ascii=False), current["id"]))
         conn.execute(
             "INSERT INTO executive_document_events (company_id, project_id, document_id, event, details, actor_id, actor_name, created_at) "
             "VALUES (?,?,?,'attachment_added',?,?,?,?)",
