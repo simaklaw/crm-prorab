@@ -902,7 +902,7 @@ def main():
                                          "available": 0, "paid": 50000, "debt": 4990000},
                    "аванс разделён на зачёт и возврат, счёт погашен ровно на сумму зачёта")
             owner.click('[data-tab="docs"]')
-            owner.wait_for_selector(".doc-row")
+            owner.wait_for_selector("a[href*='/print']")
 
             # --- печать каждого документа отдельно ---
             hrefs = owner.eval_on_selector_all(".doc-row a[href*='/print']", "els => els.map(e => e.getAttribute('href'))")
