@@ -521,6 +521,21 @@ class V5Test(unittest.TestCase):
                     "VALUES (1, 1, 1, 'receipt', 1000, 1500, NULL, '2026-01-02', '2026-01-03', "
                     "'invalid', 2, 'migration-test-invalid')"
                 )
+            adjustment_id = conn.execute(
+                "INSERT INTO stock_inventory_adjustments "
+                "(company_id, project_id, material_id, balance_before_milli, counted_qty_milli, "
+                "qty_delta_milli, known_cost_delta_kop, unknown_qty_delta_milli, reason, request_id, "
+                "request_fingerprint, actor_id, actor_name_snapshot, created_at) "
+                "VALUES (1, 1, 1, 0, 1000, 1000, NULL, 1000, 'migration test', "
+                "'migration-inventory-01', 'fingerprint', 1, 'Owner', '2026-01-03T00:00:00Z')"
+            ).lastrowid
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE stock_inventory_adjustments SET reason='changed' WHERE id=?",
+                    (adjustment_id,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "DELETE FROM stock_inventory_adjustments WHERE id=?", (adjustment_id,))
 
             # Повторный запуск не добавляет повторные записи и не меняет даты применения.
             applied_at = conn.execute(
