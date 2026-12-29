@@ -1857,6 +1857,7 @@ function renderConstructionJournalWorkspace(body, data) {
             </details>
           </div>
           <div class="actions doc-actions">
+            <a class="btn btn-ghost btn-sm" href="/api/construction-journals/${j.id}/print" target="_blank" rel="noopener">Печатная форма</a>
             ${j.status === "active" ? `
               <button class="btn btn-ghost btn-sm" data-journal-entry="1" data-journal-id="${j.id}">Персонал · раздел 1</button>
               <button class="btn btn-ghost btn-sm" data-journal-entry="3" data-journal-id="${j.id}">Работы · раздел 3</button>

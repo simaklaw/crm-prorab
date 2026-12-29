@@ -595,6 +595,30 @@ class V5Test(unittest.TestCase):
             f"/api/construction-journals/{journal['id']}/title",
             {**title_body, "request_id": "titleclosed-" + suffix, "expected_version": 2})
         self.assertEqual(st, 409, error)
+
+        # Печатная форма: полный журнал, история титула и явная отметка
+        # рабочего режима; посторонний прораб доступ не получает.
+        st, raw, headers = self.owner.raw(
+            "GET", f"/api/construction-journals/{journal['id']}/print")
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", headers.get("Content-Type", ""))
+        printed = raw.decode("utf-8")
+        self.assertIn("Рабочая форма CRM; не является электронным журналом XML", printed)
+        self.assertIn("Общий журнал работ № " + payload["journal_number"], printed)
+        self.assertIn("Журнал сварочных работ", printed)
+        self.assertIn("Армирование фундаментной плиты", printed)
+        self.assertIn(executive_document["doc_number"], printed)
+        self.assertIn("Уточнён номер разрешения", printed)
+        self.assertIn("Журнал закрыт", printed)
+        self.assertIn("Работы завершены", printed)
+        self.assertNotIn("<script", printed.lower())
+        st, _, _ = outsider.raw(
+            "GET", f"/api/construction-journals/{journal['id']}/print")
+        self.assertEqual(st, 404)
+        st, raw, _ = self.foreman.raw(
+            "GET", f"/api/construction-journals/{journal['id']}/print")
+        self.assertEqual(st, 200)
+        self.assertIn("Армирование фундаментной плиты", raw.decode("utf-8"))
         conn = sqlite3.connect(self.db)
         try:
             with self.assertRaises(sqlite3.IntegrityError):

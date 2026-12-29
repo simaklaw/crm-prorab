@@ -3258,6 +3258,183 @@ def _construction_journal_payload(row, conn):
     return data
 
 
+@route("GET", r"/api/construction-journals/(?P<jid>\d+)/print")
+def print_construction_journal(h, conn, jid):
+    user = h.require_user(conn)
+    journal = _construction_journal_row(conn, user, jid)
+    project = _change_order_project(conn, user, journal["project_id"], allow_foreman=True)
+    payload = _construction_journal_payload(journal, conn)
+    versions = conn.execute(
+        "SELECT version, change_summary, actor_name, created_at FROM construction_journal_title_versions "
+        "WHERE company_id=? AND journal_id=? ORDER BY version",
+        (user["company_id"], journal["id"])).fetchall()
+    h.send_html(_render_construction_journal_print(payload, project, versions))
+
+
+def _render_construction_journal_print(data, project, title_versions):
+    def e(value):
+        return html.escape("" if value is None else str(value))
+    construction_labels = {
+        "construction": "Строительство",
+        "reconstruction": "Реконструкция",
+        "capital_repair": "Капитальный ремонт",
+    }
+    party_labels = {
+        "developer": "Застройщик / технический заказчик",
+        "technical_customer": "Технический заказчик",
+        "operating_entity": "Лицо, ответственное за эксплуатацию",
+        "regional_operator": "Региональный оператор",
+        "design_organization": "Лицо, осуществляющее подготовку проектной документации",
+        "construction_organization": "Лицо, осуществляющее строительство",
+    }
+    field_labels = {
+        "organization": "Организация",
+        "person_name": "ФИО специалиста",
+        "position": "Должность",
+        "work_type": "Вид работ",
+        "start_date": "Дата начала",
+        "end_date": "Дата окончания",
+        "journal_name": "Специальный журнал",
+        "issued_date": "Дата выдачи",
+        "representative": "Представитель, ведущий журнал",
+        "representative_position": "Должность представителя",
+        "handover_date": "Дата передачи",
+        "receiver_organization": "Организация получателя",
+        "receiver": "Получатель",
+        "receiver_position": "Должность получателя",
+        "handover_basis": "Основание передачи",
+        "link_or_file": "Ссылка или файл спецжурнала",
+        "conditions": "Условия производства работ",
+        "work_name": "Наименование и описание работ",
+        "work_location": "Место работ",
+        "method": "Методы выполнения",
+        "materials": "Материалы, изделия и конструкции",
+        "tests": "Испытания и опробования",
+        "document_name": "Наименование документа",
+        "document_number": "Номер документа",
+        "document_date": "Дата подписания",
+        "signers": "Должности и ФИО подписантов",
+        "confirmed_signed": "Подписание документа подтверждено пользователем",
+        "executive_document_id": "Документ в реестре CRM №",
+        "executive_document_type": "Тип документа в реестре CRM",
+        "executive_document_version": "Редакция документа в реестре CRM",
+        "executive_document_signers_snapshot": "Подписанты из карточки документа CRM",
+        "executive_document_attachments_count": "Приложений в карточке документа CRM",
+    }
+    section_titles = {
+        1: "Раздел 1. Список инженерно-технического персонала лица, осуществляющего строительство",
+        2: "Раздел 2. Перечень специальных журналов и журналов авторского надзора",
+        3: "Раздел 3. Сведения о выполнении работ",
+        5: "Раздел 5. Перечень исполнительной документации",
+    }
+
+    def fmt_value(value):
+        if value is True:
+            return "да"
+        if value is False or value is None:
+            return ""
+        return str(value)
+
+    def party_rows():
+        rows = []
+        for key, label in party_labels.items():
+            party = (data.get("parties") or {}).get(key) or {}
+            values = [str(party.get(field) or "").strip() for field in
+                      ("organization", "representative", "position", "authority")]
+            if any(values):
+                rows.append(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                        e(label), e(values[0]), e(values[1]), e(values[2]), e(values[3])))
+        return "".join(rows) or "<tr><td colspan='5'>Сведения о сторонах не заполнены.</td></tr>"
+
+    def entry_rows(section_no):
+        rows = []
+        for entry in data.get("entries", []):
+            if entry.get("section_no") != section_no:
+                continue
+            details = []
+            for key, value in (entry.get("payload") or {}).items():
+                text = fmt_value(value).strip()
+                if text:
+                    details.append(f"<div><b>{e(field_labels.get(key, key))}:</b> {e(text)}</div>")
+            correction = ""
+            if entry.get("correction_of_id"):
+                correction = (f"<div><b>Исправление записи № {e(entry.get('correction_of_id'))}.</b> "
+                              f"Причина: {e(entry.get('correction_reason') or 'не указана')}</div>")
+            rows.append(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}{}</td></tr>".format(
+                    e(entry.get("id", "")),
+                    e(entry.get("entry_date", "")),
+                    e(entry.get("created_by_name") or ""),
+                    "".join(details) or "—",
+                    correction))
+        return "".join(rows) or "<tr><td colspan='4'>Записей в разделе пока нет.</td></tr>"
+
+    def section_block(section_no):
+        return f"""<h2>{e(section_titles[section_no])}</h2>
+<table><thead><tr><th>№ записи</th><th>Дата события</th><th>Внёс запись</th><th>Сведения записи</th></tr></thead>
+<tbody>{entry_rows(section_no)}</tbody></table>"""
+
+    version_rows = "".join(
+        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+            e(str(row["version"])), e(row["created_at"][:10]), e(row["actor_name"] or ""), e(row["change_summary"] or ""))
+        for row in title_versions) or "<tr><td colspan='4'>История титульных сведений не ведётся.</td></tr>"
+    status_text = "Журнал закрыт" if data.get("status") == "closed" else "Журнал ведётся"
+    closure = ""
+    if data.get("closed_at"):
+        closure = (f"<p><b>Фактическое окончание работ:</b> {e(data.get('actual_end_date') or 'не указано')}; "
+                   f"<b>закрыт:</b> {e(data.get('closed_at')[:10])}"
+                   f"{' пользователем ' + e(data.get('closed_by_name')) if data.get('closed_by_name') else ''}.</p>"
+                   f"<p><b>Основание закрытия:</b> {e(data.get('close_reason') or 'не указано')}</p>")
+    return f"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Общий журнал работ № {e(data.get('journal_number') or '')} — рабочая печатная форма</title>
+<style>
+ body {{ font-family: Georgia, 'Times New Roman', serif; color:#111; margin:24px; }}
+ .sheet {{ max-width: 980px; margin: 0 auto; }}
+ h1 {{ font-size: 22px; margin: 0 0 6px; }}
+ h2 {{ font-size: 17px; margin: 28px 0 8px; }}
+ .warning {{ border:2px solid #8a3324; color:#8a3324; padding:10px 12px; font-weight:bold; margin:14px 0; }}
+ .meta {{ color:#333; margin-bottom:12px; }}
+ table {{ border-collapse: collapse; width: 100%; margin: 8px 0 14px; }}
+ th, td {{ border: 1px solid #444; padding: 7px 8px; font-size: 13px; text-align:left; vertical-align:top; }}
+ th {{ background:#f2f2f2; }}
+ .toolbar {{ max-width:980px; margin: 0 auto 16px; }}
+ button {{ font-size:15px; padding:8px 18px; cursor:pointer; }}
+ @page {{ size: A4 landscape; margin: 12mm; }}
+ @media print {{ .toolbar {{ display:none; }} body {{ margin: 0; }} .sheet {{ max-width:none; }} }}
+</style></head><body>
+<div class="toolbar"><button onclick="window.print()">Печать</button>
+<span style="color:#555"> Печатная форма открывается отдельно от интерфейса.</span></div>
+<div class="sheet">
+<h1>Общий журнал работ № {e(data.get('journal_number') or '')}</h1>
+<div class="warning">Рабочая форма CRM; не является электронным журналом XML и не подтверждает подписи. Соответствие приказу Минстроя России № 1026/пр в электронной форме не заявляется.</div>
+<div class="meta"><b>Объект:</b> «{e(project['name'])}»{', ' + e(project['address']) if project['address'] else ''}<br>
+<b>Вид работ:</b> {e(construction_labels.get(data.get('construction_type'), data.get('construction_type') or ''))} ·
+<b>начало:</b> {e(data.get('start_date') or 'не указано')} ·
+<b>окончание по титулу:</b> {e(data.get('end_date') or 'не указано')}<br>
+<b>Разрешение на строительство:</b> {e(data.get('permit_number') or 'не указано')}
+{(' от ' + e(data.get('permit_date'))) if data.get('permit_date') else ''} ·
+<b>редакция титульных сведений:</b> {e(str(data.get('title_version') or 1))} ·
+<b>статус:</b> {e(status_text)}<br>
+<b>Режим CRM:</b> {e(data.get('mode_label') or 'Рабочий реестр / бумажная заготовка')}</div>
+{closure}
+<h2>Титульные сведения о сторонах строительства</h2>
+<table><thead><tr><th>Сторона</th><th>Организация</th><th>Представитель</th><th>Должность</th><th>Основание полномочий</th></tr></thead>
+<tbody>{party_rows()}</tbody></table>
+<h2>История титульных сведений</h2>
+<table><thead><tr><th>Редакция</th><th>Дата</th><th>Автор</th><th>Основание изменения</th></tr></thead>
+<tbody>{version_rows}</tbody></table>
+{section_block(1)}
+{section_block(2)}
+{section_block(3)}
+{section_block(5)}
+<p><b>Разделы 4 и 6</b> в этой рабочей форме не заполняются: раздел 4 требует подтверждённых полномочий представителя заказчика по строительному контролю, раздел 6 — полномочий должностного лица органа государственного строительного надзора.</p>
+<p>Записи являются append-only: исправление оформляется новой записью со ссылкой на исходную и причиной. Дата события может отличаться от даты внесения записи в CRM.</p>
+</div></body></html>"""
+
+
 def _journal_text(payload, key, label, limit=4000, required=False):
     value = str(payload.get(key) or "").strip()
     if required and not value:
