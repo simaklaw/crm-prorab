@@ -1,4 +1,5 @@
 """Unit tests for SQLite-backed authentication session operations."""
+import hashlib
 import sqlite3
 import unittest
 
@@ -23,7 +24,7 @@ class AuthSessionStorageTests(unittest.TestCase):
                 company_id INTEGER NOT NULL
             );
             CREATE TABLE sessions (
-                token TEXT PRIMARY KEY,
+                token_hash TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL REFERENCES users(id),
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL DEFAULT ''
@@ -42,6 +43,9 @@ class AuthSessionStorageTests(unittest.TestCase):
         self.assertEqual(user["id"], 1)
         self.assertEqual(user["username"], "owner")
         self.assertEqual(user["session_expires_at"], "2999-01-01T00:00:00+00:00")
+        stored = self.conn.execute("SELECT token_hash FROM sessions").fetchone()[0]
+        self.assertEqual(stored, hashlib.sha256(b"token-valid").hexdigest())
+        self.assertNotEqual(stored, "token-valid")
 
     def test_expired_session_is_deleted_and_committed(self):
         create_session(self.conn, 1, "token-expired", "2000-01-01T00:00:00+00:00",
@@ -50,7 +54,7 @@ class AuthSessionStorageTests(unittest.TestCase):
         self.assertIsNone(load_session_user(self.conn, "token-expired"))
         # The helper commits expiry cleanup before returning.
         self.assertEqual(self.conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE token='token-expired'"
+            "SELECT COUNT(*) FROM sessions WHERE token_hash=?", (hashlib.sha256(b"token-expired").hexdigest(),)
         ).fetchone()[0], 0)
 
     def test_missing_session_returns_none(self):
