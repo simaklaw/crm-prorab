@@ -1944,6 +1944,11 @@ class V5Test(unittest.TestCase):
         task_row = next(x for x in task_data["tasks"] if x["id"] == task["id"])
         self.assertEqual(task_row["material_norms"][0]["qty_per_unit_milli"], 2500)
 
+        # Фиксация расхода в отчёте — аналитический факт, а не второе складское списание.
+        ledger_status, ledger_before = self.owner.json(
+            "GET", f"/api/projects/1/materials/{material['id']}/cost-ledger")
+        self.assertEqual(ledger_status, 200, ledger_before)
+
         payload = {
             "task_id": task["id"], "qty": "10", "comment": "фактический расход",
             "work_date": "2026-12-29", "request_id": "r-mat-" + suffix,
@@ -1952,6 +1957,13 @@ class V5Test(unittest.TestCase):
         st, report = self.foreman.json("POST", "/api/reports", payload)
         self.assertIn(st, (200, 201), report)
         self.assertFalse(report.get("idempotent", False))
+
+        ledger_status, ledger_after = self.owner.json(
+            "GET", f"/api/projects/1/materials/{material['id']}/cost-ledger")
+        self.assertEqual(ledger_status, 200, ledger_after)
+        self.assertEqual(ledger_after["physical_balance_milli"], ledger_before["physical_balance_milli"])
+        self.assertEqual(ledger_after["ledger_balance_milli"], ledger_before["ledger_balance_milli"])
+        self.assertEqual(len(ledger_after["events"]), len(ledger_before["events"]))
 
         # Норма фиксируется на дату сдачи отчёта и не переписывается поздним изменением справочника.
         st, changed = self.owner.json("POST", norm_path, {
