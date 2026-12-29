@@ -3033,6 +3033,7 @@ async function renderForeman() {
         } catch (err) { return [material.id, []]; }
       }));
       procurementByProject[pid] = { materials, reservationsByMaterial: Object.fromEntries(reservationPairs),
+        stockIssues: stock.stock_issues || [], stockIssuesTruncated: Boolean(stock.stock_issues_truncated),
         requests: procurement.requests || [], changeOrders: changeOrders.change_orders || [],
         transfers: transferData.transfers || [] };
     } catch (err) {
@@ -3056,6 +3057,16 @@ async function renderForeman() {
               ${history.length ? `<div class="muted small">${history.map(r => `${qty(r.qty_milli)} ${esc(mat.unit)} — ${r.status === "active" ? "резерв активен" : "резерв освобождён"}${r.comment ? ": " + esc(r.comment) : ""}`).join("; ")}</div>` : ""}
             </div></div>`;
           }).join("")}
+        </details>` : ""}
+        ${info.stockIssues?.length ? `<details class="foreman-stock-documents">
+          <summary>Мои выдачи и накладные М-11 (${info.stockIssues.length}${info.stockIssuesTruncated ? "+" : ""})</summary>
+          ${info.stockIssues.map(issue => `<div class="doc-line">
+            <span><b>${esc(issue.material_name)}</b> · ${qty(issue.qty_milli)} ${esc(issue.material_unit)}
+              <div class="muted small">${fmtDate(issue.created_at)} · ${esc(issue.recipient_name || "получатель не указан")}${issue.comment ? " · " + esc(issue.comment) : ""}</div>
+            </span>
+            <a class="btn btn-ghost btn-sm" href="/api/stock-moves/${issue.id}/m11.xlsx">М-11 XLSX</a>
+          </div>`).join("")}
+          ${info.stockIssuesTruncated ? '<p class="muted small">Показаны последние 200 выдач.</p>' : ""}
         </details>` : ""}
         ${info.changeOrders?.length ? info.changeOrders.map(co => `<div class="doc-row"><div>
           <b>${esc(co.description)}</b> · ${qty(co.qty_milli)} ${esc(co.unit)}
