@@ -292,7 +292,7 @@ CREATE TABLE IF NOT EXISTS change_orders (
 CREATE TABLE IF NOT EXISTS change_order_history (
   id INTEGER PRIMARY KEY, change_order_id INTEGER NOT NULL REFERENCES change_orders(id),
   company_id INTEGER NOT NULL REFERENCES companies(id), actor_id INTEGER NOT NULL REFERENCES users(id),
-  event TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+  actor_name TEXT NOT NULL DEFAULT '', event TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_change_orders_project ON change_orders(company_id, project_id, id);
 CREATE INDEX IF NOT EXISTS ix_change_order_history ON change_order_history(change_order_id, id);
@@ -547,6 +547,7 @@ _MIGRATIONS = [
     ("purchase_requests", "supplier_id", "INTEGER REFERENCES suppliers(id)"),
     ("purchase_receipts", "delivery_id", "INTEGER REFERENCES purchase_deliveries(id)"),
     ("purchase_request_lines", "planned_price_kop", "INTEGER"),
+    ("change_order_history", "actor_name", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -1382,9 +1383,9 @@ def _change_order_project(conn, user, pid, allow_foreman=False):
 def _change_order_history(conn, row, user, event, details=""):
     conn.execute(
         "INSERT INTO change_order_history "
-        "(change_order_id, company_id, actor_id, event, details, created_at) "
-        "VALUES (?,?,?,?,?,?)",
-        (row["id"], user["company_id"], user["id"], event, (details or "")[:500], now_iso()))
+        "(change_order_id, company_id, actor_id, actor_name, event, details, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (row["id"], user["company_id"], user["id"], user.get("name", ""), event, (details or "")[:500], now_iso()))
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/change-orders")
@@ -1409,8 +1410,8 @@ def list_change_orders(h, conn, pid):
     for row in rows:
         item = dict(row)
         item["history"] = [dict(event) for event in conn.execute(
-            "SELECT h.event, h.details, h.created_at, u.name actor_name "
-            "FROM change_order_history h JOIN users u ON u.id=h.actor_id "
+            "SELECT h.event, h.details, h.created_at, h.actor_name "
+            "FROM change_order_history h "
             "WHERE h.change_order_id=? AND h.company_id=? ORDER BY h.id",
             (row["id"], user["company_id"])).fetchall()]
         orders.append(item)
