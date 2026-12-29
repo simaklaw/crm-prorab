@@ -998,6 +998,12 @@ def main():
             expect(owner.locator("#ledger-cash-received").inner_text() == "0 ₽"
                    and owner.locator("#ledger-invoice-applied").inner_text() == "500 ₽",
                    "итоги журнала пересчитываются по отфильтрованным зачётам без ложного денежного поступления")
+            with owner.expect_download() as download_info:
+                owner.click("#payment-ledger-export")
+            export_download = download_info.value
+            expect(export_download.suggested_filename.startswith("payment-ledger-")
+                   and export_download.suggested_filename.endswith(".csv"),
+                   "журнал расчётов экспортируется в CSV с именем объекта")
             owner.locator("#ledger-type").select_option("")
             owner.click("#payment-ledger-toggle")
             expect(owner.locator("#project-payment-ledger").is_hidden(),
