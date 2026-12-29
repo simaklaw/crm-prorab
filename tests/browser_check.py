@@ -187,6 +187,8 @@ def main():
             }""", current_project_id)
             expect(expense_finance == {"direct": 0, "status": "voided", "reason": "Ошибка тестовой записи"},
                    "аннулирование сохраняет запись в истории и исключает её из активной суммы")
+            owner.click('[data-tab="estimate"]')
+            owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
 
             # --- импорт файла с пустой ценой ---
             owner.click("#import-btn")
