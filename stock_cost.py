@@ -4,6 +4,8 @@ This module deliberately has no database or HTTP dependencies. It is the
 calculation layer used by the event-ledger migration and its tests.
 """
 
+from datetime import datetime, timezone
+
 
 def round_half_up_ratio(numerator: int, denominator: int) -> int:
     """Round a non-negative integer ratio to nearest integer, ties upward."""
@@ -177,15 +179,22 @@ def replay_cost_events(events) -> dict:
             raise ValueError("positive known quantity cannot have negative cost delta")
         if cost_delta is not None and cost_delta > 0 and known_delta < 0:
             raise ValueError("negative known quantity cannot have positive cost delta")
-        normalized.append((str(item["effective_at"]), sequence, qty_delta,
-                           unknown_delta, known_delta, cost_delta, item))
+        effective_at = str(item["effective_at"])
+        try:
+            parsed_at = datetime.fromisoformat(effective_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("effective_at must be a valid ISO-8601 timestamp") from exc
+        if parsed_at.tzinfo is None:
+            raise ValueError("effective_at must include a timezone")
+        normalized.append((parsed_at.astimezone(timezone.utc), sequence, qty_delta,
+                           unknown_delta, known_delta, cost_delta, effective_at))
 
     normalized.sort(key=lambda row: (row[0], row[1]))
     known_qty = 0
     known_cost = 0
     unknown_qty = 0
     history = []
-    for effective_at, sequence, qty_delta, unknown_delta, known_delta, cost_delta, item in normalized:
+    for parsed_at, sequence, qty_delta, unknown_delta, known_delta, cost_delta, effective_at in normalized:
         known_qty += known_delta
         unknown_qty += unknown_delta
         if cost_delta is not None:
