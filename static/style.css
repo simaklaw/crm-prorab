@@ -1043,6 +1043,14 @@ tr:hover td { background: #fcfaf5; }
   margin-top:12px; padding-top:10px; border-top:1px solid #eee8dd;
 }
 .foreman-project-card summary { cursor:pointer; font-weight:650; }
+.m29-period-field {
+  display:inline-flex; align-items:center; gap:7px; margin:0;
+  color:var(--muted); font-size:12px; font-weight:650;
+}
+.m29-period-field input {
+  width:auto; min-width:138px; min-height:40px; padding:7px 9px;
+  color:var(--text); background:var(--surface);
+}
 .foreman-report-card { padding:20px; border-top:3px solid #bd7c42; }
 .foreman-report-card form > label { margin:14px 0; }
 .foreman-report-card .report-material-consumption {
