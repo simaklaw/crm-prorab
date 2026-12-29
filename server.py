@@ -410,7 +410,8 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
   price_kop INTEGER NOT NULL DEFAULT 0 CHECK (price_kop >= 0),
   comment TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
-  request_id TEXT, issued_to_user_id INTEGER REFERENCES users(id)
+  request_id TEXT, issued_to_user_id INTEGER REFERENCES users(id),
+  reservation_id INTEGER REFERENCES stock_reservations(id)
 );
 CREATE TABLE IF NOT EXISTS stock_transfers (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -587,6 +588,10 @@ _MIGRATIONS = [
     ("purchase_requests", "supplier_id", "INTEGER REFERENCES suppliers(id)"),
     ("purchase_receipts", "delivery_id", "INTEGER REFERENCES purchase_deliveries(id)"),
     ("purchase_request_lines", "planned_price_kop", "INTEGER"),
+    ("stock_moves", "reservation_id", "INTEGER REFERENCES stock_reservations(id)"),
+    ("stock_reservations", "consumed_milli", "INTEGER NOT NULL DEFAULT 0"),
+    ("stock_reservations", "close_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("stock_reservations", "task_id", "INTEGER REFERENCES tasks(id)"),
     ("change_order_history", "actor_name", "TEXT NOT NULL DEFAULT ''"),
 ]
 
@@ -4888,7 +4893,7 @@ def _material_balance(conn, material_id):
 
 def _material_reserved(conn, material_id):
     row = conn.execute(
-        "SELECT COALESCE(SUM(qty_milli),0) q FROM stock_reservations "
+        "SELECT COALESCE(SUM(qty_milli-consumed_milli),0) q FROM stock_reservations "
         "WHERE material_id=? AND status='active'", (material_id,)).fetchone()
     return int(row["q"])
 
