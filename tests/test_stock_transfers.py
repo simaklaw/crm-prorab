@@ -174,6 +174,53 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(open_issue["outstanding_cost_kop"], 0)
         self.assertEqual(open_issue["returned_cost_kop"], 30000)
 
+    def test_reserved_issue_freezes_cost_and_legacy_unknown_cost_stays_unknown(self):
+        reserve_status, reservation = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
+                "qty": "2", "request_id": "cost-reserve-00001",
+                "comment": "Резерв под монтаж",
+            })
+        self.assertEqual(reserve_status, 201, reservation)
+        consume_status, consumed = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation['id']}/consume", {
+                "qty": "2", "issued_to_user_id": 1,
+                "request_id": "cost-reserve-out-0001",
+            })
+        self.assertEqual(consume_status, 201, consumed)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            reserved_issue = db.execute(
+                "SELECT cost_total_kop FROM stock_moves WHERE id=?", (consumed["id"],)).fetchone()
+        self.assertEqual(reserved_issue["cost_total_kop"], 20000)
+
+        legacy_status, legacy_issue = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "out", "qty": "1", "issued_to_user_id": 1,
+                "request_id": "cost-legacy-issue-01",
+            })
+        self.assertEqual(legacy_status, 201, legacy_issue)
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE stock_moves SET cost_total_kop=NULL WHERE id=?", (legacy_issue["id"],))
+            db.commit()
+        return_status, returned = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "return", "qty": "1",
+                "return_of_move_id": legacy_issue["id"],
+                "request_id": "cost-legacy-return-01",
+            })
+        self.assertEqual(return_status, 201, returned)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            return_row = db.execute(
+                "SELECT cost_total_kop FROM stock_moves WHERE id=?", (returned["id"],)).fetchone()
+        self.assertIsNone(return_row["cost_total_kop"])
+        moves_status, moves = self.owner.json(
+            "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves")
+        self.assertEqual(moves_status, 200, moves)
+        legacy_open = next(row for row in moves["open_issues"]
+                           if row["issue_move_id"] == legacy_issue["id"])
+        self.assertIsNone(legacy_open["outstanding_cost_kop"])
+
     def test_purchased_total_is_historical_and_not_current_stock_valuation(self):
         # purchased_kop — накопленная стоимость приходов, а не стоимость остатка.
         issue_status, issue = self.owner.json(
