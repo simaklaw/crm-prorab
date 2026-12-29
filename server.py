@@ -3092,6 +3092,10 @@ def archive_project(h, conn, pid):
                 "SELECT COUNT(*) n FROM stock_transfers WHERE company_id=? "
                 "AND status='in_transit' AND (source_project_id=? OR destination_project_id=?)",
                 (user["company_id"], project["id"], project["id"])).fetchone()["n"]
+            active_reservations = conn.execute(
+                "SELECT COUNT(*) n FROM stock_reservations WHERE company_id=? "
+                "AND project_id=? AND status='active'",
+                (user["company_id"], project["id"])).fetchone()["n"]
             blockers = []
             if pending: blockers.append({"code":"pending_reports","count":int(pending),"label":"Отчёты ожидают приёмки"})
             if unbilled: blockers.append({"code":"unbilled_accepted","count":int(unbilled),"label":"Принятые объёмы ещё не выставлены"})
@@ -3099,6 +3103,7 @@ def archive_project(h, conn, pid):
             if outstanding_stock: blockers.append({"code":"outstanding_stock","count":int(outstanding_stock),"label":"Есть невозвращённые выдачи материалов"})
             if open_purchases: blockers.append({"code":"open_purchase_requests","count":int(open_purchases),"label":"Есть незавершённые заявки и поставки"})
             if in_transit_transfers: blockers.append({"code":"in_transit_transfers","count":int(in_transit_transfers),"label":"Есть незавершённые межобъектные перемещения"})
+            if active_reservations: blockers.append({"code":"active_stock_reservations","count":int(active_reservations),"label":"Есть активные резервы материалов"})
             if blockers:
                 raise ApiError(409, "Нельзя архивировать объект: сначала завершите перечисленные операции.",
                                blockers=blockers)
