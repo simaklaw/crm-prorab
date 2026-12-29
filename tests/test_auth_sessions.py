@@ -93,14 +93,14 @@ class AuthSessionTests(unittest.TestCase):
         cookie = headers.get("Set-Cookie", "").split(";", 1)[0]
         token = cookie.split("=", 1)[1]
         with self.db() as conn:
-            conn.execute("UPDATE sessions SET expires_at=? WHERE token=?",
-                         ("2000-01-01T00:00:00+00:00", token))
+            conn.execute("UPDATE sessions SET expires_at=?",
+                         ("2000-01-01T00:00:00+00:00",))
             conn.commit()
         status, _, _ = self.request("GET", "/api/overview", cookie=cookie)
         self.assertEqual(status, 401)
         with self.db() as conn:
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM sessions WHERE token=?", (token,)).fetchone()[0], 0)
+                "SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
 
     def test_logout_invalidates_server_side_session(self):
         status, _, headers = self.login()
