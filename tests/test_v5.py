@@ -180,6 +180,69 @@ class V5Test(unittest.TestCase):
         self.assertEqual(status, 400, error)
 
 
+    def test_m11_export_uses_issue_snapshots_and_is_scoped_to_recipient(self):
+        import openpyxl
+
+        suffix = str(time.time_ns())
+        material_name = "Материал М11 " + suffix
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": material_name, "unit": "мешок"})
+        self.assertEqual(st, 201, material)
+        mid = material["id"]
+        st, inbound = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "m11-in-" + suffix[-16:], "move_type": "in",
+            "qty": "10", "price": "250"})
+        self.assertEqual(st, 201, inbound)
+
+        st, issued = self.foreman.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "m11-out-" + suffix[-16:], "move_type": "out",
+            "qty": "3.125", "comment": "На участок армирования"})
+        self.assertEqual(st, 201, issued)
+        issue_id = issued["id"]
+
+        db = sqlite3.connect(self.db)
+        try:
+            original_foreman_name = db.execute(
+                "SELECT name FROM users WHERE id=2").fetchone()[0]
+            db.execute("UPDATE materials SET name=?, unit=? WHERE id=?",
+                       ("Переименованный материал", "упак.", mid))
+            db.execute("UPDATE users SET name=? WHERE id=2", ("Новое имя прораба",))
+            db.commit()
+        finally:
+            db.close()
+
+        st, payload, headers = self.foreman.raw("GET", f"/api/stock-moves/{issue_id}/m11.xlsx")
+        self.assertEqual(st, 200)
+        self.assertIn("spreadsheetml", headers.get("Content-Type", ""))
+        self.assertIn("M-11-working-", headers.get("Content-Disposition", ""))
+        workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+        sheet = workbook["М-11"]
+        self.assertIn("РАБОЧАЯ ФОРМА М-11", sheet["A1"].value)
+        self.assertEqual(sheet["A4"].value, "Организация")
+        self.assertEqual(sheet["B6"].value, "М-11-" + str(issue_id).zfill(6))
+        self.assertEqual(sheet["B7"].value, original_foreman_name)
+        self.assertEqual(sheet["F7"].value, original_foreman_name)
+        self.assertEqual(sheet["C12"].value, material_name)
+        self.assertEqual(sheet["D12"].value, "мешок")
+        self.assertEqual(sheet["E12"].value, 3.125)
+        self.assertEqual(sheet["F12"].value, original_foreman_name)
+        source = workbook["Источник данных"]
+        self.assertEqual(source["B2"].value, issue_id)
+        self.assertEqual(source["B13"].value, "Да")
+
+        st, owner_issue = self.owner.json("POST", f"/api/projects/1/materials/{mid}/moves", {
+            "request_id": "m11-owner-" + suffix[-16:], "move_type": "out",
+            "qty": "1", "comment": "Для владельца"})
+        self.assertEqual(st, 201, owner_issue)
+        st, _, _ = self.foreman.raw("GET", f"/api/stock-moves/{owner_issue['id']}/m11.xlsx")
+        self.assertEqual(st, 404)
+        st, _, _ = self.owner.raw("GET", f"/api/stock-moves/{owner_issue['id']}/m11.xlsx")
+        self.assertEqual(st, 200)
+
+        st, _, _ = self.owner.raw("GET", f"/api/stock-moves/{inbound['id']}/m11.xlsx")
+        self.assertEqual(st, 404)
+
+
     def test_purchase_request_keeps_planned_price_snapshot_after_price_book_change(self):
         suffix = str(time.time_ns())
         name = "Плановая цена " + suffix
