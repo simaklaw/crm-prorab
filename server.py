@@ -670,6 +670,46 @@ def ensure_columns(conn):
     conn.commit()
 
 
+# Versioned migrations are applied after the one-time legacy compatibility bootstrap.
+# Version 1 marks databases whose historic column/table repairs have completed.
+# New structural changes must be added as version 2+ functions, not appended blindly to _MIGRATIONS.
+SCHEMA_MIGRATIONS = [
+    (1, "legacy_schema_baseline", lambda conn: None),
+]
+
+
+def apply_schema_migrations(conn):
+    """Apply ordered, transactional schema migrations and persist their versions."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+    """)
+    current = int(conn.execute(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0])
+    latest_supported = max((version for version, _name, _fn in SCHEMA_MIGRATIONS), default=0)
+    if current > latest_supported:
+        raise RuntimeError(
+            f"База данных имеет версию схемы {current}, эта версия CRM поддерживает только {latest_supported}")
+    for version, name, migrate in SCHEMA_MIGRATIONS:
+        exists = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version=?", (version,)).fetchone()
+        if exists:
+            continue
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            migrate(conn)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?,?,?)",
+                (version, name, now_iso()))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+
 def ensure_project_archive_triggers(conn):
     """Database-level read-only guard for archived projects, including legacy write paths."""
     direct_tables = (
@@ -6116,6 +6156,7 @@ def make_server(host, port, db_path):
     try:
         conn.executescript(SCHEMA)
         ensure_columns(conn)
+        apply_schema_migrations(conn)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS ix_project_members_user "
             "ON project_members(company_id, user_id, project_id)")
