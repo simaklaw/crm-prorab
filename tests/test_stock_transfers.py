@@ -132,6 +132,13 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual([x["event"] for x in row["history"]], ["dispatched", "received"])
 
     def test_issue_cost_is_frozen_and_partial_returns_restore_exact_original_cost(self):
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            opening_receipt_event = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "FROM stock_cost_events WHERE material_id=? AND event_type='receipt' "
+                "ORDER BY id LIMIT 1", (self.material_id,)).fetchone()
+        self.assertEqual(tuple(opening_receipt_event), (10000, 0, 100000))
         issue_status, issue = self.owner.json(
             "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
                 "move_type": "out", "qty": "3", "issued_to_user_id": 1,
@@ -257,6 +264,40 @@ class StockTransferTests(unittest.TestCase):
         legacy_open = next(row for row in moves["open_issues"]
                            if row["issue_move_id"] == legacy_issue["id"])
         self.assertIsNone(legacy_open["outstanding_cost_kop"])
+
+    def test_unpriced_manual_receipt_is_unknown_and_consumed_before_known_stock(self):
+        receipt_status, receipt = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "in", "qty": "2",
+                "request_id": "unpriced-receipt-001",
+            })
+        self.assertEqual(receipt_status, 201, receipt)
+        first_status, first = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "out", "qty": "2", "issued_to_user_id": 1,
+                "request_id": "unknown-stock-issue-01",
+            })
+        self.assertEqual(first_status, 201, first)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            first_row = db.execute(
+                "SELECT cost_total_kop FROM stock_moves WHERE id=?", (first["id"],)).fetchone()
+            first_event = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "FROM stock_cost_events WHERE source_type='stock_move' AND source_id=?",
+                (first["id"],)).fetchone()
+        self.assertEqual(first_row["cost_total_kop"], 0)
+        self.assertEqual(tuple(first_event), (-2000, -2000, 0))
+        second_status, second = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "out", "qty": "1", "issued_to_user_id": 1,
+                "request_id": "known-stock-issue-01",
+            })
+        self.assertEqual(second_status, 201, second)
+        with sqlite3.connect(self.db) as db:
+            second_row = db.execute(
+                "SELECT cost_total_kop FROM stock_moves WHERE id=?", (second["id"],)).fetchone()
+        self.assertEqual(second_row[0], 10000)
 
     def test_purchased_total_is_historical_and_not_current_stock_valuation(self):
         # purchased_kop — накопленная стоимость приходов, а не стоимость остатка.
