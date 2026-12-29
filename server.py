@@ -1561,6 +1561,9 @@ def void_project_expense(h, conn, eid):
         raise ApiError(400, "Укажите причину аннулирования (до 500 символов)")
     with write_transaction(conn):
         current = _project_expense_row(conn, user, eid)
+        project = _project_expense_project(conn, user, current["project_id"])
+        if project["archived_at"]:
+            raise ApiError(409, "Архивный объект доступен только для чтения")
         if current["status"] == "voided":
             if current["void_reason"] != reason:
                 raise ApiError(409, "Расход уже аннулирован с другой причиной")
