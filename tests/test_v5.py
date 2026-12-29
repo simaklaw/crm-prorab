@@ -2023,19 +2023,23 @@ class V5Test(unittest.TestCase):
         workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
         sheet = workbook["М-29"]
         self.assertIn("РАБОЧАЯ ФОРМА М-29", sheet["A1"].value)
-        self.assertEqual(sheet["A9"].value, "2026-12-29")
-        self.assertEqual(sheet["B9"].value, report["id"])
-        self.assertEqual(sheet["E9"].value, 10)
-        self.assertEqual(sheet["F9"].value, 8)
-        self.assertEqual(sheet["I9"].value, 2.5)
-        self.assertEqual(sheet["J9"].value, 25)
-        self.assertEqual(sheet["K9"].value, 21.75)
-        self.assertEqual(sheet["L9"].value, -3.25)
+        detail_row = next(
+            row for row in range(9, sheet.max_row + 1)
+            if sheet.cell(row, 2).value == report["id"])
+        self.assertEqual(sheet.cell(detail_row, 1).value, "2026-12-29")
+        self.assertEqual(sheet.cell(detail_row, 5).value, 10)
+        self.assertEqual(sheet.cell(detail_row, 6).value, 8)
+        self.assertEqual(sheet.cell(detail_row, 9).value, 2.5)
+        self.assertEqual(sheet.cell(detail_row, 10).value, 25)
+        self.assertEqual(sheet.cell(detail_row, 11).value, 21.75)
+        self.assertEqual(sheet.cell(detail_row, 12).value, -3.25)
         summary = workbook["Свод по материалам"]
-        self.assertEqual(summary["A5"].value, "Раствор М-29 " + suffix)
-        self.assertEqual(summary["C5"].value, 25)
-        self.assertEqual(summary["D5"].value, 21.75)
-        self.assertEqual(summary["E5"].value, -3.25)
+        summary_row = next(
+            row for row in range(5, summary.max_row + 1)
+            if summary.cell(row, 1).value == "Раствор М-29 " + suffix)
+        self.assertEqual(summary.cell(summary_row, 3).value, 25)
+        self.assertEqual(summary.cell(summary_row, 4).value, 21.75)
+        self.assertEqual(summary.cell(summary_row, 5).value, -3.25)
 
         st, _, _ = self.foreman.raw(
             "GET", "/api/projects/1/m29.xlsx?start=2026-12-01&end=2026-12-31")
