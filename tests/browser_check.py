@@ -385,6 +385,7 @@ def main():
             foreman.click("#demo-foreman")
             foreman.wait_for_selector("h1:has-text('Мои задачи')")
             foreman.wait_for_selector("details.foreman-stock-summary")
+            foreman.locator("details.foreman-stock-summary summary").click()
             expect("Для E2E-бригады" in foreman.locator("details.foreman-stock-summary").inner_text(),
                    "прораб видит журнал резерва своего объекта без управляющих кнопок")
             expect(foreman.locator("details.foreman-stock-summary button").count() == 0,
