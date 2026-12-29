@@ -106,10 +106,10 @@ class StockTransferTests(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             db.row_factory = sqlite3.Row
             transfer_out_event = db.execute(
-                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "SELECT id, qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
                 "FROM stock_cost_events WHERE source_type='stock_transfer' AND source_id=? "
                 "AND event_type='transfer_out'", (result["id"],)).fetchone()
-        self.assertEqual(tuple(transfer_out_event), (-4000, 0, -40000))
+        self.assertEqual(tuple(transfer_out_event[1:]), (-4000, 0, -40000))
         source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
         destination = next(m for m in self.materials(self.destination_id) if m["name"] == "Цемент М500")
         self.assertEqual(source["balance_milli"], 6000)
