@@ -1902,7 +1902,10 @@ function renderExecutiveDocumentsTab(body, data) {
       return;
     }
     const historyButton = event.target.closest("[data-aosr-history]");
-    if (historyButton) openAosrVersionHistory(historyButton.dataset.aosrHistory);
+    if (historyButton) {
+      const doc = executiveDocuments.find(item => String(item.id) === historyButton.dataset.aosrHistory);
+      openAosrVersionHistory(historyButton.dataset.aosrHistory, doc?.doc_type || "AOSR");
+    }
   });
   load();
   const create = body.querySelector("#create-aosr");
@@ -2108,12 +2111,12 @@ function openAosrEditModal(data, doc, onSuccess) {
 }
 
 
-async function openAosrVersionHistory(documentId) {
+async function openAosrVersionHistory(documentId, docType = "AOSR") {
   try {
     const result = await api(`/api/executive-documents/${Number(documentId)}/versions`);
     const versions = result.versions || [];
     const m = openModal(`
-      <h2>История редакций АОСР</h2>
+      <h2>История редакций ${docType === "AOOK" ? "АООК" : "АОСР"}</h2>
       <div class="version-history-list">
         ${versions.map(v => `
           <article class="card">
