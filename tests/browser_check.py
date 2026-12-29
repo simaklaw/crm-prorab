@@ -704,6 +704,7 @@ def main():
             owner.fill("#np-form input[name=address]", "ул. Заводская, 3")
             owner.click("#np-form button[type=submit]")
             owner.wait_for_selector("h1:has-text('Гараж')")
+            garage_project_id = int(owner.url.split("#/project/")[1].split("/")[0])
             expect("Гараж" in owner.locator("h1").inner_text(), "новый объект создан из интерфейса")
             shot(owner, "16-new-project")
 
@@ -782,7 +783,7 @@ def main():
             expect("Покраска стен" in owner.locator("main").inner_text(),
                    "в справочнике позиция «Покраска стен»")
             shot(owner, "22-pricebook")
-            owner.goto(BASE + "/#/project/2")
+            owner.goto(BASE + f"/#/project/{garage_project_id}")
             owner.wait_for_selector('[data-tab="estimate"]')
             owner.click('[data-tab="estimate"]')
             owner.click("#from-book-btn")
@@ -852,19 +853,19 @@ def main():
 
             # --- архив объекта и восстановление из интерфейса ---
             owner.goto(BASE + "/#/overview")
-            owner.wait_for_selector('.project-card[href="#/project/2"]')
-            owner.locator('.project-card[href="#/project/2"]').click()
+            owner.wait_for_selector(f'.project-card[href="#/project/{garage_project_id}"]')
+            owner.locator(f'.project-card[href="#/project/{garage_project_id}"]').click()
             owner.wait_for_selector("h1:has-text('Гараж')")
             owner.click("#archive-project")
             owner.wait_for_selector("#archive-reason")
             owner.fill("#archive-reason", "Проверка UI архивации")
             owner.click("#archive-confirm")
             owner.wait_for_selector("#new-project")
-            owner.wait_for_selector('.archived-project-card[href="#/project/2"]')
-            expect(owner.locator('.archived-project-card[href="#/project/2"]').count() == 1,
+            owner.wait_for_selector(f'.archived-project-card[href="#/project/{garage_project_id}"]')
+            expect(owner.locator(f'.archived-project-card[href="#/project/{garage_project_id}"]').count() == 1,
                    "архивный объект перемещён в отдельный список")
             shot(owner, "25-project-archive-list")
-            owner.locator('.archived-project-card[href="#/project/2"]').click()
+            owner.locator(f'.archived-project-card[href="#/project/{garage_project_id}"]').click()
             owner.wait_for_selector("#restore-project")
             expect("Объект в архиве" in owner.locator(".project-archive-banner").inner_text(),
                    "карточка архивного объекта показывает read-only статус")
