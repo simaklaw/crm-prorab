@@ -185,6 +185,48 @@ class V5Test(unittest.TestCase):
             "POST", "/api/projects/1/executive-documents", invalid)
         self.assertEqual(st, 400, error)
 
+        # Приложение хранится как project_file, связано с АОСР по file_id,
+        # а повторный request_id не создаёт дубликат.
+        attachment_payload = {
+            "request_id": "aosr-file-" + suffix,
+            "filename": "passport.pdf",
+            "content_b64": base64.b64encode(b"%PDF-1.4\nAOSR evidence").decode("ascii"),
+            "category": "quality", "doc_number": "ПАСП-17",
+            "doc_date": "2026-12-10", "pages": 2,
+        }
+        url = f"/api/executive-documents/{document['id']}/attachments"
+        st, attached = self.owner.json("POST", url, attachment_payload)
+        self.assertEqual(st, 201, attached)
+        attachment = attached["attachment"]
+        self.assertEqual(attachment["category"], "quality")
+        self.assertEqual(len(attachment["sha256"]), 64)
+        self.assertFalse(attached["idempotent"])
+        st, duplicate_attachment = self.owner.json("POST", url, attachment_payload)
+        self.assertEqual(st, 200, duplicate_attachment)
+        self.assertTrue(duplicate_attachment["idempotent"])
+        self.assertEqual(duplicate_attachment["attachment"]["file_id"], attachment["file_id"])
+
+        st, listing = self.foreman.json("GET", "/api/projects/1/executive-documents")
+        self.assertEqual(st, 200, listing)
+        listed = next(x for x in listing["documents"] if x["id"] == document["id"])
+        self.assertEqual(listed["attachments"][0]["file_id"], attachment["file_id"])
+        st, raw, headers = self.foreman.raw("GET", f"/api/files/{attachment['file_id']}")
+        self.assertEqual(st, 200)
+        self.assertEqual(raw, b"%PDF-1.4\nAOSR evidence")
+        self.assertIn("application/pdf", headers.get("Content-Type", ""))
+
+        st, _ = self.owner.json("DELETE", f"/api/files/{attachment['file_id']}")
+        self.assertEqual(st, 409)
+
+        bad_date = {**attachment_payload, "request_id": "aosr-file-bad-" + suffix,
+                    "doc_date": "2026-99-99"}
+        st, error = self.owner.json("POST", url, bad_date)
+        self.assertEqual(st, 400, error)
+        bad_extension = {**attachment_payload, "request_id": "aosr-file-ext-" + suffix,
+                         "filename": "evidence.html"}
+        st, error = self.owner.json("POST", url, bad_extension)
+        self.assertEqual(st, 400, error)
+
 
     def _accepted_report_and_docs(self, suffix, period_start=None, period_end=None):
         """Создаёт позицию сметы, задачу, отчёт 10 шт по 100 ₽ и принимает; возвращает (report_id, doc_ids)."""
