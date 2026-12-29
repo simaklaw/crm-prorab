@@ -2852,6 +2852,8 @@ def _amount_kop_from_body(body, label):
             raise ApiError(400, "Сумма в копейках должна быть целым положительным числом")
         if value <= 0:
             raise ApiError(400, f"{label} должна быть больше нуля")
+        if value > MAX_PRICE_KOP:
+            raise ApiError(400, f"{label} превышает допустимый предел")
         return value
     value = price_to_kop(body.get("amount"), label)
     if value <= 0:
