@@ -3028,8 +3028,13 @@ def create_executive_document(h, conn, pid):
         clean_participants.append(participant)
     if any(len(fields[k]) > 0 for k in ("document_date", "inspection_date")):
         for key in ("document_date", "inspection_date"):
-            if fields[key] and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fields[key]):
-                raise ApiError(400, "Даты должны быть в формате ГГГГ-ММ-ДД")
+            if fields[key]:
+                try:
+                    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fields[key]):
+                        raise ValueError("format")
+                    datetime.strptime(fields[key], "%Y-%m-%d")
+                except ValueError:
+                    raise ApiError(400, "Укажите существующую календарную дату в формате ГГГГ-ММ-ДД")
     fingerprint_payload = {"project_id": int(project["id"]), "doc_type": doc_type,
                            **fields, "participants": clean_participants}
     fingerprint = hashlib.sha256(json.dumps(
