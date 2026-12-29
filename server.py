@@ -1176,7 +1176,11 @@ def ensure_project_archive_triggers(conn):
         "purchase_requests", "construction_journals", "construction_journal_entries",
         "construction_journal_events",
     )
+    existing_tables = {row["name"] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     for table in direct_tables:
+        if table not in existing_tables:
+            continue
         for event in ("INSERT", "UPDATE", "DELETE"):
             ref = "NEW" if event != "DELETE" else "OLD"
             condition = f"EXISTS (SELECT 1 FROM projects WHERE id={ref}.project_id AND archived_at IS NOT NULL)"
