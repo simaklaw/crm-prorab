@@ -1845,11 +1845,12 @@ function renderExecutiveDocumentsTab(body, data) {
     </div>
     <div id="executive-document-list" aria-live="polite"><p class="muted small">Загружаем реестр…</p></div>`;
   const list = body.querySelector("#executive-document-list");
+  let executiveDocuments = [];
   const load = async () => {
     try {
       const result = await api(`/api/projects/${data.project.id}/executive-documents`);
       const docs = result.documents || [];
-      window.__executiveDocuments = docs;
+      executiveDocuments = docs;
       list.innerHTML = docs.length ? docs.map(d => `
         <article class="card document-card">
           <div class="document-main">
@@ -1893,7 +1894,7 @@ function renderExecutiveDocumentsTab(body, data) {
     if (attachmentButton) return openAosrAttachmentModal(data, attachmentButton.dataset.aosrAttachment, load);
     const editButton = event.target.closest("[data-aosr-edit]");
     if (editButton) {
-      const doc = (window.__executiveDocuments || []).find(item => String(item.id) === editButton.dataset.aosrEdit);
+      const doc = executiveDocuments.find(item => String(item.id) === editButton.dataset.aosrEdit);
       if (doc) openAosrEditModal(data, doc, load);
       else load();
       return;
