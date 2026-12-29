@@ -3146,6 +3146,23 @@ def create_executive_document(h, conn, pid):
              json.dumps(clean_participants, ensure_ascii=False), request_id, fingerprint,
              user["id"], str(user.get("name") or ""), now_iso()))
         did = cur.lastrowid
+        initial_snapshot = {
+            "doc_type": doc_type, **fields,
+            "participants_json": json.dumps(clean_participants, ensure_ascii=False),
+            "attachments_json": "[]", "status": "draft", "void_reason": ""
+        }
+        initial_fingerprint = hashlib.sha256(json.dumps(
+            initial_snapshot, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+        conn.execute(
+            "INSERT INTO executive_document_versions "
+            "(company_id, project_id, document_id, version, snapshot_json, change_summary, "
+            "request_id, request_fingerprint, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], did, 1,
+             json.dumps(initial_snapshot, ensure_ascii=False), "Первоначальный черновик",
+             "aosr-v1-" + str(did), initial_fingerprint, user["id"],
+             str(user.get("name") or ""), now_iso()))
         conn.execute(
             "INSERT INTO executive_document_events (company_id, project_id, document_id, event, "
             "details, actor_id, actor_name, created_at) VALUES (?,?,?,'created','Черновик АОСР создан',?,?,?)",
