@@ -1594,6 +1594,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         self.handle_request("PATCH")
 
+    def do_PUT(self):
+        self.handle_request("PUT")
+
     def do_DELETE(self):
         self.handle_request("DELETE")
 
