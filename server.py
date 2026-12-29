@@ -6260,7 +6260,7 @@ def add_stock_move(h, conn, pid, mid):
                     raise ApiError(409, "Не удалось оценить выдачу по стоимостному регистру: " + str(exc)) from exc
                 cost_total_kop = issue_cost_allocation["cost_total_kop"]
             elif move_type == "return":
-                if issue_row:
+                if issue_row and issue_row["cost_total_kop"] is not None:
                     issue_cost_event = conn.execute(
                         "SELECT * FROM stock_cost_events WHERE company_id=? AND material_id=? "
                         "AND source_type='stock_move' AND source_id=? AND event_type='issue' "
