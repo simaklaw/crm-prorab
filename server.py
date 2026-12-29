@@ -3164,7 +3164,7 @@ def list_executive_document_versions(h, conn, did):
     h.send_json({"versions": _executive_document_versions(conn, user, row["id"])})
 
 
-@route("PUT", r"/api/executive-documents/(?P<did>\\d+)")
+@route("PUT", r"/api/executive-documents/(?P<did>\d+)")
 def update_executive_document(h, conn, did):
     user = h.require_user(conn, "owner")
     row = _executive_document_row(conn, user, did)
@@ -3197,7 +3197,7 @@ def update_executive_document(h, conn, did):
     for key in ("document_date", "inspection_date"):
         if fields[key]:
             try:
-                if not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", fields[key]):
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fields[key]):
                     raise ValueError("format")
                 datetime.strptime(fields[key], "%Y-%m-%d")
             except ValueError:
