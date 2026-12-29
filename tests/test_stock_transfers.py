@@ -250,6 +250,23 @@ class StockTransferTests(unittest.TestCase):
         })
         self.assertEqual(archived[0], 200, archived)
 
+    def test_foreman_can_read_project_reservations_but_cannot_manage_them(self):
+        status, reservation = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
+                "qty": "2", "request_id": "reserve-visible-0001", "comment": "Для бригады",
+            })
+        self.assertEqual(status, 201, reservation)
+        assigned = self.owner.json("POST", f"/api/projects/{self.source_id}/members", {"user_id": 2})
+        self.assertIn(assigned[0], (200, 201), assigned)
+        status, result = self.foreman.json("GET",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(len(result["reservations"]), 1)
+        self.assertEqual(result["reservations"][0]["id"], reservation["id"])
+        self.assertEqual(result["reserved_milli"], 2000)
+        self.assertEqual(self.foreman.json("POST",
+            f"/api/stock-reservations/{reservation['id']}/release", {})[0], 403)
+
     def test_reservation_release_is_idempotent_and_company_scoped(self):
         status, reservation = self.owner.json("POST",
             f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations", {
