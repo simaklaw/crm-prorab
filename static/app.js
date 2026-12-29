@@ -1636,7 +1636,7 @@ function renderDocsTab(body, data) {
       <div class="actions doc-actions" aria-label="Действия с документом">
         <a class="btn btn-ghost btn-sm" href="/documents/${d.id}/print" target="_blank" rel="noopener">Печать</a>
         <a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/export.xlsx">XLSX</a>
-        ${!isInvoice ? `<a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/ks2.xlsx">КС-2 XLSX · проект</a>` : ""}
+        ${!isInvoice ? `<a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/ks2.xlsx">КС-2 XLSX · проект</a><a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/ks3.xlsx">КС-3 XLSX · проект</a>` : ""}
         <a class="btn btn-ghost btn-sm" href="/api/documents/${d.id}/export.docx">DOCX</a>
         ${isInvoice && d.status !== "voided" && Number(d.debt_kop || 0) > 0 ? `<button class="btn btn-primary btn-sm" data-pay="${d.id}">Внести оплату</button>` : ""}
         ${d.status !== "voided" ? `<button class="btn btn-bad btn-sm" data-void="${d.id}">Аннулировать</button>` : ""}
