@@ -1,6 +1,6 @@
 import unittest
 
-from stock_cost import allocate_return_cost, issue_cost_split
+from stock_cost import allocate_return_cost, issue_cost_split, replay_cost_events
 
 
 class StockCostArithmeticTests(unittest.TestCase):
@@ -92,6 +92,48 @@ class StockCostArithmeticTests(unittest.TestCase):
                 already_returned_known_qty_milli=0, already_returned_cost_kop=0,
                 return_qty_milli=1001,
             )
+
+    def test_event_replay_tracks_known_unknown_pools_and_late_cost_adjustment(self):
+        events = [
+            {"id": 5, "effective_at": "2026-01-05T10:00:00Z",
+             "qty_delta_milli": 0, "unknown_qty_delta_milli": 0,
+             "cost_delta_kop": 1000},  # freight adjustment
+            {"id": 3, "effective_at": "2026-01-03T10:00:00Z",
+             "qty_delta_milli": -3000, "unknown_qty_delta_milli": -2000,
+             "cost_delta_kop": -2500},  # issue from unknown then known pool
+            {"id": 2, "effective_at": "2026-01-02T10:00:00Z",
+             "qty_delta_milli": 5000, "unknown_qty_delta_milli": 0,
+             "cost_delta_kop": 12500},  # known receipt
+            {"id": 1, "effective_at": "2026-01-01T10:00:00Z",
+             "qty_delta_milli": 2000, "unknown_qty_delta_milli": 2000,
+             "cost_delta_kop": None},  # legacy unknown opening balance
+            {"id": 4, "effective_at": "2026-01-04T10:00:00Z",
+             "qty_delta_milli": 1000, "unknown_qty_delta_milli": 667,
+             "cost_delta_kop": 3330},  # partial return restores original issue basis
+        ]
+        result = replay_cost_events(events)
+        self.assertEqual(result["unknown_qty_milli"], 667)
+        self.assertEqual(result["known_qty_milli"], 4333)
+        self.assertEqual(result["known_cost_kop"], 14330)
+        self.assertEqual(result["total_qty_milli"], 5000)
+        self.assertEqual([x["event_seq"] for x in result["history"]], [1, 2, 3, 4, 5])
+
+    def test_event_replay_rejects_negative_stock_and_duplicate_sequence(self):
+        with self.assertRaises(ValueError):
+            replay_cost_events([
+                {"id": 1, "effective_at": "2026-01-01",
+                 "qty_delta_milli": -1000, "unknown_qty_delta_milli": 0,
+                 "cost_delta_kop": -100},
+            ])
+        with self.assertRaises(ValueError):
+            replay_cost_events([
+                {"id": 1, "effective_at": "2026-01-01",
+                 "qty_delta_milli": 1000, "unknown_qty_delta_milli": 0,
+                 "cost_delta_kop": 100},
+                {"id": 1, "effective_at": "2026-01-02",
+                 "qty_delta_milli": 1000, "unknown_qty_delta_milli": 0,
+                 "cost_delta_kop": 100},
+            ])
 
 
 if __name__ == "__main__":
