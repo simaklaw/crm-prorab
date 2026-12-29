@@ -578,7 +578,7 @@ def main():
             reservation_card = owner.locator("#tab-body .doc-row").filter(
                 has_text="Материал для резерва E2E")
             reservation_details = reservation_card.locator("details.stock-reservations")
-            reservation_details.locator("summary").click()
+            reservation_details.locator("summary").first.click()
             expect("Работа для резерва E2E" in reservation_details.inner_text(),
                    "резерв сохраняет и показывает связанную задачу")
             reservation_id = int(reservation_details.locator(
@@ -599,7 +599,7 @@ def main():
             reservation_card = owner.locator("#tab-body .doc-row").filter(
                 has_text="Материал для резерва E2E")
             reservation_details = reservation_card.locator("details.stock-reservations")
-            reservation_details.locator("summary").click()
+            reservation_details.locator("summary").first.click()
             expect("Выдано: 1 из 2" in reservation_details.inner_text()
                    and "остаток к выдаче: 1" in reservation_details.inner_text(),
                    "после частичной выдачи UI показывает выданное и оставшееся количество")
@@ -623,7 +623,7 @@ def main():
             reservation_card = owner.locator("#tab-body .doc-row").filter(
                 has_text="Материал для резерва E2E")
             reservation_details = reservation_card.locator("details.stock-reservations")
-            reservation_details.locator("summary").click()
+            reservation_details.locator("summary").first.click()
             final_reservation_text = reservation_details.inner_text()
             expect("израсходован" in final_reservation_text and "Выдано: 2 из 2" in final_reservation_text,
                    "полное потребление переводит резерв в состояние «израсходован»")
