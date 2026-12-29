@@ -3032,7 +3032,9 @@ async function renderChangeOrdersTab(body, data) {
       esc(({pending:'Ожидает решения',approved:'Утверждена',rejected:'Отклонена'}[row.status] || row.status)) +
       '</td><td>' + (row.status === 'approved' ? money(row.approved_price_kop) +
       '<div class="muted small">Заказчик: ' + esc(row.customer_confirmation_ref) + '</div><div class="muted small">Задача №' + row.task_id + '</div>' :
-      esc(row.decision_comment || '—')) + '</td><td>' +
+      esc(row.decision_comment || '—')) + '<div class="muted small">' +
+      (row.history || []).map(event => esc(event.actor_name) + ' · ' + fmtDate(event.created_at) + ' · ' + esc(event.details || event.event)).join('<br>') +
+      '</div></td><td>' +
       (row.status === 'pending' ? '<button class="btn btn-primary btn-sm" data-co-review="' + row.id + '">Рассмотреть</button>' : '') +
       '</td></tr>').join('') + '</tbody></table></div>' : '<div class="empty-state">Заявок на дополнительные работы пока нет.</div>');
     body.querySelectorAll('[data-co-review]').forEach(button => {
