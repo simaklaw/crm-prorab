@@ -2593,7 +2593,7 @@ async function renderForeman() {
     const projectName = (tasks.find(t => t.project_id === pid) || {}).project_name || `Объект №${pid}`;
     const info = procurementByProject[pid] || { materials: [], requests: [] };
     return `
-      <div class="card">
+      <div class="card foreman-project-card">
         <div class="row-between"><b>${esc(projectName)}</b>
           <div class="actions"><button class="btn btn-ghost btn-sm" data-foreman-purchase-request="${pid}">Заявка на материал</button>
           <button class="btn btn-primary btn-sm" data-foreman-change-order="${pid}">Запрос допработы</button></div></div>
@@ -2645,7 +2645,7 @@ async function renderForeman() {
     </div>`).join("");
 
   const history = reportsData.reports.map(r => `
-    <div class="card">
+    <div class="card foreman-report-history-card">
       <div class="pc-head"><b>${esc(r.item_name)}</b>${reportBadge(r)}</div>
       <div class="muted small">${esc(r.project_name)} · ${fmtDate(r.created_at)} · отчёт №${r.id}</div>
       <div>Сдано: <b>${qty(r.qty_milli)} ${esc(r.unit)}</b>${r.comment ? ` · «${esc(r.comment)}»` : ""}</div>
@@ -2662,7 +2662,7 @@ async function renderForeman() {
          <p>Следующий шаг: попросите владельца назначить вам задачу на объекте. Она появится здесь.</p></div>`}
     ${tasks.length ? `
     <h2 id="submit-anchor">Сдать работу</h2>
-    <div class="card" id="report-card">
+    <div class="card foreman-report-card" id="report-card">
       <div id="rep-err"></div>
       <form id="report-form">
         <label>Задача
