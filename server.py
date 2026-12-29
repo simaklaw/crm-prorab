@@ -3531,11 +3531,11 @@ def _build_aook_docx(data, conn, user):
     doc.add_paragraph("Сведения о застройщике/техническом заказчике, лице, осуществляющем строительство, и строительном контроле указываются ниже по фактическим полномочиям представителей.")
     labels = {"developer":"Застройщик / технический заказчик / ответственное лицо", "builder":"Лицо, осуществляющее строительство", "builder_control":"Строительный контроль подрядчика", "designer":"Представитель проектировщика (если привлечён)", "subcontractor":"Лицо, фактически выполнившее конструкцию"}
     if data["participants"]:
-        table = doc.add_table(rows=1, cols=5); table.style = "Table Grid"
-        for cell, label in zip(table.rows[0].cells, ("Категория", "ФИО", "Должность", "Организация", "Основание полномочий")): cell.text = label
+        table = doc.add_table(rows=1, cols=6); table.style = "Table Grid"
+        for cell, label in zip(table.rows[0].cells, ("Категория", "ФИО", "Должность", "Организация", "Основание полномочий", "Подпись")): cell.text = label
         for person in data["participants"]:
             cells = table.add_row().cells
-            vals = (labels.get(person.get("category"), person.get("category", "")), person.get("name", ""), person.get("position", ""), person.get("organization", ""), person.get("authority", ""))
+            vals = (labels.get(person.get("category"), person.get("category", "")), person.get("name", ""), person.get("position", ""), person.get("organization", ""), person.get("authority", ""), "________________________")
             for cell, value in zip(cells, vals): cell.text = str(value or "")
     else: doc.add_paragraph("Сведения о представителях комиссии не внесены.")
     doc.add_paragraph("Подписи проставляются уполномоченными лицами после фактического освидетельствования.")
