@@ -532,10 +532,23 @@ class V5Test(unittest.TestCase):
                 "payload": {"conditions": "Работа в дневную смену",
                     "work_name": "Армирование фундаментной плиты",
                     "work_location": "Оси 1–4, отметка -3.200",
-                    "method": "По ППР", "materials": "Арматура А500С"}}
+                    "method": "По ППР", "materials": "Арматура А500С",
+                    "tests": "Освидетельствование перед бетонированием",
+                    "contractor_representative": "Иванов И.И.",
+                    "contractor_position": "Начальник участка"}}
+        # Без ФИО/должности представителя подрядчика запись раздела 3 не принимается.
+        incomplete_work = {**work, "request_id": "workbad-" + suffix,
+                           "payload": {k: v for k, v in work["payload"].items()
+                                       if k != "contractor_representative"}}
+        st, error = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", incomplete_work)
+        self.assertEqual(st, 400, error)
+        self.assertIn("ФИО представителя подрядчика", str(error))
         st, work_entry = self.foreman.json("POST",
             f"/api/construction-journals/{journal['id']}/entries", work)
         self.assertEqual(st, 201, work_entry)
+        self.assertEqual(work_entry["entry"]["payload"]["contractor_representative"], "Иванов И.И.")
+        self.assertEqual(work_entry["entry"]["payload"]["contractor_position"], "Начальник участка")
 
         forbidden = {**work, "section_no": 4, "request_id": "control-" + suffix}
         st, error = self.foreman.json("POST",
@@ -636,6 +649,9 @@ class V5Test(unittest.TestCase):
         self.assertIn("Общий журнал работ № " + payload["journal_number"], printed)
         self.assertIn("Журнал сварочных работ", printed)
         self.assertIn("Армирование фундаментной плиты", printed)
+        self.assertIn("Представитель подрядчика", printed)
+        self.assertIn("Начальник участка", printed)
+        self.assertIn("Освидетельствование перед бетонированием", printed)
         self.assertIn(executive_document["doc_number"], printed)
         self.assertIn("Уточнён номер разрешения", printed)
         self.assertIn("Журнал закрыт", printed)
