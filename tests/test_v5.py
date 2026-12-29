@@ -162,7 +162,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(sheet["A4"].value, "Исполнитель")
         self.assertTrue(sheet["B4"].value)
         self.assertEqual(sheet["A8"].value, "Отчётный период с")
-        self.assertEqual(sheet["B8"].value, "")
+        self.assertIsNone(sheet["B8"].value)
         self.assertEqual(sheet["A12"].value, 1)
         self.assertEqual(sheet["C12"].value, "Работа ks2-" + suffix[-10:])
         self.assertEqual(sheet["E12"].value, 10)
