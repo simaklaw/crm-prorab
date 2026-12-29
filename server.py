@@ -6244,6 +6244,8 @@ def add_stock_move(h, conn, pid, mid):
                 _ensure_project_foreman_member(conn, user, p, recipient)
 
             event_at = now_iso()
+            if move_type == "in":
+                _ensure_stock_cost_opening(conn, user, p["id"], m["id"], event_at)
             cost_total_kop = None
             issue_cost_event = None
             issue_cost_allocation = None
@@ -6312,6 +6314,12 @@ def add_stock_move(h, conn, pid, mid):
                     conn, user, p["id"], m["id"], "return",
                     qty, unknown_delta, cost_delta, "stock_move",
                     cur.lastrowid, event_at, comment, related_event_id)
+            if move_type == "in":
+                known_cost = line_amount_kop(qty, price_kop) if price_kop > 0 else None
+                _append_stock_cost_event(
+                    conn, user, p["id"], m["id"], "receipt",
+                    qty, 0 if known_cost is not None else qty, known_cost,
+                    "stock_move", cur.lastrowid, event_at, comment)
             recipient_label = (recipient["name"] if recipient else
                                ("старый нераспределённый остаток" if move_type == "return" and issued_to_user_id is None
                                 else "не применимо"))
@@ -6550,16 +6558,29 @@ def consume_stock_reservation(h, conn, rid):
             (row["material_id"], user["company_id"])).fetchone()
         if not material:
             raise ApiError(404, "Материал не найден")
-        issue_cost_kop = line_amount_kop(
-            qty, _material_landed_average_price(conn, material))
+        event_at = now_iso()
+        _ensure_stock_cost_opening(
+            conn, user, row["project_id"], row["material_id"], event_at)
+        state = _stock_cost_state(conn, user["company_id"], row["material_id"])
+        try:
+            issue_allocation = issue_cost_split(
+                state["known_qty_milli"], state["known_cost_kop"],
+                state["unknown_qty_milli"], qty)
+        except ValueError as exc:
+            raise ApiError(409, "Не удалось оценить выдачу из резерва по стоимостному регистру: " + str(exc)) from exc
+        issue_cost_kop = issue_allocation["cost_total_kop"]
         cur = conn.execute(
             "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
             "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
             "reservation_id, cost_total_kop) "
             "VALUES (?,?,?,'out',?,0,?,?,?,?,?,?,?)",
             (user["company_id"], row["project_id"], row["material_id"], qty,
-             comment, user["id"], now_iso(), request_id, recipient_id, int(rid),
+             comment, user["id"], event_at, request_id, recipient_id, int(rid),
              issue_cost_kop))
+        _append_stock_cost_event(
+            conn, user, row["project_id"], row["material_id"], "issue",
+            -qty, -issue_allocation["unknown_qty_milli"], -issue_cost_kop,
+            "stock_move", cur.lastrowid, event_at, comment)
         consumed = int(row["consumed_milli"]) + qty
         close = consumed >= int(row["qty_milli"])
         conn.execute(
