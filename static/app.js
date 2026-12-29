@@ -476,6 +476,7 @@ async function renderProject(pid) {
     ["shifts", "Смены и время"],
     ["stock", "Склад"],
     ["expenses", "Прямые расходы"],
+    ["advances", "Авансы заказчика"],
     ["reports", `Отчёты (${pendingReports} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
   ];
@@ -612,6 +613,7 @@ async function renderProject(pid) {
   if (state.tab === "shifts") renderShiftsTab(body, data);
   if (state.tab === "stock") renderStockTab(body, data);
   if (state.tab === "expenses") renderProjectExpensesTab(body, data);
+  if (state.tab === "advances") renderCustomerAdvancesTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
   if (p.archived_at) {
@@ -1238,6 +1240,133 @@ function renderReportsTab(body, data) {
         decide({ action: "return", comment: dbox.querySelector("#ret-comment").value }, e.target);
     };
   });
+}
+
+
+/* ---------- авансы заказчика ---------- */
+async function renderCustomerAdvancesTab(body, data) {
+  const pid = data.project.id;
+  body.innerHTML = '<div class="card empty">Загружаем регистр авансов…</div>';
+  try {
+    const ledger = await api('/api/projects/' + pid + '/customer-advances');
+    const methods = { bank: 'Банк', cash: 'Наличные', card: 'Карта', other: 'Другое' };
+    const invoices = (data.documents || []).filter(d => d.kind === 'invoice' && d.status !== 'voided' && Number(d.debt_kop || 0) > 0);
+    let html = '<div class="stats">' +
+      '<div class="stat card"><span class="muted">Получено авансов</span><b>' + money(ledger.received_total_kop) + '</b></div>' +
+      '<div class="stat card"><span class="muted">Зачтено в счета</span><b>' + money(ledger.allocated_total_kop) + '</b></div>' +
+      '<div class="stat card"><span class="muted">Возвращено</span><b>' + money(ledger.refunded_total_kop) + '</b></div>' +
+      '<div class="stat card"><span class="muted">Незачтённый остаток</span><b>' + money(ledger.available_total_kop) + '</b></div></div>' +
+      '<div class="toolbar-row"><div><h3 style="margin:0">Авансы заказчика</h3><p class="muted small">Поступления, зачёты и возвраты ведутся раздельно.</p></div>' +
+      '<button class="btn btn-primary btn-sm" id="customer-advance-add">Зафиксировать поступление</button></div>' +
+      '<div class="card"><p class="muted small" style="margin:0"><b>Правило учёта:</b> поступление аванса не является оплатой конкретного счёта. Задолженность уменьшается только после отдельного зачёта. Возврат уменьшает свободный остаток, не удаляя исходное поступление.</p></div>';
+    if (ledger.advances.length) {
+      ledger.advances.forEach(a => {
+        html += '<div class="card doc-row"><div><b>' + money(a.amount_kop) + ' · ' + fmtDate(a.receipt_date) + '</b>' +
+          '<div class="muted small">' + esc(methods[a.method] || a.method) + ' · ' + esc(a.comment || 'Без комментария') + '</div>' +
+          '<div class="muted small">Зачтено: ' + money(a.allocated_kop) + ' · возвращено: ' + money(a.refunded_kop) + '</div>' +
+          '<div class="muted small">Свободный остаток: <b>' + money(a.available_kop) + '</b></div>' +
+          '<div class="muted small">Внёс: ' + esc(a.created_by_name || 'Пользователь') + '</div></div><div class="actions">';
+        if (a.available_kop > 0 && invoices.length) html += '<button class="btn btn-ghost btn-sm" data-advance-allocate="' + a.id + '">Зачесть в счёт</button>';
+        if (a.available_kop > 0) html += '<button class="btn btn-ghost btn-sm" data-advance-refund="' + a.id + '">Вернуть остаток</button>';
+        html += '</div></div>';
+      });
+    } else html += '<div class="card empty">Поступлений аванса пока нет.</div>';
+    html += '<div class="section-heading"><div><h3>История зачётов</h3></div></div>';
+    if (ledger.allocations.length) ledger.allocations.forEach(x => {
+      html += '<div class="card doc-row"><div><b>' + money(x.amount_kop) + ' · счёт №' + esc(x.invoice_number) + '</b>' +
+        '<div class="muted small">' + fmtDate(x.allocated_date) + ' · ' + esc(x.comment || 'Зачёт аванса') + '</div>' +
+        '<div class="muted small">Аванс №' + x.advance_id + '</div></div><span class="badge b-ok">Зачтено</span></div>';
+    }); else html += '<div class="card empty">Зачётов пока нет.</div>';
+    html += '<div class="section-heading"><div><h3>История возвратов</h3></div></div>';
+    if (ledger.refunds.length) ledger.refunds.forEach(x => {
+      html += '<div class="card doc-row"><div><b>' + money(x.amount_kop) + ' · ' + fmtDate(x.refund_date) + '</b>' +
+        '<div class="muted small">' + esc(methods[x.method] || x.method) + ' · ' + esc(x.comment || 'Возврат заказчику') + '</div>' +
+        '<div class="muted small">Аванс №' + x.advance_id + '</div></div><span class="badge">Возвращено</span></div>';
+    }); else html += '<div class="card empty">Возвратов пока нет.</div>';
+    body.innerHTML = html;
+    body.querySelector('#customer-advance-add').onclick = () => openCustomerAdvanceReceiptModal(pid);
+    body.querySelectorAll('[data-advance-allocate]').forEach(button => button.onclick = () =>
+      openCustomerAdvanceAllocationModal(pid, ledger.advances.find(a => a.id === Number(button.dataset.advanceAllocate)), invoices));
+    body.querySelectorAll('[data-advance-refund]').forEach(button => button.onclick = () =>
+      openCustomerAdvanceRefundModal(pid, ledger.advances.find(a => a.id === Number(button.dataset.advanceRefund))));
+  } catch (err) {
+    body.innerHTML = '<div class="card empty">' + banner(err.message) + '</div>';
+  }
+}
+
+function customerAdvanceRequestId(prefix) {
+  const token = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2);
+  return (prefix + '-' + token).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+}
+
+function openCustomerAdvanceReceiptModal(pid) {
+  const m = openModal('<h2>Поступление аванса заказчика</h2><p class="muted small">Поступление не оплачивает счёт до оформления зачёта.</p>' +
+    '<div id="customer-advance-error"></div><form id="customer-advance-form">' +
+    '<label>Дата поступления<input name="receipt_date" type="date" required></label>' +
+    '<label>Сумма, ₽<input name="amount" inputmode="decimal" placeholder="Например, 150000,00" required></label>' +
+    '<label>Способ поступления<select name="method"><option value="bank">Банк</option><option value="cash">Наличные</option><option value="card">Карта</option><option value="other">Другое</option></select></label>' +
+    '<label>Основание / комментарий<textarea name="comment" rows="2" maxlength="500"></textarea></label>' +
+    '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="customer-advance-cancel">Отмена</button><button type="submit" class="btn btn-primary">Зафиксировать поступление</button></div></form>');
+  const form = m.querySelector('#customer-advance-form');
+  form.elements.receipt_date.value = new Date().toISOString().slice(0, 10);
+  m.querySelector('#customer-advance-cancel').onclick = closeModal;
+  form.onsubmit = async event => {
+    event.preventDefault(); const button = form.querySelector('button[type="submit"]'); busy(button, true);
+    try {
+      await api('/api/projects/' + pid + '/customer-advances', { method: 'POST', body: {
+        request_id: customerAdvanceRequestId('advance-receipt'), receipt_date: form.elements.receipt_date.value,
+        amount: form.elements.amount.value, method: form.elements.method.value, comment: form.elements.comment.value,
+      }});
+      closeModal(); toast('Поступление аванса зафиксировано'); renderProject(pid);
+    } catch (err) { busy(button, false); setBanner(m, err.message); }
+  };
+}
+
+function openCustomerAdvanceAllocationModal(pid, advance, invoices) {
+  if (!advance || !invoices.length) return;
+  const options = invoices.map(d => '<option value="' + d.id + '">№' + esc(d.number) + ' · долг ' + money(d.debt_kop) + '</option>').join('');
+  const m = openModal('<h2>Зачёт аванса в счёт</h2><p class="muted small">Свободный остаток: <b>' + money(advance.available_kop) + '</b>.</p>' +
+    '<div id="customer-advance-error"></div><form id="customer-advance-form"><label>Счёт<select name="invoice_document_id" required>' + options + '</select></label>' +
+    '<label>Сумма зачёта, ₽<input name="amount" inputmode="decimal" required></label>' +
+    '<label>Дата зачёта<input name="allocated_date" type="date" required></label><label>Комментарий<input name="comment" maxlength="500"></label>' +
+    '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="customer-advance-cancel">Отмена</button><button type="submit" class="btn btn-primary">Зачесть аванс</button></div></form>');
+  const form = m.querySelector('#customer-advance-form');
+  form.elements.allocated_date.value = new Date().toISOString().slice(0, 10);
+  m.querySelector('#customer-advance-cancel').onclick = closeModal;
+  form.onsubmit = async event => {
+    event.preventDefault(); const button = form.querySelector('button[type="submit"]'); busy(button, true);
+    try {
+      await api('/api/customer-advances/' + advance.id + '/allocations', { method: 'POST', body: {
+        request_id: customerAdvanceRequestId('advance-allocation'),
+        invoice_document_id: Number(form.elements.invoice_document_id.value), amount: form.elements.amount.value,
+        allocated_date: form.elements.allocated_date.value, comment: form.elements.comment.value,
+      }});
+      closeModal(); toast('Аванс зачтён в счёт'); renderProject(pid);
+    } catch (err) { busy(button, false); setBanner(m, err.message); }
+  };
+}
+
+function openCustomerAdvanceRefundModal(pid, advance) {
+  if (!advance || advance.available_kop <= 0) return;
+  const m = openModal('<h2>Возврат остатка аванса</h2><p class="muted small">Доступно к возврату: <b>' + money(advance.available_kop) + '</b>. Зачтённые суммы вернуть нельзя.</p>' +
+    '<div id="customer-advance-error"></div><form id="customer-advance-form"><label>Дата возврата<input name="refund_date" type="date" required></label>' +
+    '<label>Сумма возврата, ₽<input name="amount" inputmode="decimal" required></label>' +
+    '<label>Способ возврата<select name="method"><option value="bank">Банк</option><option value="cash">Наличные</option><option value="card">Карта</option><option value="other">Другое</option></select></label>' +
+    '<label>Основание / комментарий<input name="comment" maxlength="500"></label>' +
+    '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="customer-advance-cancel">Отмена</button><button type="submit" class="btn btn-primary">Зафиксировать возврат</button></div></form>');
+  const form = m.querySelector('#customer-advance-form');
+  form.elements.refund_date.value = new Date().toISOString().slice(0, 10);
+  m.querySelector('#customer-advance-cancel').onclick = closeModal;
+  form.onsubmit = async event => {
+    event.preventDefault(); const button = form.querySelector('button[type="submit"]'); busy(button, true);
+    try {
+      await api('/api/customer-advances/' + advance.id + '/refunds', { method: 'POST', body: {
+        request_id: customerAdvanceRequestId('advance-refund'), refund_date: form.elements.refund_date.value,
+        amount: form.elements.amount.value, method: form.elements.method.value, comment: form.elements.comment.value,
+      }});
+      closeModal(); toast('Возврат аванса зафиксирован'); renderProject(pid);
+    } catch (err) { busy(button, false); setBanner(m, err.message); }
+  };
 }
 
 /* ---------- документы ---------- */
