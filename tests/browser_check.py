@@ -643,7 +643,7 @@ def main():
             ledger_modal_text = owner.locator(".overlay").inner_text()
             expect("Количество сверено" in ledger_modal_text
                    and "Стоимость известной части" in ledger_modal_text
-                   and "Неизвестная стоимость" in ledger_modal_text,
+                   and "Неоценённое количество" in ledger_modal_text,
                    "журнал себестоимости показывает сверку физического и событийного остатков")
             owner.click("#stock-cost-ledger-close")
             owner.click(f'button[data-inventory-count="{material_id}"]')
