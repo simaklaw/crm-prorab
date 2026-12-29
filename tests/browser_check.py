@@ -124,6 +124,18 @@ def main():
             owner.click(".project-card")
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             current_project_id = int(owner.url.split("#/project/")[1].split("/")[0])
+            expect(owner.locator(".finance-group").count() == 3
+                   and owner.locator(".finance-metric").count() == 9,
+                   "финансовая сводка разделена на три группы и девять понятных показателей")
+            expect(owner.locator(".finance-metric[data-finance-tab='advances']").count() == 1
+                   and owner.locator(".finance-metric[data-finance-tab='expenses']").count() == 1,
+                   "аванс и прямые расходы ведут в собственные регистры")
+            owner.click(".finance-metric[data-finance-tab='advances']")
+            owner.wait_for_selector("#customer-advance-add")
+            expect("Авансы заказчика" in owner.locator("#tab-body").inner_text(),
+                   "переход из финансовой сводки открывает регистр авансов")
+            owner.click('[data-tab="estimate"]')
+            owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             destination_project = owner.evaluate("""async () => {
                 const response = await fetch('/api/projects', { method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
