@@ -470,6 +470,7 @@ async function renderProject(pid) {
     ["estimate", `Смета (${data.estimate.length})`],
     ["tasks", `Задачи (${data.tasks.length})`],
     ["team", "Команда объекта"],
+    ["change-orders", "Дополнительные работы"],
     ["gantt", "График работ"],
     ["plans", "Чертежи и дефекты"],
     ["shifts", "Смены и время"],
@@ -602,6 +603,7 @@ async function renderProject(pid) {
   if (state.tab === "estimate") renderEstimateTab(body, data);
   if (state.tab === "tasks") renderTasksTab(body, data);
   if (state.tab === "team") renderProjectTeamTab(body, data);
+  if (state.tab === "change-orders") renderChangeOrdersTab(body, data);
   if (state.tab === "gantt") renderGanttTab(body, data);
   if (state.tab === "plans") renderPlansTab(body, data);
   if (state.tab === "shifts") renderShiftsTab(body, data);
@@ -2996,6 +2998,98 @@ function drawModel(canvas, tris) {
   }, { passive: false });
 }
 
+
+
+/* ---------- дополнительные работы ---------- */
+async function renderChangeOrdersTab(body, data) {
+  const pid = data.project.id;
+  try {
+    const payload = await api('/api/projects/' + pid + '/change-orders');
+    const rows = payload.change_orders || [];
+    body.innerHTML = '<div class="section-heading"><div><h3>Дополнительные работы</h3>' +
+      '<p class="section-subtitle">Заявка не меняет смету. Позиция и задача создаются только после подтверждения заказчика и утверждения владельцем.</p></div></div>' +
+      (rows.length ? '<div class="table-wrap"><table><thead><tr><th>Работа</th><th>Объём</th><th>Инициатор</th><th>Статус</th><th>Решение</th><th></th></tr></thead><tbody>' +
+      rows.map(row => '<tr><td><b>' + esc(row.description) + '</b><div class="muted small">' + esc(row.request_comment || '') +
+      '</div></td><td>' + qty(row.qty_milli) + ' ' + esc(row.unit) + '</td><td>' + esc(row.requester_name || '—') +
+      '<div class="muted small">' + fmtDate(row.created_at) + '</div></td><td>' +
+      esc(({pending:'Ожидает решения',approved:'Утверждена',rejected:'Отклонена'}[row.status] || row.status)) +
+      '</td><td>' + (row.status === 'approved' ? money(row.approved_price_kop) +
+      '<div class="muted small">Заказчик: ' + esc(row.customer_confirmation_ref) + '</div><div class="muted small">Задача №' + row.task_id + '</div>' :
+      esc(row.decision_comment || '—')) + '</td><td>' +
+      (row.status === 'pending' ? '<button class="btn btn-primary btn-sm" data-co-review="' + row.id + '">Рассмотреть</button>' : '') +
+      '</td></tr>').join('') + '</tbody></table></div>' : '<div class="empty-state">Заявок на дополнительные работы пока нет.</div>');
+    body.querySelectorAll('[data-co-review]').forEach(button => {
+      const row = rows.find(item => item.id === Number(button.dataset.coReview));
+      button.onclick = () => openChangeOrderDecisionModal(pid, row, data.foremen || []);
+    });
+  } catch (err) {
+    body.innerHTML = '<div class="notice notice-error">' + esc(err.message) + '</div>';
+  }
+}
+
+function openChangeOrderDecisionModal(pid, order, foremen) {
+  const m = openModal('<h2>Дополнительная работа №' + order.id + '</h2><p><b>' +
+    esc(order.description) + '</b> · ' + qty(order.qty_milli) + ' ' + esc(order.unit) + '</p>' +
+    '<p class="muted small">' + esc(order.request_comment || '') + '</p><div id="co-error"></div>' +
+    '<form id="co-form"><label>Цена за единицу, ₽<input name="price" required inputmode="decimal"></label>' +
+    '<label>Ответственный прораб<select name="assignee" required><option value="">— выберите —</option>' +
+    foremen.map(person => '<option value="' + person.id + '">' + esc(person.name) + '</option>').join('') +
+    '</select></label><label>Срок выполнения<input type="date" name="due" required></label>' +
+    '<label class="check-row"><input type="checkbox" name="confirmed" required> Подтверждение заказчика получено</label>' +
+    '<label>Реквизит/способ подтверждения<input name="confirmation_ref" required maxlength="500" placeholder="Допсоглашение, письмо, сообщение и т. п."></label>' +
+    '<label>Комментарий владельца<textarea name="comment" rows="2" maxlength="2000"></textarea></label>' +
+    '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="co-reject">Отклонить</button>' +
+    '<button type="button" class="btn btn-ghost" id="co-cancel">Отмена</button>' +
+    '<button type="submit" class="btn btn-primary">Утвердить и создать задачу</button></div></form>');
+  m.querySelector('#co-cancel').onclick = closeModal;
+  const form = m.querySelector('#co-form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type=submit]'); busy(button, true, 'Сохраняем…');
+    try {
+      await api('/api/change-orders/' + order.id + '/decision', {method:'POST', body:{
+        action:'approve', price:form.elements.price.value, assignee_id:Number(form.elements.assignee.value),
+        due_date:form.elements.due.value, customer_confirmed:form.elements.confirmed.checked,
+        customer_confirmation_ref:form.elements.confirmation_ref.value, comment:form.elements.comment.value
+      }});
+      closeModal(); toast('Дополнительная работа утверждена'); await renderProject(pid);
+    } catch (err) { busy(button, false); setBanner(m, err.message); }
+  };
+  m.querySelector('#co-reject').onclick = async () => {
+    const reason = form.elements.comment.value.trim();
+    if (!reason) { setBanner(m, 'Для отклонения укажите причину в комментарии.'); return; }
+    const button = m.querySelector('#co-reject'); busy(button, true);
+    try {
+      await api('/api/change-orders/' + order.id + '/decision', {method:'POST', body:{action:'reject', comment:reason}});
+      closeModal(); toast('Заявка отклонена'); await renderProject(pid);
+    } catch (err) { busy(button, false); setBanner(m, err.message); }
+  };
+}
+
+function openForemanChangeOrderModal(pid) {
+  const m = openModal('<h2>Запрос дополнительной работы</h2><p class="muted small">Не включайте работу в отчёт как согласованную до решения владельца.</p>' +
+    '<div id="foreman-co-error"></div><form id="foreman-co-form">' +
+    '<label>Наименование<input name="description" required maxlength="300"></label>' +
+    '<div class="form-grid"><label>Единица<input name="unit" required maxlength="40" placeholder="м2, м.п., шт"></label>' +
+    '<label>Количество<input name="qty" required inputmode="decimal"></label></div>' +
+    '<label>Обоснование<textarea name="comment" rows="3" maxlength="2000"></textarea></label>' +
+    '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="foreman-co-cancel">Отмена</button>' +
+    '<button type="submit" class="btn btn-primary">Отправить владельцу</button></div></form>');
+  m.querySelector('#foreman-co-cancel').onclick = closeModal;
+  const form = m.querySelector('#foreman-co-form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type=submit]'); busy(button, true, 'Отправляем…');
+    try {
+      await api('/api/projects/' + pid + '/change-orders', {method:'POST', body:{
+        request_id:'co-' + Date.now() + '-' + Math.random().toString(36).slice(2,10),
+        description:form.elements.description.value, unit:form.elements.unit.value,
+        qty:form.elements.qty.value, comment:form.elements.comment.value
+      }});
+      closeModal(); toast('Запрос отправлен владельцу'); renderForeman();
+    } catch (err) { busy(button, false); setBanner(m, err.message); }
+  };
+}
 
 /* ---------- команда объекта ---------- */
 
