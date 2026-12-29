@@ -4782,11 +4782,12 @@ def procurement_analytics(h, conn):
         "JOIN purchase_request_lines ln ON ln.id=rc.line_id "
         "LEFT JOIN suppliers s ON s.id=pr.supplier_id "
         "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
-        "WHERE rc.company_id=? ORDER BY rc.id DESC LIMIT 1001",
-        (user["company_id"],)).fetchall()
-    truncated = len(rows) > 1000
+        "WHERE rc.company_id=? ORDER BY rc.id DESC",
+        (user["company_id"],))
+    receipts_considered = 0
     groups = {}
-    for row in rows[:1000]:
+    for row in rows:
+        receipts_considered += 1
         qty = int(row["qty_milli"])
         price = int(row["price_kop"])
         transport = int(row["transport_cost_kop"])
@@ -4842,8 +4843,8 @@ def procurement_analytics(h, conn):
     result.sort(key=lambda x: (x["material_name"].casefold(),
                                x["average_landed_price_kop"],
                                x["supplier_name"].casefold()))
-    h.send_json({"rows": result, "truncated": truncated,
-                 "receipts_considered": min(len(rows), 1000)})
+    h.send_json({"rows": result, "truncated": False,
+                 "receipts_considered": receipts_considered})
 
 
 def _build_procurement_price_trends(rows):
@@ -4956,13 +4957,15 @@ def procurement_price_trends(h, conn):
         "JOIN purchase_request_lines ln ON ln.id=rc.line_id "
         "LEFT JOIN suppliers s ON s.id=pr.supplier_id "
         "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
-        "WHERE rc.company_id=? ORDER BY rc.created_at DESC, rc.id DESC LIMIT 2001",
-        (user["company_id"],)).fetchall()
-    truncated = len(rows) > 2000
-    series, alerts = _build_procurement_price_trends(rows[:2000])
+        "WHERE rc.company_id=? ORDER BY rc.created_at DESC, rc.id DESC",
+        (user["company_id"],))
+    receipts_considered = conn.execute(
+        "SELECT COUNT(*) FROM purchase_receipts WHERE company_id=?",
+        (user["company_id"],)).fetchone()[0]
+    series, alerts = _build_procurement_price_trends(rows)
     h.send_json({
-        "series": series, "alerts": alerts, "truncated": truncated,
-        "receipts_considered": min(len(rows), 2000),
+        "series": series, "alerts": alerts, "truncated": False,
+        "receipts_considered": int(receipts_considered),
         "alert_rule": {"minimum_orders_per_month": 2, "increase_percent": 20,
                        "comparison": "предыдущий календарный месяц, цена с доставкой"},
     })
@@ -4985,13 +4988,14 @@ def project_procurement_analytics(h, conn, pid):
         "JOIN purchase_requests pr ON pr.id=rc.purchase_request_id "
         "JOIN purchase_request_lines ln ON ln.id=rc.line_id "
         "LEFT JOIN purchase_delivery_allocations a ON a.receipt_id=rc.id "
-        "WHERE rc.company_id=? AND pr.project_id=? ORDER BY rc.id DESC LIMIT 1001",
-        (user["company_id"], project["id"])).fetchall()
-    truncated = len(rows) > 1000
+        "WHERE rc.company_id=? AND pr.project_id=? ORDER BY rc.id DESC",
+        (user["company_id"], project["id"]))
+    receipt_count = 0
     groups = {}
     total_goods = total_transport = total_planned = total_comparable_actual = 0
     planned_qty_total = comparable_qty_total = total_qty = 0
-    for row in rows[:1000]:
+    for row in rows:
+        receipt_count += 1
         qty = int(row["qty_milli"])
         goods = line_amount_kop(qty, int(row["price_kop"]))
         transport = int(row["transport_cost_kop"])
@@ -5049,7 +5053,7 @@ def project_procurement_analytics(h, conn, pid):
         -(abs(x["variance_kop"]) if x["variance_kop"] is not None else 0),
         x["material_name"].casefold()))
     summary = {
-        "receipt_count": min(len(rows), 1000),
+        "receipt_count": receipt_count,
         "qty_milli": total_qty,
         "goods_value_kop": total_goods,
         "transport_cost_kop": total_transport,
@@ -5067,7 +5071,7 @@ def project_procurement_analytics(h, conn, pid):
         "plan_coverage_qty_milli": planned_qty_total,
     }
     h.send_json({"project": dict(project), "summary": summary,
-                 "rows": result, "truncated": truncated})
+                 "rows": result, "truncated": False})
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/purchase-requests")
