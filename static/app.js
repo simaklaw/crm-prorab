@@ -756,6 +756,9 @@ function renderEstimateTab(body, data) {
       <button class="btn btn-ghost" id="manual-item-btn">Добавить вручную</button>
       <button class="btn btn-ghost" id="from-book-btn">Из справочника расценок</button>
       <button class="btn btn-ghost" id="work-norms-btn">Нормативы материалов</button>
+      <label class="m29-period-field">М-29 с<input type="date" id="m29-start" value="${new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10)}"></label>
+      <label class="m29-period-field">по<input type="date" id="m29-end" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}"></label>
+      <button class="btn btn-primary" id="m29-export-btn">Скачать М-29 XLSX</button>
       ${data.estimate.length ? `<a class="btn btn-ghost" href="/api/projects/${data.project.id}/estimate/export.csv">Скачать смету (CSV)</a>` : ""}
       <span class="muted small">Примеры: examples/tile.csv, examples/tile.xlsx</span>
     </div>
@@ -774,6 +777,15 @@ function renderEstimateTab(body, data) {
   document.getElementById("manual-item-btn").onclick = () => openManualItemModal(data);
   document.getElementById("from-book-btn").onclick = () => openFromPriceBookModal(data);
   document.getElementById("work-norms-btn").onclick = () => openWorkMaterialNormsModal(data);
+  document.getElementById("m29-export-btn").onclick = () => {
+    const start = document.getElementById("m29-start").value;
+    const end = document.getElementById("m29-end").value;
+    if (!start || !end || start > end) {
+      toast("Укажите корректный период для М-29", "error");
+      return;
+    }
+    location.href = `/api/projects/${data.project.id}/m29.xlsx?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`;
+  };
   body.querySelectorAll("[data-to-book]").forEach(b => b.onclick = () => {
     const it = data.estimate.find(x => x.id === Number(b.dataset.toBook));
     openToPriceBookModal(it, data.project.id);
