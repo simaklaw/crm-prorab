@@ -1920,5 +1920,72 @@ class V5Test(unittest.TestCase):
         self.assertFalse(any(row["id"] == saved["id"] for row in listing["norms"]))
 
 
+    def test_report_captures_work_date_and_material_usage_snapshot_idempotently(self):
+        suffix = str(time.time_ns())[-10:]
+        st, item = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Работа с фактическим расходом " + suffix,
+            "unit": "м2", "qty": "100", "price": "250"})
+        self.assertEqual(st, 201, item)
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Смесь для отчёта " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        norm_path = "/api/projects/1/work-material-norms"
+        st, norm = self.owner.json("POST", norm_path, {
+            "estimate_item_id": item["id"], "material_id": material["id"],
+            "qty_per_unit": "2.5"})
+        self.assertEqual(st, 200, norm)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": 2,
+            "due_date": "2027-03-01", "plan_qty": "100"})
+        self.assertEqual(st, 200, task)
+
+        task_status, task_data = self.foreman.json("GET", "/api/my/tasks")
+        self.assertEqual(task_status, 200, task_data)
+        task_row = next(x for x in task_data["tasks"] if x["id"] == task["id"])
+        self.assertEqual(task_row["material_norms"][0]["qty_per_unit_milli"], 2500)
+
+        payload = {
+            "task_id": task["id"], "qty": "10", "comment": "фактический расход",
+            "work_date": "2026-12-29", "request_id": "r-mat-" + suffix,
+            "material_consumption": [{"material_id": material["id"], "qty": "21.75"}],
+        }
+        st, report = self.foreman.json("POST", "/api/reports", payload)
+        self.assertIn(st, (200, 201), report)
+        self.assertFalse(report.get("idempotent", False))
+
+        # Норма фиксируется на дату сдачи отчёта и не переписывается поздним изменением справочника.
+        st, changed = self.owner.json("POST", norm_path, {
+            "estimate_item_id": item["id"], "material_id": material["id"],
+            "qty_per_unit": "3"})
+        self.assertEqual(st, 200, changed)
+        project_status, project = self.owner.json("GET", "/api/projects/1")
+        self.assertEqual(project_status, 200, project)
+        saved = next(x for x in project["reports"] if x["id"] == report["id"])
+        self.assertEqual(saved["work_date"], "2026-12-29")
+        usage = next(x for x in saved["material_consumption"] if x["material_id"] == material["id"])
+        self.assertEqual(usage["norm_qty_per_unit_milli_snapshot"], 2500)
+        self.assertEqual(usage["actual_qty_milli"], 21750)
+
+        # Прораб видит тот же снимок в своей истории.
+        st, history = self.foreman.json("GET", "/api/my/reports")
+        self.assertEqual(st, 200, history)
+        mine = next(x for x in history["reports"] if x["id"] == report["id"])
+        self.assertEqual(mine["work_date"], "2026-12-29")
+        self.assertEqual(mine["material_consumption"][0]["actual_qty_milli"], 21750)
+
+        # Повтор с тем же ключом и тем же составом безопасен; другой состав даёт конфликт.
+        st, duplicate = self.foreman.json("POST", "/api/reports", payload)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        changed_payload = {**payload, "material_consumption": [
+            {"material_id": material["id"], "qty": "22"}]}
+        st, error = self.foreman.json("POST", "/api/reports", changed_payload)
+        self.assertEqual(st, 409, error)
+
+        bad_date = {**payload, "request_id": "r-date-" + suffix, "work_date": "29.12.2026"}
+        st, error = self.foreman.json("POST", "/api/reports", bad_date)
+        self.assertEqual(st, 400, error)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
