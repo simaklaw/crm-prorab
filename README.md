@@ -1,6 +1,7 @@
 # CRM Прораб — локальная CRM для строительной компании
 
-План модернизации и отбор инструментов: [docs/TOOLING_SELECTION_AND_ROADMAP.md](docs/TOOLING_SELECTION_AND_ROADMAP.md).
+План модернизации и отбор инструментов: [docs/TOOLING_SELECTION_AND_ROADMAP.md](docs/TOOLING_SELECTION_AND_ROADMAP.md).  
+Передача разработки ИИ-агенту: [docs/AI_AGENT_HANDOFF.md](docs/AI_AGENT_HANDOFF.md) — состояние модулей, проверенный CI, архитектурные ограничения и следующие задачи.
 
 Рабочая локальная веб-CRM для небольшой строительной компании: прораб с телефона
 сообщает, сколько сделала бригада, владелец проверяет работу, а бухгалтеру нужно
