@@ -1707,7 +1707,7 @@ function paymentHistoryMarkup(history) {
     <article class="payment-history-entry">
       <div><b>${money(allocation.net_amount_kop)}</b><span class="muted small"> · Аванс №${Number(allocation.advance_id)} · поступил ${fmtDate(allocation.receipt_date)} · зачтён ${fmtDate(allocation.allocated_date)}</span></div>
       ${allocation.comment ? `<div class="muted small">${esc(allocation.comment)}</div>` : ""}
-      ${Number(allocation.reversed_kop) > 0 ? `<div class="payment-history-reversal">Сторно зачёта: ${money(allocation.reversed_kop)}</div>` : ""}
+      ${(allocation.reversals || []).map(reversal => `<div class="payment-history-reversal">Сторно ${money(reversal.amount_kop)} · ${fmtDate(reversal.reversal_date)} · ${esc(reversal.reason)}</div>`).join("")}
     </article>`).join("");
   return `
     <div class="payment-history-summary">
