@@ -950,7 +950,7 @@ def main():
                    "аванс разделён на зачёт и возврат, счёт погашен ровно на сумму зачёта")
             owner.click('[data-tab="docs"]')
             owner.wait_for_function("() => document.querySelector('#tab-body')?.querySelectorAll(\"a[href*='/print']\").length === 2")
-            history_seed = owner.evaluate(\"\"\"async () => {
+            history_seed = owner.evaluate("""async () => {
                 const project = await (await fetch('/api/projects/1')).json();
                 const invoice = project.documents.find(d => d.kind === 'invoice');
                 const response = await fetch('/api/documents/' + invoice.id + '/payments', {
@@ -959,7 +959,7 @@ def main():
                         paid_date: '2026-12-29', method: 'bank', comment: 'Платёж E2E'})
                 });
                 return {status: response.status, invoiceId: invoice.id};
-            }\"\"\")
+            }""")
             expect(history_seed["status"] == 201, "для истории зарегистрирована отдельная прямая оплата")
             owner.click('[data-payment-history]')
             owner.wait_for_function("() => document.querySelector('.document-payment-history:not([hidden])')?.innerText.includes('Платёж E2E')")
