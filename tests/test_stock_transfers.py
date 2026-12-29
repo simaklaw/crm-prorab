@@ -151,6 +151,13 @@ class StockTransferTests(unittest.TestCase):
                 "request_id": "cost-return-part-0001",
             })
         self.assertEqual(first_status, 201, first)
+        moves_status, moves = self.owner.json(
+            "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves")
+        self.assertEqual(moves_status, 200, moves)
+        open_issue = next(row for row in moves["open_issues"]
+                          if row["issue_move_id"] == issue["id"])
+        self.assertEqual(open_issue["returned_cost_kop"], 13330)
+        self.assertEqual(open_issue["outstanding_cost_kop"], 16670)
         second_status, second = self.owner.json(
             "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
                 "move_type": "return", "qty": "1.667",
@@ -169,10 +176,7 @@ class StockTransferTests(unittest.TestCase):
         moves_status, moves = self.owner.json(
             "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves")
         self.assertEqual(moves_status, 200, moves)
-        open_issue = next(row for row in moves["open_issues"]
-                          if row["issue_move_id"] == issue["id"])
-        self.assertEqual(open_issue["outstanding_cost_kop"], 0)
-        self.assertEqual(open_issue["returned_cost_kop"], 30000)
+        self.assertFalse(any(row["issue_move_id"] == issue["id"] for row in moves["open_issues"]))
 
     def test_reserved_issue_freezes_cost_and_legacy_unknown_cost_stays_unknown(self):
         reserve_status, reservation = self.owner.json(
