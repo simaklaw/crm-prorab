@@ -211,6 +211,33 @@ class StockTransferTests(unittest.TestCase):
         transfer = self.dispatch("4.001", "transfer-released-0001")
         self.assertEqual(transfer[0], 201, transfer)
 
+    def test_low_stock_signal_accounts_for_reserved_quantity(self):
+        status, material = self.owner.json("POST", f"/api/projects/{self.source_id}/materials", {
+            "name": "Арматура А500", "unit": "т", "min_qty": "6",
+        })
+        self.assertEqual(status, 201, material)
+        mid = material["id"]
+        receipt = self.owner.json("POST", f"/api/projects/{self.source_id}/materials/{mid}/moves", {
+            "move_type": "in", "qty": "10", "price": "100",
+            "request_id": "low-stock-receipt-01",
+        })
+        self.assertEqual(receipt[0], 201, receipt)
+        before = next(m for m in self.materials(self.source_id) if m["id"] == mid)
+        self.assertFalse(before["low_stock"])
+        self.assertFalse(before["available_low_stock"])
+        reserve = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/materials/{mid}/reservations", {
+                "qty": "5", "request_id": "low-stock-reserve-01",
+                "comment": "Зарезервировано под монтаж",
+            })
+        self.assertEqual(reserve[0], 201, reserve)
+        after = next(m for m in self.materials(self.source_id) if m["id"] == mid)
+        self.assertEqual(after["balance_milli"], 10000)
+        self.assertEqual(after["reserved_milli"], 5000)
+        self.assertEqual(after["available_milli"], 5000)
+        self.assertFalse(after["low_stock"])
+        self.assertTrue(after["available_low_stock"])
+
     def test_reservation_is_idempotent_and_cannot_overreserve(self):
         path = f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations"
         body = {"qty": "7", "request_id": "reserve-stock-0002", "comment": "Заказ"}
