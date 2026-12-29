@@ -6719,8 +6719,18 @@ def create_stock_transfer(h, conn, pid):
             log_audit(conn, user, "material_created_from_transfer", "material", destination_material["id"],
                       f"{material['name']} {material['unit']} создан при перемещении №{request_id}",
                       project_id=destination["id"])
-        unit_cost = _material_landed_average_price(conn, material)
-        total_cost = line_amount_kop(qty, unit_cost)
+        event_at = now_iso()
+        _ensure_stock_cost_opening(
+            conn, user, source["id"], material["id"], event_at)
+        state = _stock_cost_state(conn, user["company_id"], material["id"])
+        try:
+            transfer_allocation = issue_cost_split(
+                state["known_qty_milli"], state["known_cost_kop"],
+                state["unknown_qty_milli"], qty)
+        except ValueError as exc:
+            raise ApiError(409, "Не удалось оценить перемещение по стоимостному регистру: " + str(exc)) from exc
+        total_cost = transfer_allocation["cost_total_kop"]
+        unit_cost = (total_cost * 1000 + qty // 2) // qty
         cur = conn.execute(
             "INSERT INTO stock_transfers (company_id, source_project_id, destination_project_id, "
             "source_material_id, destination_material_id, name_snapshot, unit_snapshot, qty_milli, "
@@ -6730,6 +6740,10 @@ def create_stock_transfer(h, conn, pid):
              destination_material["id"], material["name"], material["unit"], qty,
              unit_cost, total_cost, request_id, fingerprint, comment, user["id"], now_iso()))
         row = conn.execute("SELECT * FROM stock_transfers WHERE id=?", (cur.lastrowid,)).fetchone()
+        _append_stock_cost_event(
+            conn, user, source["id"], material["id"], "transfer_out",
+            -qty, -transfer_allocation["unknown_qty_milli"], -total_cost,
+            "stock_transfer", row["id"], event_at, comment)
         _stock_transfer_history(conn, row, user, "dispatched",
             f"{fmt_qty(qty)} {material['unit']} · {source['name']} → {destination['name']}")
         log_audit(conn, user, "stock_transfer_dispatched", "stock_transfer", row["id"],
@@ -6757,10 +6771,34 @@ def receive_stock_transfer(h, conn, tid):
             raise ApiError(409, "Перемещение уже принято")
         if row["source_archived"] or row["destination_archived"]:
             raise ApiError(409, "Нельзя принять перемещение: один из объектов находится в архиве")
+        event_at = now_iso()
+        _ensure_stock_cost_opening(
+            conn, user, row["destination_project_id"],
+            row["destination_material_id"], event_at)
+        source_cost_event = conn.execute(
+            "SELECT * FROM stock_cost_events WHERE company_id=? AND material_id=? "
+            "AND source_type='stock_transfer' AND source_id=? AND event_type='transfer_out' "
+            "ORDER BY id LIMIT 1",
+            (user["company_id"], row["source_material_id"], row["id"])).fetchone()
+        if source_cost_event:
+            incoming_unknown = abs(int(source_cost_event["unknown_qty_delta_milli"]))
+            incoming_cost = abs(int(source_cost_event["cost_delta_kop"] or 0))
+            related_event_id = int(source_cost_event["id"])
+        else:
+            # Legacy transfers have no trustworthy cost-ledger source event.
+            incoming_unknown = int(row["qty_milli"])
+            incoming_cost = None
+            related_event_id = None
         conn.execute(
             "UPDATE stock_transfers SET status='received', received_by=?, received_at=? "
             "WHERE id=? AND status='in_transit'",
-            (user["id"], now_iso(), row["id"]))
+            (user["id"], event_at, row["id"]))
+        _append_stock_cost_event(
+            conn, user, row["destination_project_id"],
+            row["destination_material_id"], "transfer_in",
+            int(row["qty_milli"]), incoming_unknown, incoming_cost,
+            "stock_transfer", row["id"], event_at, row["comment"],
+            related_event_id)
         _stock_transfer_history(conn, row, user, "received",
             f"Принято {fmt_qty(row['qty_milli'])} {row['unit_snapshot']} на объект")
         log_audit(conn, user, "stock_transfer_received", "stock_transfer", row["id"],
