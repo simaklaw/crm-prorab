@@ -147,6 +147,46 @@ def main():
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
 
+            # --- отдельный реестр прямых расходов объекта ---
+            owner.click('[data-tab="expenses"]')
+            owner.wait_for_selector("#project-expense-add")
+            expect("Не дублируйте" in owner.locator("#tab-body").inner_text(),
+                   "реестр объясняет границы учёта и предотвращает дублирование закупок и оплат")
+            owner.click("#project-expense-add")
+            owner.wait_for_selector("#project-expense-form")
+            owner.fill('#project-expense-form input[name="expense_date"]', "2026-12-29")
+            owner.select_option('#project-expense-form select[name="category"]', label="Аренда техники")
+            owner.fill('#project-expense-form input[name="payee"]', "ООО E2E Аренда")
+            owner.fill('#project-expense-form input[name="amount"]', "1250,50")
+            owner.select_option('#project-expense-form select[name="method"]', "bank")
+            owner.fill('#project-expense-form textarea[name="comment"]', "Аренда экскаватора")
+            owner.click('#project-expense-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_selector('[data-expense-void]')
+            expect("1 250,50 ₽" in owner.locator("#tab-body").inner_text()
+                   and "ООО E2E Аренда" in owner.locator("#tab-body").inner_text(),
+                   "прямой расход отображается в реестре с суммой и контрагентом")
+            expense_finance = owner.evaluate("""async pid => {
+                const d = await (await fetch('/api/projects/' + pid)).json();
+                return { direct: d.project_expenses_total_kop, invoices: d.invoiced_total_kop,
+                         paid: d.paid_kop, expenses: d.project_expenses.length };
+            }""", current_project_id)
+            expect(expense_finance == {"direct": 125050, "invoices": 0, "paid": 0, "expenses": 1},
+                   "прямые расходы не меняют выставленные счета и оплаты")
+            owner.click('[data-expense-void]')
+            owner.wait_for_selector("#project-expense-void-form")
+            owner.fill('#project-expense-void-form textarea[name="reason"]', "Ошибка тестовой записи")
+            owner.click('#project-expense-void-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_selector("text=Аннулирован")
+            expense_finance = owner.evaluate("""async pid => {
+                const d = await (await fetch('/api/projects/' + pid)).json();
+                return { direct: d.project_expenses_total_kop, status: d.project_expenses[0].status,
+                         reason: d.project_expenses[0].void_reason };
+            }""", current_project_id)
+            expect(expense_finance == {"direct": 0, "status": "voided", "reason": "Ошибка тестовой записи"},
+                   "аннулирование сохраняет запись в истории и исключает её из активной суммы")
+
             # --- импорт файла с пустой ценой ---
             owner.click("#import-btn")
             owner.set_input_files("#imp-file", str(ROOT / "examples" / "missing-price.csv"))
