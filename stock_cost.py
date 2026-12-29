@@ -105,6 +105,23 @@ def allocate_return_cost(
     if issue_known == 0 and issue_cost != 0:
         raise ValueError("known cost cannot exist without known issued quantity")
 
+    expected_unknown_before = (
+        issue_unknown if returned_before == issue_qty
+        else round_half_up_ratio(issue_unknown * returned_before, issue_qty)
+    )
+    expected_known_before = returned_before - expected_unknown_before
+    if (returned_unknown_before, returned_known_before) != (
+        expected_unknown_before, expected_known_before
+    ):
+        raise ValueError("previous return quantity split is inconsistent with original issue")
+    expected_cost_before = (
+        0 if expected_known_before == 0
+        else issue_cost if expected_known_before == issue_known
+        else round_half_up_ratio(issue_cost * expected_known_before, issue_known)
+    )
+    if returned_cost_before != expected_cost_before:
+        raise ValueError("previous returned cost is inconsistent with original issue")
+
     returned_after = returned_before + return_qty
     cumulative_unknown = (
         issue_unknown if returned_after == issue_qty
