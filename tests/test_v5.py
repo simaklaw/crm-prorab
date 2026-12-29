@@ -469,6 +469,11 @@ class V5Test(unittest.TestCase):
         report_id, doc_ids, docs = self._accepted_report_and_docs("advance-ledger")
         invoice = next(d for d in docs if d["kind"] == "invoice")
         self.assertEqual(invoice["total_kop"], 100000)
+        for invalid_amount in (1000.9, True, 1000000000001):
+            st, invalid = self.owner.json("POST", "/api/projects/1/customer-advances", {
+                "request_id": "advance-invalid-" + str((1, 2, 3)[(1000.9, True, 1000000000001).index(invalid_amount)]),
+                "amount_kop": invalid_amount, "receipt_date": "2027-03-10"})
+            self.assertEqual(st, 400, invalid)
 
         receipt_body = {
             "request_id": "advance-receipt-0001", "amount": "700",
