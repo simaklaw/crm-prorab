@@ -964,6 +964,66 @@ def _migration_007_stock_inventory_adjustments(conn):
     """)
 
 
+def _migration_008_executive_documents(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS executive_documents (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            doc_type TEXT NOT NULL CHECK (doc_type IN ('AOSR','AOOK')),
+            doc_number TEXT NOT NULL DEFAULT '',
+            document_date TEXT NOT NULL DEFAULT '',
+            inspection_date TEXT NOT NULL DEFAULT '',
+            work_name TEXT NOT NULL,
+            work_location TEXT NOT NULL,
+            project_document TEXT NOT NULL,
+            materials_description TEXT NOT NULL DEFAULT '',
+            quality_documents TEXT NOT NULL DEFAULT '',
+            inspection_result TEXT NOT NULL DEFAULT '',
+            subsequent_work TEXT NOT NULL DEFAULT '',
+            participants_json TEXT NOT NULL DEFAULT '[]',
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','voided')),
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            void_reason TEXT NOT NULL DEFAULT '',
+            UNIQUE(company_id, request_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_executive_documents_project ON executive_documents(company_id, project_id, doc_type, id)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS executive_document_events (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL REFERENCES executive_documents(id),
+            event TEXT NOT NULL,
+            details TEXT NOT NULL DEFAULT '',
+            actor_id INTEGER REFERENCES users(id),
+            actor_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_executive_document_no_delete
+        BEFORE DELETE ON executive_documents
+        BEGIN SELECT RAISE(ABORT, 'EXECUTIVE_DOCUMENT_IMMUTABLE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_executive_document_event_no_update
+        BEFORE UPDATE ON executive_document_events
+        BEGIN SELECT RAISE(ABORT, 'EXECUTIVE_EVENT_IMMUTABLE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_executive_document_event_no_delete
+        BEFORE DELETE ON executive_document_events
+        BEGIN SELECT RAISE(ABORT, 'EXECUTIVE_EVENT_IMMUTABLE'); END
+    """)
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -972,6 +1032,7 @@ SCHEMA_MIGRATIONS = [
     (5, "session_token_hash", _migration_005_session_token_hash),
     (6, "stock_cost_events", _migration_006_stock_cost_events),
     (7, "stock_inventory_adjustments", _migration_007_stock_inventory_adjustments),
+    (8, "executive_documents", _migration_008_executive_documents),
 ]
 
 
@@ -2887,6 +2948,214 @@ def decide_report(h, conn, rid):
                 pass
             raise
     h.send_json({"ok": True})
+
+
+# ---------- исполнительная документация ----------
+
+def _executive_document_row(conn, user, did):
+    row = conn.execute(
+        "SELECT * FROM executive_documents WHERE id=? AND company_id=?",
+        (int(did), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Исполнительный документ не найден")
+    return row
+
+
+def _executive_document_payload(row):
+    data = dict(row)
+    data["participants"] = json.loads(data.pop("participants_json") or "[]")
+    data["attachments"] = json.loads(data.pop("attachments_json") or "[]")
+    return data
+
+
+@route("GET", r"/api/projects/(?P<pid>\\d+)/executive-documents")
+def list_executive_documents(h, conn, pid):
+    user = h.require_user(conn)
+    project = _change_order_project(conn, user, pid, allow_foreman=True)
+    rows = conn.execute(
+        "SELECT * FROM executive_documents WHERE company_id=? AND project_id=? ORDER BY id DESC",
+        (user["company_id"], project["id"])).fetchall()
+    h.send_json({"documents": [_executive_document_payload(row) for row in rows]})
+
+
+@route("POST", r"/api/projects/(?P<pid>\\d+)/executive-documents")
+def create_executive_document(h, conn, pid):
+    user, project = get_project_owner(conn, h, pid)
+    if project["archived_at"]:
+        raise ApiError(409, "Нельзя создавать документы для архивного объекта")
+    body = h.json_body()
+    doc_type = str(body.get("doc_type") or "AOSR").upper()
+    if doc_type != "AOSR":
+        raise ApiError(400, "На первом этапе доступен только АОСР")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fields = {
+        "doc_number": str(body.get("doc_number") or "").strip(),
+        "document_date": str(body.get("document_date") or "").strip(),
+        "inspection_date": str(body.get("inspection_date") or "").strip(),
+        "work_name": str(body.get("work_name") or "").strip(),
+        "work_location": str(body.get("work_location") or "").strip(),
+        "project_document": str(body.get("project_document") or "").strip(),
+        "materials_description": str(body.get("materials_description") or "").strip(),
+        "quality_documents": str(body.get("quality_documents") or "").strip(),
+        "inspection_result": str(body.get("inspection_result") or "").strip(),
+        "subsequent_work": str(body.get("subsequent_work") or "").strip(),
+    }
+    for key, label in (("work_name", "Наименование скрытых работ"),
+                       ("work_location", "Место выполнения работ"),
+                       ("project_document", "Проектная/рабочая документация")):
+        if not fields[key]:
+            raise ApiError(400, f"Заполните поле «{label}»")
+    for key, value in fields.items():
+        if len(value) > 4000:
+            raise ApiError(400, "Одно из текстовых полей превышает 4000 символов")
+    participants = body.get("participants") or []
+    if not isinstance(participants, list) or len(participants) > 30:
+        raise ApiError(400, "Список участников должен содержать не более 30 записей")
+    clean_participants = []
+    for item in participants:
+        if not isinstance(item, dict):
+            raise ApiError(400, "Некорректная запись участника комиссии")
+        participant = {
+            "name": str(item.get("name") or "").strip()[:200],
+            "role": str(item.get("role") or "").strip()[:200],
+            "organization": str(item.get("organization") or "").strip()[:200],
+            "authority": str(item.get("authority") or "").strip()[:500],
+        }
+        if not participant["name"] or not participant["role"]:
+            raise ApiError(400, "Для каждого участника укажите ФИО и роль")
+        clean_participants.append(participant)
+    if any(len(fields[k]) > 0 for k in ("document_date", "inspection_date")):
+        for key in ("document_date", "inspection_date"):
+            if fields[key] and not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", fields[key]):
+                raise ApiError(400, "Даты должны быть в формате ГГГГ-ММ-ДД")
+    fingerprint_payload = {"project_id": int(project["id"]), "doc_type": doc_type,
+                           **fields, "participants": clean_participants}
+    fingerprint = hashlib.sha256(json.dumps(
+        fingerprint_payload, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM executive_documents WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого акта")
+            h.send_json({"document": _executive_document_payload(existing), "idempotent": True})
+            return
+        cur = conn.execute(
+            "INSERT INTO executive_documents (company_id, project_id, doc_type, doc_number, "
+            "document_date, inspection_date, work_name, work_location, project_document, "
+            "materials_description, quality_documents, inspection_result, subsequent_work, "
+            "participants_json, request_id, request_fingerprint, created_by, created_by_name, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], doc_type, fields["doc_number"],
+             fields["document_date"], fields["inspection_date"], fields["work_name"],
+             fields["work_location"], fields["project_document"], fields["materials_description"],
+             fields["quality_documents"], fields["inspection_result"], fields["subsequent_work"],
+             json.dumps(clean_participants, ensure_ascii=False), request_id, fingerprint,
+             user["id"], str(user.get("name") or ""), now_iso()))
+        did = cur.lastrowid
+        conn.execute(
+            "INSERT INTO executive_document_events (company_id, project_id, document_id, event, "
+            "details, actor_id, actor_name, created_at) VALUES (?,?,?,'created','Черновик АОСР создан',?,?,?)",
+            (user["company_id"], project["id"], did, user["id"],
+             str(user.get("name") or ""), now_iso()))
+        log_audit(conn, user, "executive_document_created", "executive_document", did,
+                  "Создан черновик АОСР: " + fields["work_name"], project_id=project["id"])
+    row = conn.execute("SELECT * FROM executive_documents WHERE id=?", (did,)).fetchone()
+    h.send_json({"document": _executive_document_payload(row), "idempotent": False}, status=201)
+
+
+@route("GET", r"/api/executive-documents/(?P<did>\\d+)/aosr\\.docx")
+def export_aosr_docx(h, conn, did):
+    user = h.require_user(conn, "owner")
+    row = _executive_document_row(conn, user, did)
+    if row["doc_type"] != "AOSR":
+        raise ApiError(400, "Этот экспорт предназначен для АОСР")
+    payload = _build_aosr_docx(_executive_document_payload(row), conn, user)
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    h.send_header("Content-Disposition", f'attachment; filename="AOSR-draft-{row["id"]}.docx"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
+
+
+def _build_aosr_docx(data, conn, user):
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Cm, Pt
+
+    project = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                           (data["project_id"], user["company_id"])).fetchone()
+    company = conn.execute("SELECT * FROM companies WHERE id=?",
+                           (user["company_id"],)).fetchone()
+    doc = Document()
+    section = doc.sections[0]
+    section.top_margin = Cm(1.7)
+    section.bottom_margin = Cm(1.7)
+    section.left_margin = Cm(2)
+    section.right_margin = Cm(1.5)
+    normal = doc.styles["Normal"]
+    normal.font.name = "Arial"
+    normal.font.size = Pt(9)
+    title = doc.add_heading("АКТ ОСВИДЕТЕЛЬСТВОВАНИЯ СКРЫТЫХ РАБОТ", 0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    warning = doc.add_paragraph()
+    warning.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = warning.add_run("ПРОЕКТ. НЕ ПОДТВЕРЖДАЕТ ФАКТИЧЕСКОЕ ОСВИДЕТЕЛЬСТВОВАНИЕ И НЕ ЯВЛЯЕТСЯ ПОДПИСАННЫМ АКТОМ")
+    run.bold = True
+    run.font.size = Pt(9)
+    doc.add_paragraph("Объект: " + str(project["name"] or ""))
+    doc.add_paragraph("Адрес объекта: " + str(project["address"] or ""))
+    doc.add_paragraph("Лицо, осуществляющее строительство: " + str(company["name"] or ""))
+    doc.add_paragraph("Номер акта: " + (data["doc_number"] or "не присвоен"))
+    doc.add_paragraph("Дата составления: " + (data["document_date"] or "не указана"))
+    doc.add_paragraph("Дата освидетельствования: " + (data["inspection_date"] or "не указана"))
+    doc.add_heading("1. Предъявленные скрытые работы", level=2)
+    doc.add_paragraph(data["work_name"])
+    doc.add_paragraph("Место выполнения: " + data["work_location"])
+    doc.add_heading("2. Участники освидетельствования", level=2)
+    if data["participants"]:
+        table = doc.add_table(rows=1, cols=4)
+        table.style = "Table Grid"
+        for cell, label in zip(table.rows[0].cells, ("ФИО", "Организация", "Роль", "Основание полномочий")):
+            cell.text = label
+        for person in data["participants"]:
+            cells = table.add_row().cells
+            for cell, value in zip(cells, (person["name"], person["organization"],
+                                           person["role"], person["authority"])):
+                cell.text = value
+    else:
+        doc.add_paragraph("Состав комиссии не заполнен.")
+    doc.add_heading("3. Проектная и рабочая документация", level=2)
+    doc.add_paragraph(data["project_document"])
+    doc.add_heading("4. Применённые материалы и изделия", level=2)
+    doc.add_paragraph(data["materials_description"] or "Сведения не внесены.")
+    doc.add_heading("5. Документы, подтверждающие качество", level=2)
+    doc.add_paragraph(data["quality_documents"] or "Сведения не внесены.")
+    doc.add_heading("6. Результаты освидетельствования", level=2)
+    doc.add_paragraph(data["inspection_result"] or "Результат не внесён. Требуется фактическая проверка комиссией.")
+    doc.add_heading("7. Возможность производства последующих работ", level=2)
+    doc.add_paragraph(data["subsequent_work"] or "Заключение не внесено.")
+    doc.add_heading("8. Подписи участников", level=2)
+    doc.add_paragraph("Подписи проставляются участниками после фактического освидетельствования.")
+    for person in data["participants"]:
+        doc.add_paragraph(person["name"] + " (" + person["role"] + "): ____________________")
+    if not data["participants"]:
+        doc.add_paragraph("Представитель: ____________________ /____________________/")
+    doc.add_paragraph("Приложения: перечень и файлы приложений подлежат заполнению и проверке.")
+    footer = section.footer.paragraphs[0]
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    footer.add_run("Сформировано CRM «Прораб» · рабочий проект АОСР").italic = True
+    doc.core_properties.title = "Проект АОСР № " + (data["doc_number"] or str(data["id"]))
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
 
 
 # ---------- документы ----------
