@@ -978,3 +978,52 @@ tr:hover td { background: #fcfaf5; }
   .procurement-request-card .actions .btn { min-height:44px; }
   .project-tabs-heading + .tabs .tab { min-height:44px; }
 }
+
+
+/* Foreman workspace: task-first hierarchy and phone-friendly reporting */
+.task-card {
+  display:flex; flex-direction:column; gap:10px; padding:18px;
+  border-color:#e4dccf;
+}
+.task-card .pc-head { align-items:flex-start; gap:9px; }
+.task-card .pc-head h3 { max-width:100%; line-height:1.35; }
+.task-card > .muted.small { color:#7a8178; }
+.task-card .kv.four {
+  grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:2px 0 4px;
+}
+.task-card .kv.four > div {
+  min-width:0; padding:10px 11px; border:1px solid #eee8dd;
+  border-radius:9px; background:#faf8f2;
+}
+.task-card .kv.four span { font-size:10px; }
+.task-card .kv.four b {
+  margin-top:3px; color:#263b2e; font-size:15px;
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.task-card [data-submit-task] { min-height:46px; margin-top:auto; }
+.foreman-project-card { padding:17px 18px; border-color:#e4dccf; }
+.foreman-project-card > .row-between { align-items:flex-start; gap:12px; }
+.foreman-project-card .actions { margin-top:0; }
+.foreman-project-card details {
+  margin-top:12px; padding-top:10px; border-top:1px solid #eee8dd;
+}
+.foreman-project-card summary { cursor:pointer; font-weight:650; }
+.foreman-report-card { padding:20px; border-top:3px solid #bd7c42; }
+.foreman-report-card form > label { margin:14px 0; }
+.foreman-report-card input, .foreman-report-card select,
+.foreman-report-card textarea { background:#fffefa; }
+.foreman-report-card #rep-submit { min-height:48px; margin-top:10px; }
+.foreman-report-history-card { border-color:#e8e1d6; }
+.foreman-report-history-card .pc-head { align-items:flex-start; gap:10px; }
+@media (max-width:640px) {
+  .task-card { padding:15px; gap:9px; }
+  .task-card .kv.four { gap:7px; }
+  .task-card .kv.four > div { padding:9px; }
+  .task-card [data-submit-task] { min-height:48px; }
+  .foreman-project-card { padding:14px; }
+  .foreman-project-card > .row-between { flex-direction:column; }
+  .foreman-project-card > .row-between .actions { width:100%; }
+  .foreman-project-card > .row-between .actions .btn { flex:1 1 140px; min-height:44px; }
+  .foreman-report-card { padding:15px; }
+  .foreman-report-card .voice-box .actions .btn { min-height:44px; }
+}
