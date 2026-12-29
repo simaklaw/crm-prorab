@@ -346,6 +346,11 @@ class V5Test(unittest.TestCase):
                                      "decision": {"partial_load_percent": 101}}}
         st, error = self.owner.json("POST", "/api/projects/1/executive-documents", bad_percent)
         self.assertEqual(st, 400, error)
+        boolean_percent = {**payload, "request_id": "aook-boolpct-" + suffix,
+                           "aook_data": {**payload["aook_data"],
+                                         "decision": {"partial_load_percent": True}}}
+        st, error = self.owner.json("POST", "/api/projects/1/executive-documents", boolean_percent)
+        self.assertEqual(st, 400, error)
         bad_dates = {**payload, "request_id": "aook-baddate-" + suffix,
                      "aook_data": {**payload["aook_data"], "start_date": "2026-12-31"}}
         st, error = self.owner.json("POST", "/api/projects/1/executive-documents", bad_dates)
