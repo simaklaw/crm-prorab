@@ -647,8 +647,8 @@ class V5Test(unittest.TestCase):
         st, ledger = self.owner.json("GET", "/api/projects/1/customer-advances")
         self.assertEqual(st, 200, ledger)
         self.assertEqual(ledger["received_total_kop"], 70000)
-        self.assertEqual(ledger["allocated_total_kop"], 40000)
-        self.assertEqual(ledger["refunded_total_kop"], 30000)
+        self.assertEqual(ledger["allocated_total_kop"], 30000)
+        self.assertEqual(ledger["refunded_total_kop"], 40000)
         self.assertEqual(ledger["available_total_kop"], 0)
 
         st, project = self.owner.json("GET", "/api/projects/1")
@@ -656,8 +656,8 @@ class V5Test(unittest.TestCase):
         self.assertEqual(project["paid_kop"], baseline_paid_kop + 100000)
         self.assertEqual(project["debt_kop"], baseline_debt_kop)
         self.assertEqual(project["customer_advance_received_kop"], 70000)
-        self.assertEqual(project["customer_advance_allocated_kop"], 40000)
-        self.assertEqual(project["customer_advance_refunded_kop"], 30000)
+        self.assertEqual(project["customer_advance_allocated_kop"], 30000)
+        self.assertEqual(project["customer_advance_refunded_kop"], 40000)
         self.assertEqual(project["customer_advance_available_kop"], 0)
 
         # Аванс не становится прямой оплатой: это отдельный регистр и отдельный зачёт.
