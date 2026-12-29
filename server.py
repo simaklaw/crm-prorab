@@ -3081,7 +3081,7 @@ def project_payment_ledger(h, conn, pid):
         h.send_json(payload)
     except Exception as exc:
         if os.environ.get("CI"):
-            raise ApiError(500, "payment ledger diagnostic: " + type(exc).__name__ + ": " + str(exc))
+            raise ApiError(400, "payment ledger diagnostic: " + type(exc).__name__ + ": " + str(exc))
         raise
 
 
