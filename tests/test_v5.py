@@ -145,6 +145,41 @@ class V5Test(unittest.TestCase):
         return rid, [d["id"] for d in data["documents"]], data["documents"]
 
 
+    def test_ks2_working_xlsx_export_is_based_on_issued_act_snapshot(self):
+        import openpyxl
+
+        suffix = str(time.time_ns())
+        report_id, doc_ids, docs = self._accepted_report_and_docs("ks2-" + suffix[-10:])
+        act = next(d for d in docs if d["kind"] == "act")
+        status, payload, headers = self.owner.raw("GET", f"/api/documents/{act['id']}/ks2.xlsx")
+        self.assertEqual(status, 200)
+        self.assertIn("spreadsheetml", headers.get("Content-Type", ""))
+        self.assertIn("KS-2-working-", headers.get("Content-Disposition", ""))
+        workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+        sheet = workbook["КС-2"]
+        self.assertIn("РАБОЧАЯ ФОРМА КС-2", sheet["A1"].value)
+        self.assertIn("проверьте договорные реквизиты", sheet["A2"].value)
+        self.assertEqual(sheet["A4"].value, "Исполнитель")
+        self.assertTrue(sheet["B4"].value)
+        self.assertEqual(sheet["A8"].value, "Отчётный период с")
+        self.assertEqual(sheet["B8"].value, "")
+        self.assertEqual(sheet["A12"].value, 1)
+        self.assertEqual(sheet["C12"].value, "Работа ks2-" + suffix[-10:])
+        self.assertEqual(sheet["E12"].value, 10)
+        self.assertEqual(sheet["F12"].value, 100)
+        self.assertEqual(sheet["G12"].value, 1000)
+        self.assertEqual(sheet["G13"].value, 1000)
+        source = workbook["Источник данных"]
+        self.assertEqual(source["B2"].value, act["id"])
+        self.assertEqual(source["B8"].value, report_id)
+
+        status, _, _ = self.foreman.raw("GET", f"/api/documents/{act['id']}/ks2.xlsx")
+        self.assertEqual(status, 403)
+        invoice = next(d for d in docs if d["kind"] == "invoice")
+        status, error = self.owner.json("GET", f"/api/documents/{invoice['id']}/ks2.xlsx")
+        self.assertEqual(status, 400, error)
+
+
     def test_purchase_request_keeps_planned_price_snapshot_after_price_book_change(self):
         suffix = str(time.time_ns())
         name = "Плановая цена " + suffix
