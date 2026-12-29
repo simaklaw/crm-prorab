@@ -716,6 +716,26 @@ class V5Test(unittest.TestCase):
         self.assertEqual(ledger["available_total_kop"], 0)
 
         # Общий журнал разделяет реальные движения денег и внутренние зачёты.
+        st, csv_data, csv_headers = self.owner.raw("GET", "/api/projects/1/payment-ledger/export.csv")
+        self.assertEqual(st, 200)
+        self.assertIn("text/csv", csv_headers.get("Content-Type", ""))
+        self.assertIn("attachment;", csv_headers.get("Content-Disposition", ""))
+        csv_text = csv_data.decode("utf-8-sig")
+        self.assertIn("Поступил аванс заказчика", csv_text)
+        self.assertIn("Возврат аванса заказчику", csv_text)
+        self.assertIn("Зачёт аванса в счёт", csv_text)
+        self.assertIn("Денежное движение", csv_text)
+        st, filtered_csv, _ = self.owner.raw(
+            "GET", "/api/projects/1/payment-ledger/export.csv?from=2027-03-10&to=2027-03-10")
+        self.assertEqual(st, 200)
+        self.assertTrue(all(line.startswith("2027-03-10;") for line in
+                            filtered_csv.decode("utf-8-sig").splitlines()[1:]))
+        st, invalid_csv, _ = self.owner.raw(
+            "GET", "/api/projects/1/payment-ledger/export.csv?from=2027-03-11&to=2027-03-10")
+        self.assertEqual(st, 400, invalid_csv.decode("utf-8", errors="replace"))
+        st, _ = self.foreman.json("GET", "/api/projects/1/payment-ledger/export.csv")
+        self.assertEqual(st, 403)
+
         st, payment_ledger = self.owner.json("GET", "/api/projects/1/payment-ledger")
         self.assertEqual(st, 200, payment_ledger)
         totals = payment_ledger["totals"]
