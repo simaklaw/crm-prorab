@@ -497,6 +497,7 @@ async function renderProject(pid) {
     ["advances", "Авансы заказчика"],
     ["reports", `Отчёты (${pendingReports} на приёмку)`],
     ["docs", `Акты и счета (${data.documents.length})`],
+    ["exec-docs", "Исполнительная документация"],
   ];
   app.innerHTML = shell(`
     <div class="crumbs"><a href="#/overview">← Все объекты</a></div>
@@ -666,6 +667,7 @@ async function renderProject(pid) {
   if (state.tab === "advances") renderCustomerAdvancesTab(body, data);
   if (state.tab === "reports") renderReportsTab(body, data);
   if (state.tab === "docs") renderDocsTab(body, data);
+  if (state.tab === "exec-docs") renderExecutiveDocumentsTab(body, data);
   if (p.archived_at) {
     body.querySelectorAll("button, input, select, textarea").forEach(control => {
       if (control.matches("[data-pay]")) return;
@@ -1831,6 +1833,101 @@ function renderDocsTab(body, data) {
       }
     };
   });
+}
+
+function renderExecutiveDocumentsTab(body, data) {
+  const canCreate = state.me?.role === "owner" && !data.project.archived_at;
+  body.innerHTML = `
+    <div class="toolbar-row">
+      <div><h2>Исполнительная документация</h2>
+        <p class="muted small">Реестр проектов АОСР. Создание черновика не заменяет фактическое освидетельствование и подписи комиссии.</p></div>
+      ${canCreate ? '<button class="btn btn-primary" id="create-aosr">Создать черновик АОСР</button>' : ""}
+    </div>
+    <div id="executive-document-list" aria-live="polite"><p class="muted small">Загружаем реестр…</p></div>`;
+  const list = body.querySelector("#executive-document-list");
+  const load = async () => {
+    try {
+      const result = await api(`/api/projects/${data.project.id}/executive-documents`);
+      const docs = result.documents || [];
+      list.innerHTML = docs.length ? docs.map(d => `
+        <article class="card document-card">
+          <div class="document-main">
+            <div class="document-title-line">
+              <b>${esc(d.doc_number || "Без номера")}</b>
+              ${badge(d.doc_type === "AOSR" ? "АОСР" : "АООК", "b-part")}
+              ${badge(d.status === "draft" ? "Черновик" : "Аннулирован", d.status === "draft" ? "b-wait" : "b-bad")}
+            </div>
+            <div class="document-meta">${esc(d.work_name)} · ${esc(d.work_location)}</div>
+            <div class="muted small">Освидетельствование: ${d.inspection_date ? fmtDate(d.inspection_date) : "не указано"} · Участников: ${(d.participants || []).length}</div>
+            <div class="muted small">РД: ${esc(d.project_document)}</div>
+          </div>
+          <div class="actions doc-actions">
+            ${state.me?.role === "owner" && d.doc_type === "AOSR" ? `<a class="btn btn-ghost btn-sm" href="/api/executive-documents/${d.id}/aosr.docx">Скачать проект DOCX</a>` : ""}
+          </div>
+        </article>`).join("") : '<div class="card empty"><h3>Исполнительных документов пока нет</h3><p>Создайте черновик АОСР после подготовки исходных реквизитов и материалов.</p></div>';
+    } catch (error) {
+      list.innerHTML = `<p class="form-error" role="alert">Не удалось загрузить реестр: ${esc(error.message)}</p>`;
+    }
+  };
+  load();
+  const create = body.querySelector("#create-aosr");
+  if (create) create.onclick = () => openAosrDraftModal(data, load);
+}
+
+function openAosrDraftModal(data, onSuccess) {
+  openModal(`
+    <h2>Новый черновик АОСР</h2>
+    <p class="muted small">Заполняйте по фактическим данным объекта. Не указывайте результат освидетельствования до решения комиссии.</p>
+    <form id="aosr-draft-form" class="form-grid">
+      <label>Номер акта<input name="doc_number" maxlength="100" placeholder="Например, АОСР-01"></label>
+      <label>Дата составления<input name="document_date" type="date"></label>
+      <label>Дата освидетельствования<input name="inspection_date" type="date"></label>
+      <label class="full">Наименование скрытых работ<input name="work_name" required maxlength="4000"></label>
+      <label class="full">Место выполнения работ<input name="work_location" required maxlength="4000" placeholder="Оси, отметки, этаж, участок"></label>
+      <label class="full">Проектная/рабочая документация<input name="project_document" required maxlength="4000" placeholder="Шифр, лист, редакция"></label>
+      <label class="full">Применённые материалы и изделия<textarea name="materials_description" rows="2" maxlength="4000"></textarea></label>
+      <label class="full">Документы качества<textarea name="quality_documents" rows="2" maxlength="4000"></textarea></label>
+      <label class="full">Участники комиссии<textarea name="participants" rows="3" placeholder="Каждая строка: ФИО | роль | организация | основание полномочий"></textarea></label>
+      <label class="full">Результат осмотра<textarea name="inspection_result" rows="2" maxlength="4000" placeholder="Оставьте пустым до фактического осмотра комиссией"></textarea></label>
+      <label class="full">Последующие работы<textarea name="subsequent_work" rows="2" maxlength="4000"></textarea></label>
+      <div class="form-actions full">
+        <button class="btn btn-ghost" type="button" id="aosr-cancel">Отмена</button>
+        <button class="btn btn-primary" type="submit">Сохранить черновик</button>
+      </div>
+    </form>`);
+  document.getElementById("aosr-cancel").onclick = closeModal;
+  const form = document.getElementById("aosr-draft-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const f = form.elements;
+    const participants = f.participants.value.split("\\n").map(line => line.trim()).filter(Boolean).map(line => {
+      const [name = "", role = "", organization = "", authority = ""] = line.split("|").map(x => x.trim());
+      return { name, role, organization, authority };
+    });
+    const requestId = "aosr-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+    const submit = form.querySelector('[type="submit"]');
+    busy(submit, true);
+    try {
+      await api(`/api/projects/${data.project.id}/executive-documents`, {
+        method: "POST",
+        body: {
+          doc_type: "AOSR", request_id: requestId,
+          doc_number: f.doc_number.value, document_date: f.document_date.value,
+          inspection_date: f.inspection_date.value, work_name: f.work_name.value,
+          work_location: f.work_location.value, project_document: f.project_document.value,
+          materials_description: f.materials_description.value,
+          quality_documents: f.quality_documents.value, participants,
+          inspection_result: f.inspection_result.value, subsequent_work: f.subsequent_work.value
+        }
+      });
+      closeModal();
+      toast("Черновик АОСР сохранён");
+      await onSuccess();
+    } catch (error) {
+      busy(submit, false);
+      toast(error.message, "error");
+    }
+  };
 }
 
 function paymentLedgerMarkup(ledger, projectId) {
