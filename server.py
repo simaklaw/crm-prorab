@@ -3057,13 +3057,6 @@ def _project_payment_ledger_payload(conn, company_id, project_id):
     allocation_net = sum(r["amount_kop"] for r in rows
                          if r["event_type"] in ("advance_allocation", "allocation_reversal"))
     cash_received = direct_paid + advance_received
-    rows.sort(key=lambda item: (item["event_date"], item["event_id"]), reverse=True)
-    direct_paid = sum(r["amount_kop"] for r in rows if r["event_type"] == "direct_payment")
-    advance_received = sum(r["amount_kop"] for r in rows if r["event_type"] == "advance_received")
-    advance_refunded = -sum(r["amount_kop"] for r in rows if r["event_type"] == "advance_refund")
-    allocation_net = sum(r["amount_kop"] for r in rows
-                         if r["event_type"] in ("advance_allocation", "allocation_reversal"))
-    cash_received = direct_paid + advance_received
     return {
         "rows": rows,
         "totals": {
