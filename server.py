@@ -2969,7 +2969,7 @@ def _advance_available_kop(conn, advance_id):
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/payment-ledger")
 def _project_payment_ledger_payload(conn, company_id, project_id):
-
+    rows = []
     for row in conn.execute(
             "SELECT ip.id, ip.paid_date event_date, ip.amount_kop, ip.method, ip.comment, "
             "d.id invoice_id, d.number invoice_number, u.name actor_name "
