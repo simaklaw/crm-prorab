@@ -589,6 +589,21 @@ def main():
             expect("Кабель для E2E" in analytics_text and "Крепёж для E2E" in analytics_text,
                    "аналитика закупок сравнивает фактические цены двух материалов")
 
+            # Сбой необязательной аналитики не должен скрывать основные данные склада.
+            owner.route("**/api/procurement/analytics", lambda route: route.fulfill(
+                status=503, content_type="application/json", body='{"error":"E2E: analytics unavailable"}'))
+            owner.click('[data-tab="tasks"]')
+            owner.click('[data-tab="stock"]')
+            owner.wait_for_selector(".stock-material-row")
+            expect("Кабель для E2E" in owner.locator(".stock-material-row").first.inner_text(),
+                   "остатки материалов доступны при недоступности общей аналитики закупок")
+            expect("сравнение закупочных цен" in owner.locator("#tab-body").inner_text(),
+                   "интерфейс сообщает о недоступности необязательной аналитики")
+            owner.unroute("**/api/procurement/analytics")
+            owner.click('[data-tab="tasks"]')
+            owner.click('[data-tab="stock"]')
+            owner.wait_for_selector(".stock-material-row")
+
             received_stock = owner.evaluate("""async pid => {
                 const d = await (await fetch('/api/projects/' + pid + '/materials')).json();
                 return Object.fromEntries(d.materials.map(m => [m.name, {
