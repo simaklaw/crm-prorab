@@ -166,6 +166,13 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual([(r["qty_milli"], r["cost_total_kop"]) for r in returns],
                          [(1333, 13330), (1667, 16670)])
         self.assertEqual(sum(r["cost_total_kop"] for r in returns), issue_row["cost_total_kop"])
+        moves_status, moves = self.owner.json(
+            "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves")
+        self.assertEqual(moves_status, 200, moves)
+        open_issue = next(row for row in moves["open_issues"]
+                          if row["issue_move_id"] == issue["id"])
+        self.assertEqual(open_issue["outstanding_cost_kop"], 0)
+        self.assertEqual(open_issue["returned_cost_kop"], 30000)
 
     def test_purchased_total_is_historical_and_not_current_stock_valuation(self):
         # purchased_kop — накопленная стоимость приходов, а не стоимость остатка.
