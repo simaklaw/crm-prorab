@@ -405,6 +405,26 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, duplicate_entry)
         self.assertTrue(duplicate_entry["idempotent"])
 
+        no_staff_dates = {**staff, "request_id": "staffnodate-" + suffix,
+                          "payload": {k:v for k,v in staff["payload"].items() if k != "start_date"}}
+        st, error = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", no_staff_dates)
+        self.assertEqual(st, 400, error)
+
+        special = {"section_no": 2, "entry_date": "2026-12-03",
+                   "request_id": "special-" + suffix,
+                   "payload": {"journal_name": "Журнал сварочных работ",
+                       "issued_date": "2026-12-01", "organization": "ООО Подрядчик",
+                       "representative": "Иванов И.И.", "handover_date": "2026-12-03",
+                       "receiver": "Петров П.П."}}
+        st, special_entry = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", special)
+        self.assertEqual(st, 201, special_entry)
+        st, error = self.foreman.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries",
+            {**special, "request_id": "special-fm-" + suffix})
+        self.assertEqual(st, 403, error)
+
         work = {"section_no": 3, "entry_date": "2026-12-02",
                 "request_id": "work-" + suffix,
                 "payload": {"conditions": "Работа в дневную смену",
