@@ -1686,15 +1686,29 @@ async function renderStockTab(body, data) {
   const isOwner = state.me && state.me.role === "owner";
   let mats = [], requests = [], suppliers = [], analytics = [], analyticsTruncated = false, projectAnalytics = null, priceTrends = { series: [], alerts: [], truncated: false };
   let transfers = [], companyProjects = [];
+  const optionalWarnings = [];
   try {
-    const [stock, procurement, supplierData, analyticsData, projectAnalyticsData, priceTrendData] = await Promise.all([
+    // Основные данные склада и заявок обязательны. Справочники и аналитика —
+    // вторичные: их сбой не должен скрывать материалы и действующие закупки.
+    const [stock, procurement] = await Promise.all([
       api(`/api/projects/${pid}/materials`),
       api(`/api/projects/${pid}/purchase-requests`),
-      isOwner ? api("/api/suppliers") : Promise.resolve({ suppliers: [] }),
-      isOwner ? api("/api/procurement/analytics") : Promise.resolve({ rows: [] }),
-      isOwner ? api(`/api/projects/${pid}/procurement/analytics`) : Promise.resolve(null),
-      isOwner ? api("/api/procurement/price-trends") : Promise.resolve({ series: [], alerts: [] }),
     ]);
+    const optionalLoads = isOwner ? await Promise.all([
+      api("/api/suppliers").catch(error => ({ __error: error, suppliers: [] })),
+      api("/api/procurement/analytics").catch(error => ({ __error: error, rows: [] })),
+      api(`/api/projects/${pid}/procurement/analytics`).catch(error => ({ __error: error })),
+      api("/api/procurement/price-trends").catch(error => ({ __error: error, series: [], alerts: [] })),
+    ]) : [{ suppliers: [] }, { rows: [] }, null, { series: [], alerts: [] }];
+    const [supplierData, analyticsData, projectAnalyticsData, priceTrendData] = optionalLoads;
+    [
+      ["справочник поставщиков", supplierData],
+      ["сравнение закупочных цен", analyticsData],
+      ["аналитика закупок объекта", projectAnalyticsData],
+      ["динамика закупочных цен", priceTrendData],
+    ].forEach(([label, result]) => {
+      if (result && result.__error) optionalWarnings.push(label);
+    });
     mats = stock.materials || [];
     requests = procurement.requests || [];
     const reservationPairs = await Promise.all(mats.map(async material => {
@@ -1730,6 +1744,7 @@ async function renderStockTab(body, data) {
       <button class="btn btn-ghost" id="purchase-request-btn">Заявка на закупку</button>
       <span class="muted small">Остаток считается по журналу движений. Приёмка согласованной закупки автоматически создаёт приход на склад.</span>
     </div>
+    ${optionalWarnings.length ? `<p class="muted small" role="status">Часть дополнительных данных не загрузилась (${optionalWarnings.map(esc).join(", ")}). Основные остатки и заявки доступны; повторите открытие раздела позже, чтобы обновить аналитику.</p>` : ""}
     ${isOwner && projectAnalytics ? `
       <section class="card procurement-project-summary">
         <h3>Фактические затраты на закупки объекта</h3>
