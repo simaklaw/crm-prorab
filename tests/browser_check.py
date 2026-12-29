@@ -1,4 +1,5 @@
-import csv\nimport base64
+import csv
+import base64
 """Браузерный сквозной сценарий (Playwright, Chromium).
 
 Запуск: python -B tests/browser_check.py
