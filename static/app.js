@@ -1860,8 +1860,13 @@ function renderExecutiveDocumentsTab(body, data) {
             <div class="document-meta">${esc(d.work_name)} · ${esc(d.work_location)}</div>
             <div class="muted small">Освидетельствование: ${d.inspection_date ? fmtDate(d.inspection_date) : "не указано"} · Участников: ${(d.participants || []).length}</div>
             <div class="muted small">РД: ${esc(d.project_document)}</div>
+            <div class="executive-attachments">
+              <b>Приложения (${(d.attachments || []).length})</b>
+              ${(d.attachments || []).map(a => `<div class="document-meta"><a href="/api/files/${Number(a.file_id)}" target="_blank" rel="noopener">${esc(a.name)}</a> · ${esc(({project:"Проектная документация",quality:"Документ качества",laboratory:"Лабораторный протокол",material:"Документ на материал",photo:"Фото",other:"Прочее"})[a.category] || "Прочее")}${a.doc_number ? " · № " + esc(a.doc_number) : ""}${a.doc_date ? " · " + fmtDate(a.doc_date) : ""}${a.pages ? " · " + Number(a.pages) + " л." : ""}</div>`).join("") || '<span class="muted small">Приложения не загружены</span>'}
+            </div>
           </div>
           <div class="actions doc-actions">
+            ${state.me?.role === "owner" && d.status === "draft" ? `<button class="btn btn-ghost btn-sm" type="button" data-aosr-attachment="${d.id}">Добавить приложение</button>` : ""}
             ${state.me?.role === "owner" && d.doc_type === "AOSR" ? `<a class="btn btn-ghost btn-sm" href="/api/executive-documents/${d.id}/aosr.docx">Скачать проект DOCX</a>` : ""}
           </div>
         </article>`).join("") : '<div class="card empty"><h3>Исполнительных документов пока нет</h3><p>Создайте черновик АОСР после подготовки исходных реквизитов и материалов.</p></div>';
@@ -1870,6 +1875,9 @@ function renderExecutiveDocumentsTab(body, data) {
     }
   };
   load();
+  body.querySelectorAll("[data-aosr-attachment]").forEach(button => {
+    button.onclick = () => openAosrAttachmentModal(data, button.dataset.aosrAttachment, load);
+  });
   const create = body.querySelector("#create-aosr");
   if (create) create.onclick = () => openAosrDraftModal(data, load);
 }
@@ -1925,6 +1933,67 @@ function openAosrDraftModal(data, onSuccess) {
       await onSuccess();
     } catch (error) {
       busy(submit, false);
+      toast(error.message, "error");
+    }
+  };
+}
+
+
+function openAosrAttachmentModal(data, documentId, onSuccess) {
+  const m = openModal(\`
+    <h2>Приложение к АОСР</h2>
+    <p class="muted small">Файл сохраняется в хранилище объекта, связывается с черновиком и получает SHA-256. Допустимы PDF, PNG, JPG, WEBP, DOCX и XLSX; максимум 25 МБ.</p>
+    <form id="aosr-attachment-form" class="form-grid">
+      <label class="full">Файл<input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.xlsx" required></label>
+      <label>Тип приложения<select name="category">
+        <option value="project">Проектная документация</option>
+        <option value="quality">Документ качества</option>
+        <option value="laboratory">Лабораторный протокол</option>
+        <option value="material">Документ на материал</option>
+        <option value="photo">Фото</option>
+        <option value="other">Прочее</option>
+      </select></label>
+      <label>Номер документа<input name="doc_number" maxlength="200"></label>
+      <label>Дата документа<input name="doc_date" type="date"></label>
+      <label>Количество листов<input name="pages" type="number" min="0" max="10000" step="1" value="0"></label>
+      <div class="form-actions full">
+        <button class="btn btn-ghost" type="button" id="aosr-attachment-cancel">Отмена</button>
+        <button class="btn btn-primary" type="submit">Загрузить и прикрепить</button>
+      </div>
+    </form>\`);
+  m.querySelector("#aosr-attachment-cancel").onclick = closeModal;
+  const form = m.querySelector("#aosr-attachment-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const file = form.elements.file.files[0];
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      toast("Файл больше 25 МБ", "error");
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    busy(button, true, "Загружаем…");
+    try {
+      const content = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = () => reject(new Error("Не удалось прочитать файл"));
+        reader.readAsDataURL(file);
+      });
+      const requestId = "aosr-file-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+      await api(\`/api/executive-documents/\${Number(documentId)}/attachments\`, {
+        method: "POST",
+        body: {
+          request_id: requestId, filename: file.name, content_b64: content,
+          category: form.elements.category.value, doc_number: form.elements.doc_number.value,
+          doc_date: form.elements.doc_date.value, pages: form.elements.pages.value
+        }
+      });
+      closeModal();
+      toast("Приложение прикреплено к АОСР");
+      await onSuccess();
+    } catch (error) {
+      busy(button, false);
       toast(error.message, "error");
     }
   };
