@@ -70,7 +70,9 @@ class ProjectExpenseTests(unittest.TestCase):
         self.assertIn(status, (200, 201), project)
         self.project_id = project["id"]
 
-    def payload(self, request_id="expense-request-0001", **changes):
+    def payload(self, request_id=None, **changes):
+        if request_id is None:
+            request_id = "expense-" + self._testMethodName.replace("_", "-")[:40]
         body = {
             "expense_date": "2026-12-29",
             "category": "Аренда техники",
