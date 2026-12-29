@@ -2139,7 +2139,7 @@ async function openAosrVersionHistory(documentId) {
 
 function openAosrAttachmentModal(data, documentId, onSuccess) {
   const m = openModal(`
-    <h2>Приложение к АОСР</h2>
+    <h2>Приложение к исполнительному документу</h2>
     <p class="muted small">Файл сохраняется в хранилище объекта, связывается с черновиком и получает SHA-256. Допустимы PDF, PNG, JPG, WEBP, DOCX и XLSX; максимум 25 МБ.</p>
     <form id="aosr-attachment-form" class="form-grid">
       <label class="full">Файл<input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.xlsx" required></label>
@@ -2188,7 +2188,7 @@ function openAosrAttachmentModal(data, documentId, onSuccess) {
         }
       });
       closeModal();
-      toast("Приложение прикреплено к АОСР");
+      toast("Приложение прикреплено к документу");
       await onSuccess();
     } catch (error) {
       busy(button, false);
