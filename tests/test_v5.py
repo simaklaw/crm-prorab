@@ -187,6 +187,60 @@ class V5Test(unittest.TestCase):
         self.assertEqual(status, 400, error)
 
 
+    def test_ks3_aggregates_issued_acts_for_period_and_year_to_date(self):
+        import openpyxl
+
+        suffix = str(time.time_ns())
+        _, _, first_docs = self._accepted_report_and_docs(
+            "ks3a-" + suffix[-10:], period_start="2026-12-01", period_end="2026-12-29")
+        _, _, second_docs = self._accepted_report_and_docs(
+            "ks3b-" + suffix[-10:], period_start="2026-12-01", period_end="2026-12-29")
+        act = next(d for d in first_docs if d["kind"] == "act")
+
+        status, payload, headers = self.owner.raw("GET", f"/api/documents/{act['id']}/ks3.xlsx")
+        self.assertEqual(status, 200)
+        self.assertIn("spreadsheetml", headers.get("Content-Type", ""))
+        self.assertIn("KS-3-working-", headers.get("Content-Disposition", ""))
+        workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+        sheet = workbook["КС-3"]
+        self.assertIn("РАБОЧАЯ ФОРМА КС-3", sheet["A1"].value)
+        self.assertIn("оплаты, авансы и задолженность", sheet["A2"].value)
+        self.assertEqual(sheet["B7"].value, "2026-12-01")
+        self.assertEqual(sheet["E7"].value, "2026-12-29")
+        self.assertEqual(sheet["D12"].value, 20)
+        self.assertEqual(sheet["E12"].value, 20)
+        source = workbook["Источник данных"]
+        self.assertEqual(source["B2"].value, act["id"])
+        self.assertEqual(source["B3"].value, next(d["id"] for d in second_docs if d["kind"] == "act"))
+        self.assertEqual(source["B6"].value, "Да")
+
+        invoice = next(d for d in first_docs if d["kind"] == "invoice")
+        status, error = self.owner.json("GET", f"/api/documents/{invoice['id']}/ks3.xlsx")
+        self.assertEqual(status, 400, error)
+        status, _, _ = self.foreman.raw("GET", f"/api/documents/{act['id']}/ks3.xlsx")
+        self.assertEqual(status, 403)
+
+    def test_ks3_flags_incomplete_history_when_issued_acts_have_no_period(self):
+        import openpyxl
+
+        suffix = str(time.time_ns())
+        self._accepted_report_and_docs("ks3legacy-" + suffix[-10:])
+        _, _, dated_docs = self._accepted_report_and_docs(
+            "ks3dated-" + suffix[-10:], period_start="2026-12-01", period_end="2026-12-29")
+        act = next(d for d in dated_docs if d["kind"] == "act")
+
+        status, payload, _ = self.owner.raw("GET", f"/api/documents/{act['id']}/ks3.xlsx")
+        self.assertEqual(status, 200)
+        workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+        sheet = workbook["КС-3"]
+        self.assertIn("акты без отчётного периода", sheet["A2"].value)
+        self.assertIsNone(sheet["D11"].value)
+        self.assertEqual(sheet["E11"].value, 10)
+        self.assertIsNone(sheet["D12"].value)
+        self.assertEqual(sheet["E12"].value, 10)
+        source = workbook["Источник данных"]
+        self.assertEqual(source["B6"].value, "Нет")
+
     def test_m11_export_uses_issue_snapshots_and_is_scoped_to_recipient(self):
         import openpyxl
 
