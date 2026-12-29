@@ -3068,6 +3068,99 @@ def create_executive_document(h, conn, pid):
     h.send_json({"document": _executive_document_payload(row), "idempotent": False}, status=201)
 
 
+@route("POST", r"/api/executive-documents/(?P<did>\d+)/attachments")
+def upload_executive_document_attachment(h, conn, did):
+    user = h.require_user(conn, "owner")
+    row = _executive_document_row(conn, user, did)
+    if row["doc_type"] != "AOSR" or row["status"] != "draft":
+        raise ApiError(409, "Приложения можно добавлять только к черновику АОСР")
+    project = conn.execute(
+        "SELECT * FROM projects WHERE id=? AND company_id=?",
+        (row["project_id"], user["company_id"])).fetchone()
+    if not project or project["archived_at"]:
+        raise ApiError(409, "Объект отсутствует или находится в архиве")
+    body = h.json_body()
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    filename = Path(str(body.get("filename") or "attachment").replace("\\", "/")).name
+    filename = "".join(ch for ch in filename if ch.isprintable()).strip()[:200]
+    if not filename:
+        raise ApiError(400, "Укажите имя файла")
+    ext = Path(filename).suffix.lower()
+    safe_types = {
+        ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg", ".webp": "image/webp",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+    if ext not in safe_types:
+        raise ApiError(400, "Допустимы PDF, PNG, JPG, WEBP, DOCX и XLSX")
+    try:
+        payload = base64.b64decode(body.get("content_b64") or "", validate=True)
+    except Exception:
+        raise ApiError(400, "Не удалось прочитать содержимое файла")
+    if not payload:
+        raise ApiError(400, "Файл пуст")
+    if len(payload) > 25 * 1024 * 1024:
+        raise ApiError(413, "Размер приложения не должен превышать 25 МБ")
+    category = str(body.get("category") or "other").strip()
+    allowed_categories = {"project", "quality", "laboratory", "material", "photo", "other"}
+    if category not in allowed_categories:
+        raise ApiError(400, "Неизвестный тип приложения")
+    doc_number = str(body.get("doc_number") or "").strip()[:200]
+    doc_date = str(body.get("doc_date") or "").strip()
+    if doc_date:
+        try:
+            datetime.strptime(doc_date, "%Y-%m-%d")
+        except ValueError:
+            raise ApiError(400, "Дата документа должна быть календарной датой ГГГГ-ММ-ДД")
+    try:
+        pages = int(body.get("pages") or 0)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Число листов должно быть целым")
+    if pages < 0 or pages > 10000:
+        raise ApiError(400, "Число листов должно быть от 0 до 10000")
+    digest = hashlib.sha256(payload).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps(
+        {"filename": filename, "sha256": digest, "category": category,
+         "doc_number": doc_number, "doc_date": doc_date, "pages": pages},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        current = _executive_document_row(conn, user, did)
+        attachments = json.loads(current["attachments_json"] or "[]")
+        previous = next((item for item in attachments if item.get("request_id") == request_id), None)
+        if previous:
+            if previous.get("request_fingerprint") != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого приложения")
+            h.send_json({"attachment": previous, "idempotent": True})
+            return
+        cur = conn.execute(
+            "INSERT INTO project_files (project_id, company_id, kind, name, mime, size_bytes, data, created_by, created_at) "
+            "VALUES (?,?, 'doc', ?, ?, ?, ?, ?, ?)",
+            (current["project_id"], user["company_id"], filename, safe_types[ext],
+             len(payload), payload, user["id"], now_iso()))
+        attachment = {
+            "file_id": cur.lastrowid, "name": filename, "category": category,
+            "doc_number": doc_number, "doc_date": doc_date, "pages": pages,
+            "size_bytes": len(payload), "sha256": digest, "request_id": request_id,
+            "request_fingerprint": fingerprint, "uploaded_by": user["id"],
+            "uploaded_at": now_iso()
+        }
+        attachments.append(attachment)
+        conn.execute("UPDATE executive_documents SET attachments_json=?, updated_at=? WHERE id=?",
+                     (json.dumps(attachments, ensure_ascii=False), now_iso(), current["id"]))
+        conn.execute(
+            "INSERT INTO executive_document_events (company_id, project_id, document_id, event, details, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,'attachment_added',?,?,?,?)",
+            (user["company_id"], current["project_id"], current["id"],
+             f"Добавлено приложение «{filename}» ({category}), SHA-256 {digest}",
+             user["id"], str(user.get("name") or ""), now_iso()))
+        log_audit(conn, user, "executive_document_attachment_added", "executive_document",
+                  current["id"], f"Приложение: {filename}", project_id=current["project_id"])
+    h.send_json({"attachment": attachment, "idempotent": False}, status=201)
+
+
 @route("GET", r"/api/executive-documents/(?P<did>\d+)/aosr\.docx")
 def export_aosr_docx(h, conn, did):
     user = h.require_user(conn, "owner")
@@ -8652,6 +8745,13 @@ def delete_project_file(h, conn, fid):
             raise ApiError(409, "Фотографии отчёта являются частью истории приёмки и не удаляются отдельно")
         if conn.execute("SELECT 1 FROM purchase_documents WHERE file_id=?", (current["id"],)).fetchone():
             raise ApiError(409, "Документы закупки являются частью истории поставки и отдельно не удаляются")
+        executive_rows = conn.execute(
+            "SELECT attachments_json FROM executive_documents WHERE company_id=?",
+            (user["company_id"],)).fetchall()
+        if any(any(int(item.get("file_id") or 0) == int(current["id"])
+                   for item in json.loads(doc["attachments_json"] or "[]"))
+               for doc in executive_rows):
+            raise ApiError(409, "Файл является приложением исполнительного документа и не удаляется отдельно")
         n = conn.execute("SELECT COUNT(*) c FROM snags WHERE file_id=?",
                          (current["id"],)).fetchone()["c"]
         if n:
