@@ -1680,8 +1680,8 @@ function renderDocsTab(body, data) {
     ledgerPanel.innerHTML = '<p class="muted small">Загружаем журнал расчётов…</p>';
     try {
       const ledger = await api(`/api/projects/${data.project.id}/payment-ledger`);
-      ledgerPanel.innerHTML = paymentLedgerMarkup(ledger);
-      bindPaymentLedgerFilters(ledgerPanel, ledger.rows || []);
+      ledgerPanel.innerHTML = paymentLedgerMarkup(ledger, data.project.id);
+      bindPaymentLedgerFilters(ledgerPanel, ledger.rows || [], data.project.id);
       ledgerLoaded = true;
     } catch (error) {
       ledgerPanel.innerHTML = `<p class="form-error" role="alert">Не удалось загрузить журнал: ${esc(error.message)}. Повторите открытие раздела.</p>`;
@@ -1721,7 +1721,7 @@ function renderDocsTab(body, data) {
   });
 }
 
-function paymentLedgerMarkup(ledger) {
+function paymentLedgerMarkup(ledger, projectId) {
   const totals = ledger.totals || {};
   const methodLabels = { bank: "Банк", cash: "Наличные", card: "Карта", other: "Другое" };
   const rows = ledger.rows || [];
@@ -1745,6 +1745,7 @@ function paymentLedgerMarkup(ledger) {
   return `
     <div class="payment-ledger-heading">
       <div><h3>Журнал расчётов</h3><p class="muted small">Поступления и возвраты показывают реальные движения денег. Зачёты и их сторно уменьшают или восстанавливают долг по счёту, но не являются повторным движением денег.</p></div>
+      <a class="btn btn-secondary payment-ledger-export" id="payment-ledger-export" href="/api/projects/${Number(projectId)}/payment-ledger/export.csv">Скачать CSV</a>
     </div>
     <div class="payment-ledger-summary" aria-label="Итоги расчётов">
       <div><span>Получено денег</span><b id="ledger-cash-received">${money(totals.cash_received_kop || 0)}</b><small>Прямые оплаты + авансы</small></div>
@@ -1774,7 +1775,7 @@ function paymentLedgerMarkup(ledger) {
   `;
 }
 
-function bindPaymentLedgerFilters(panel, rows) {
+function bindPaymentLedgerFilters(panel, rows, projectId) {
   const tbody = panel.querySelector("#payment-ledger-rows");
   const count = panel.querySelector("#payment-ledger-count");
   const from = panel.querySelector("#ledger-from");
@@ -1816,6 +1817,10 @@ function bindPaymentLedgerFilters(panel, rows) {
     panel.querySelector("#ledger-cash-net").textContent = money(cashReceived - refunds);
     panel.querySelector("#ledger-invoice-applied").textContent = money(direct + allocations);
     count.textContent = `Показано ${filtered.length} из ${rows.length} операций. Суммы зачётов не включены в денежные поступления.`;
+    const params = new URLSearchParams();
+    if (from.value) params.set("from", from.value);
+    if (to.value) params.set("to", to.value);
+    exportLink.href = `/api/projects/${Number(projectId)}/payment-ledger/export.csv${params.size ? "?" + params.toString() : ""}`;
   };
   [from, to, type].forEach(control => control.addEventListener("change", render));
 }
