@@ -143,6 +143,14 @@ class StockTransferTests(unittest.TestCase):
             issue_row = db.execute(
                 "SELECT cost_total_kop FROM stock_moves WHERE id=?", (issue["id"],)).fetchone()
         self.assertEqual(issue_row["cost_total_kop"], 30000)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            issue_event = db.execute(
+                "SELECT * FROM stock_cost_events WHERE source_type='stock_move' "
+                "AND source_id=? AND event_type='issue'", (issue["id"],)).fetchone()
+        self.assertIsNotNone(issue_event)
+        self.assertEqual((issue_event["qty_delta_milli"], issue_event["unknown_qty_delta_milli"],
+                          issue_event["cost_delta_kop"]), (-3000, 0, -30000))
 
         # Поздняя закупка по другой цене не должна переписать снимок уже выданной партии.
         later_receipt_status, later_receipt = self.owner.json(
@@ -181,6 +189,16 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual([(r["qty_milli"], r["cost_total_kop"]) for r in returns],
                          [(1333, 13330), (1667, 16670)])
         self.assertEqual(sum(r["cost_total_kop"] for r in returns), issue_row["cost_total_kop"])
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            return_events = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop, related_event_id "
+                "FROM stock_cost_events WHERE event_type='return' AND source_type='stock_move' "
+                "AND source_id IN (?,?) ORDER BY id", (first["id"], second["id"])).fetchall()
+        self.assertEqual(
+            [(x["qty_delta_milli"], x["unknown_qty_delta_milli"], x["cost_delta_kop"])
+             for x in return_events], [(1333, 0, 13330), (1667, 0, 16670)])
+        self.assertTrue(all(x["related_event_id"] == issue_event["id"] for x in return_events))
         moves_status, moves = self.owner.json(
             "GET", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves")
         self.assertEqual(moves_status, 200, moves)
@@ -204,6 +222,13 @@ class StockTransferTests(unittest.TestCase):
             reserved_issue = db.execute(
                 "SELECT cost_total_kop FROM stock_moves WHERE id=?", (consumed["id"],)).fetchone()
         self.assertEqual(reserved_issue["cost_total_kop"], 20000)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            reserved_event = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "FROM stock_cost_events WHERE source_type='stock_move' AND source_id=? "
+                "AND event_type='issue'", (consumed["id"],)).fetchone()
+        self.assertEqual(tuple(reserved_event), (-2000, 0, -20000))
 
         legacy_status, legacy_issue = self.owner.json(
             "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
