@@ -1835,15 +1835,133 @@ function renderDocsTab(body, data) {
   });
 }
 
+function renderConstructionJournalWorkspace(body, data) {
+  const canCreate = state.me?.role === "owner" && !data.project.archived_at;
+  const root = body.querySelector("#construction-journal-workspace");
+  const list = root?.querySelector("#construction-journal-list");
+  if (!root || !list) return;
+  const load = async () => {
+    try {
+      const result = await api(`/api/projects/${data.project.id}/construction-journals`);
+      const journals = result.journals || [];
+      list.innerHTML = journals.length ? journals.map(j => `
+        <article class="card document-card">
+          <div class="document-main">
+            <div class="document-title-line"><b>Журнал № ${esc(j.journal_number)}</b>${badge(j.status === "active" ? "Ведётся" : "Закрыт", j.status === "active" ? "b-wait" : "b-part")}</div>
+            <div class="document-meta">${esc(({construction:"Строительство",reconstruction:"Реконструкция",capital_repair:"Капитальный ремонт"})[j.construction_type] || j.construction_type)} · начало ${fmtDate(j.start_date)}${j.end_date ? " · окончание " + fmtDate(j.end_date) : ""}</div>
+            <div class="muted small">${j.entries.length} записей · разделы: ${Object.entries(j.sections).map(([k,v]) => k + " — " + v).join(" · ") || "пока пусто"}</div>
+            <div class="muted small">Режим: ${esc(j.mode_label)}. Это не XML-журнал по приказу № 1026/пр и не электронный документ с юридически значимой подписью.</div>
+            <details><summary>Записи журнала</summary>
+              ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id : ""}<br>${esc(Object.entries(e.payload || {}).map(([k,v]) => v ? v : "").filter(Boolean).join(" · "))}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
+            </details>
+          </div>
+          <div class="actions doc-actions">
+            ${j.status === "active" ? `
+              <button class="btn btn-ghost btn-sm" data-journal-entry="1" data-journal-id="${j.id}">Персонал · раздел 1</button>
+              <button class="btn btn-ghost btn-sm" data-journal-entry="3" data-journal-id="${j.id}">Работы · раздел 3</button>
+              ${state.me?.role === "owner" ? '<button class="btn btn-ghost btn-sm" data-journal-entry="2" data-journal-id="' + j.id + '">Спецжурналы · раздел 2</button><button class="btn btn-ghost btn-sm" data-journal-entry="5" data-journal-id="' + j.id + '">Исполнительные документы · раздел 5</button>' : ""}
+            ` : ""}
+          </div>
+        </article>`).join("") : '<div class="card empty"><h3>Общий журнал пока не создан</h3><p>Создайте рабочую карточку журнала и вносите подтверждённые записи по мере выполнения работ.</p></div>';
+      list.querySelectorAll("[data-journal-entry]").forEach(button => {
+        button.onclick = () => openConstructionJournalEntryModal(data, button.dataset.journalId, Number(button.dataset.journalEntry), load);
+      });
+    } catch (error) {
+      list.innerHTML = `<p class="form-error" role="alert">Не удалось загрузить журналы: ${esc(error.message)}</p>`;
+    }
+  };
+  const create = root.querySelector("#create-construction-journal");
+  if (create) create.onclick = () => openConstructionJournalModal(data, load);
+  load();
+}
+
+function openConstructionJournalModal(data, onSuccess) {
+  const m = openModal(`
+    <h2>Новый общий журнал работ</h2>
+    <p class="muted small">Рабочий реестр и бумажная заготовка. Не является XML-журналом по приказу № 1026/пр.</p>
+    <form id="construction-journal-form" class="form-grid">
+      <label>Номер журнала<input name="journal_number" required maxlength="100"></label>
+      <label>Вид работ<select name="construction_type"><option value="construction">Строительство</option><option value="reconstruction">Реконструкция</option><option value="capital_repair">Капитальный ремонт</option></select></label>
+      <label>Дата начала работ<input name="start_date" type="date" required></label>
+      <label>Номер разрешения на строительство<input name="permit_number" maxlength="120"></label>
+      <label>Дата разрешения<input name="permit_date" type="date"></label>
+      <label class="full">Застройщик / технический заказчик — организация<input name="developer_org" maxlength="250"></label>
+      <label>Представитель<input name="developer_person" maxlength="200"></label>
+      <label>Должность<input name="developer_position" maxlength="200"></label>
+      <label class="full">Основание полномочий<input name="developer_authority" maxlength="500"></label>
+      <label class="full">Лицо, осуществляющее строительство — организация<input name="builder_org" maxlength="250"></label>
+      <label>Представитель<input name="builder_person" maxlength="200"></label>
+      <label>Должность<input name="builder_position" maxlength="200"></label>
+      <label class="full">Основание полномочий<input name="builder_authority" maxlength="500"></label>
+      <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-cancel">Отмена</button><button class="btn btn-primary" type="submit">Создать рабочий журнал</button></div>
+    </form>`);
+  m.querySelector("#journal-cancel").onclick = closeModal;
+  const form = m.querySelector("#construction-journal-form");
+  form.onsubmit = async event => {
+    event.preventDefault(); const f = form.elements; const button = form.querySelector('[type="submit"]'); busy(button, true);
+    const parties = {
+      developer: {organization:f.developer_org.value,representative:f.developer_person.value,position:f.developer_position.value,authority:f.developer_authority.value},
+      construction_organization: {organization:f.builder_org.value,representative:f.builder_person.value,position:f.builder_position.value,authority:f.builder_authority.value}
+    };
+    try {
+      await api(`/api/projects/${data.project.id}/construction-journals`, {method:"POST",body:{
+        journal_number:f.journal_number.value,construction_type:f.construction_type.value,
+        start_date:f.start_date.value,permit_number:f.permit_number.value,permit_date:f.permit_date.value,
+        parties,request_id:"journal-"+(crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))
+      }});
+      closeModal(); toast("Рабочий журнал создан"); await onSuccess();
+    } catch(error) { busy(button,false); toast(error.message,"error"); }
+  };
+}
+
+function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess) {
+  const schemas = {
+    1: {title:"Раздел 1 · Инженерно-технический персонал", fields:[["organization","Организация",true],["person_name","ФИО специалиста",true],["position","Должность",true],["work_type","Вид выполняемых работ",true],["start_date","Дата начала работы на объекте","date"],["end_date","Дата окончания работы на объекте","date"]]},
+    2: {title:"Раздел 2 · Специальные журналы", fields:[["journal_name","Наименование специального журнала",true],["issued_date","Дата выдачи","date",true],["organization","Организация",true],["representative","Представитель",true],["handover_date","Дата передачи заказчику","date"],["receiver","Получатель",false]]},
+    3: {title:"Раздел 3 · Сведения о выполнении работ", fields:[["conditions","Условия производства работ",false],["work_name","Наименование и описание работ",true],["work_location","Место работ: оси, отметки, этаж/участок",true],["method","Методы выполнения",false],["materials","Материалы, изделия и конструкции",false],["tests","Испытания и опробования",false]]},
+    5: {title:"Раздел 5 · Исполнительная документация", fields:[["document_name","Наименование документа",true],["document_number","Номер документа",true],["document_date","Дата подписания","date",true],["work_type","Вид работ",true],["work_location","Место расположения конструкции/участка",true],["signers","Должности и ФИО подписантов",true]]}
+  };
+  const schema = schemas[sectionNo]; if (!schema) return;
+  const m = openModal(`
+    <h2>${schema.title}</h2>
+    <p class="muted small">Дата записи — дата фактического события, а не дата ввода в CRM.</p>
+    <form id="construction-journal-entry-form" class="form-grid">
+      <label>Дата события<input name="entry_date" type="date" required></label>
+      ${schema.fields.map(([name,label,type,required]) => `<label class="full">${label}${type === "date" ? `<input name="${name}" type="date" ${required ? "required" : ""}>` : `<textarea name="${name}" rows="2" maxlength="4000" ${required ? "required" : ""}></textarea>`}</label>`).join("")}
+      <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-entry-cancel">Отмена</button><button class="btn btn-primary" type="submit">Добавить запись</button></div>
+    </form>`);
+  m.querySelector("#journal-entry-cancel").onclick = closeModal;
+  const form = m.querySelector("#construction-journal-entry-form");
+  form.onsubmit = async event => {
+    event.preventDefault(); const f = form.elements; const payload = {};
+    for (const [name] of schema.fields) payload[name] = f[name].value;
+    const button = form.querySelector('[type="submit"]'); busy(button,true);
+    try {
+      await api(`/api/construction-journals/${Number(journalId)}/entries`, {method:"POST",body:{
+        section_no:sectionNo,entry_date:f.entry_date.value,payload,
+        request_id:"jentry-"+(crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))
+      }});
+      closeModal(); toast("Запись добавлена в журнал"); await onSuccess();
+    } catch(error) { busy(button,false); toast(error.message,"error"); }
+  };
+}
+
 function renderExecutiveDocumentsTab(body, data) {
   const canCreate = state.me?.role === "owner" && !data.project.archived_at;
   body.innerHTML = `
+    <section id="construction-journal-workspace" class="card" style="margin-bottom:18px">
+      <div class="toolbar-row"><div><h2>Общий журнал работ</h2>
+        <p class="muted small">Рабочий реестр по приказу № 1026/пр. Электронный XML-режим и подписание пока не реализованы.</p></div>
+        ${canCreate ? '<button class="btn btn-secondary" id="create-construction-journal">Создать журнал</button>' : ""}</div>
+      <div id="construction-journal-list" aria-live="polite"><p class="muted small">Загружаем журналы…</p></div>
+    </section>
     <div class="toolbar-row">
       <div><h2>Исполнительная документация</h2>
         <p class="muted small">Реестр АОСР и АООК. Черновики помогают собрать реквизиты, но не заменяют фактическое освидетельствование и подписи комиссии.</p></div>
       ${canCreate ? '<div class="actions"><button class="btn btn-primary" id="create-aosr">Создать АОСР</button><button class="btn btn-secondary" id="create-aook">Создать АООК</button></div>' : ""}
     </div>
     <div id="executive-document-list" aria-live="polite"><p class="muted small">Загружаем реестр…</p></div>`;
+  renderConstructionJournalWorkspace(body, data);
   const list = body.querySelector("#executive-document-list");
   let executiveDocuments = [];
   const load = async () => {
