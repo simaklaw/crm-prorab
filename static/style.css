@@ -1205,6 +1205,16 @@ tr:hover td { background: #fcfaf5; }
 }
 .docs-overview-item.docs-overview-debt > b { color: var(--bad); }
 .docs-toolbar { align-items: center; margin-bottom: 18px; }
+.document-period-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 540px;
+  margin: 12px 0 6px;
+}
+@media (max-width: 640px) {
+  .document-period-fields { grid-template-columns: 1fr; }
+}
 .document-card {
   align-items: center;
   padding: 15px 16px;
