@@ -332,6 +332,12 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, allocated)
         self.assertEqual(sum(x["transport_cost_kop"] for x in allocated["allocations"]), 1000)
         self.assertEqual([x["transport_cost_kop"] for x in allocated["allocations"]], [334, 333, 333])
+        with sqlite3.connect(self.db) as db:
+            freight_events = db.execute(
+                "SELECT cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' AND source_type='purchase_delivery_allocation' "
+                "ORDER BY id").fetchall()
+        self.assertEqual([row[0] for row in freight_events[-3:]], [334, 333, 333])
 
         st, repeated = self.owner.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
             "transport_cost": "10.00"})
