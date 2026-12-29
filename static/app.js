@@ -1781,6 +1781,7 @@ function bindPaymentLedgerFilters(panel, rows, projectId) {
   const from = panel.querySelector("#ledger-from");
   const to = panel.querySelector("#ledger-to");
   const type = panel.querySelector("#ledger-type");
+  const exportLink = panel.querySelector("#payment-ledger-export");
   const render = () => {
     const filtered = rows.filter(row =>
       (!from.value || row.event_date >= from.value) &&
@@ -1824,6 +1825,7 @@ function bindPaymentLedgerFilters(panel, rows, projectId) {
     exportLink.href = `/api/projects/${Number(projectId)}/payment-ledger/export.csv${params.toString() ? "?" + params.toString() : ""}`;
   };
   [from, to, type].forEach(control => control.addEventListener("change", render));
+  render();
 }
 
 function paymentHistoryMarkup(history) {
