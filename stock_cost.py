@@ -131,3 +131,81 @@ def allocate_return_cost(
         "cost_total_kop": cost_delta,
         "cumulative_returned_cost_kop": cumulative_cost,
     }
+
+def replay_cost_events(events) -> dict:
+    """Replay append-only signed deltas into separate known and unknown stock pools.
+
+    Each event must contain:
+      * effective_at: ISO-like sortable timestamp;
+      * event_seq (or id): stable tie-breaker within the same timestamp;
+      * qty_delta_milli: signed physical quantity delta;
+      * unknown_qty_delta_milli: signed delta of quantity whose cost is unknown;
+      * cost_delta_kop: signed known-pool cost delta, or None only when the
+        event changes unknown quantity without changing known-pool value.
+
+    The caller supplies events for one material. This function intentionally
+    does not query or infer historical data.
+    """
+    normalized = []
+    seen = set()
+    for event in events:
+        item = dict(event)
+        if "effective_at" not in item:
+            raise ValueError("each cost event requires effective_at")
+        sequence = item.get("event_seq", item.get("id"))
+        if sequence is None:
+            raise ValueError("each cost event requires event_seq or id")
+        sequence = int(sequence)
+        if sequence in seen:
+            raise ValueError("event sequence must be unique for one material")
+        seen.add(sequence)
+        qty_delta = int(item["qty_delta_milli"])
+        unknown_delta = int(item["unknown_qty_delta_milli"])
+        cost_delta = item.get("cost_delta_kop")
+        if cost_delta is not None:
+            cost_delta = int(cost_delta)
+        known_delta = qty_delta - unknown_delta
+        if abs(unknown_delta) > abs(qty_delta) and qty_delta != 0:
+            raise ValueError("unknown quantity delta cannot exceed total quantity delta")
+        if qty_delta == 0 and unknown_delta != 0:
+            raise ValueError("unknown quantity cannot change without physical quantity")
+        if qty_delta and ((qty_delta > 0) != (unknown_delta >= 0)):
+            raise ValueError("unknown and total quantity deltas must have the same direction")
+        if cost_delta is None and known_delta != 0:
+            raise ValueError("unknown cost event cannot also change known quantity")
+        if cost_delta is not None and cost_delta < 0 and known_delta > 0:
+            raise ValueError("positive known quantity cannot have negative cost delta")
+        if cost_delta is not None and cost_delta > 0 and known_delta < 0:
+            raise ValueError("negative known quantity cannot have positive cost delta")
+        normalized.append((str(item["effective_at"]), sequence, qty_delta,
+                           unknown_delta, known_delta, cost_delta, item))
+
+    normalized.sort(key=lambda row: (row[0], row[1]))
+    known_qty = 0
+    known_cost = 0
+    unknown_qty = 0
+    history = []
+    for effective_at, sequence, qty_delta, unknown_delta, known_delta, cost_delta, item in normalized:
+        known_qty += known_delta
+        unknown_qty += unknown_delta
+        if cost_delta is not None:
+            known_cost += cost_delta
+        if known_qty < 0 or unknown_qty < 0 or known_cost < 0:
+            raise ValueError(f"cost event {sequence} creates a negative stock pool")
+        if known_qty == 0 and known_cost != 0:
+            raise ValueError(f"cost event {sequence} leaves value without known quantity")
+        history.append({
+            "event_seq": sequence,
+            "effective_at": effective_at,
+            "known_qty_milli": known_qty,
+            "unknown_qty_milli": unknown_qty,
+            "known_cost_kop": known_cost,
+            "total_qty_milli": known_qty + unknown_qty,
+        })
+    return {
+        "known_qty_milli": known_qty,
+        "unknown_qty_milli": unknown_qty,
+        "known_cost_kop": known_cost,
+        "total_qty_milli": known_qty + unknown_qty,
+        "history": history,
+    }
