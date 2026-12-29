@@ -478,6 +478,31 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 201, receipt)
         advance_id = receipt["id"]
         self.assertEqual(receipt["available_kop"], 70000)
+
+        # Даже в пределах одной компании аванс нельзя зачесть в счёт другого объекта.
+        st, other_project = self.owner.json("POST", "/api/projects", {
+            "name": "Другой объект для проверки аванса", "address": "Тестовый адрес"})
+        self.assertEqual(st, 201, other_project)
+        db_scope = sqlite3.connect(self.db)
+        try:
+            cur_batch = db_scope.execute(
+                "INSERT INTO doc_batches (project_id, request_id, created_at) VALUES (?,?,?)",
+                (other_project["id"], "advance-cross-project-batch", "2027-03-10T00:00:00Z"))
+            cur_invoice = db_scope.execute(
+                "INSERT INTO documents (batch_id, company_id, project_id, kind, number, total_kop, created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (cur_batch.lastrowid, 1, other_project["id"], "invoice",
+                 "CROSS-PROJECT-ADVANCE-001", 10000, "2027-03-10T00:00:00Z"))
+            foreign_project_invoice_id = cur_invoice.lastrowid
+            db_scope.commit()
+        finally:
+            db_scope.close()
+        st, cross_project = self.owner.json(
+            "POST", f"/api/customer-advances/{advance_id}/allocations", {
+                "request_id": "advance-cross-proj-01",
+                "invoice_document_id": foreign_project_invoice_id,
+                "amount": "1", "allocated_date": "2027-03-10"})
+        self.assertEqual(st, 404, cross_project)
         st, after_receipt = self.owner.json("GET", "/api/projects/1")
         self.assertEqual(st, 200, after_receipt)
         self.assertEqual(after_receipt["paid_kop"], baseline_paid_kop)
