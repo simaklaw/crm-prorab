@@ -1222,6 +1222,35 @@ tr:hover td { background: #fcfaf5; }
   border-radius: inherit;
   background: var(--ok);
 }
+.document-payment-history {
+  max-width: 720px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-muted);
+}
+.document-payment-history[hidden] { display: none; }
+.document-history-wrap { margin-top: 10px; }
+.document-history-wrap > button { min-height: 40px; }
+.payment-history-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+}
+.payment-history-summary b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.document-payment-history h4 { margin: 12px 0 6px; color: var(--deep); font-size: 12px; }
+.payment-history-entry { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.payment-history-entry:last-child { border-bottom: 0; }
+.payment-history-reversal { margin-top: 4px; color: var(--bad); font-size: 11px; }
+@media (max-width: 640px) {
+  .document-payment-history { padding: 10px; }
+  .payment-history-summary { grid-template-columns: 1fr; }
+  .document-history-wrap > button { width: 100%; min-height: 44px; }
+}
 .document-void-reason {
   margin-top: 6px;
   color: var(--bad);
