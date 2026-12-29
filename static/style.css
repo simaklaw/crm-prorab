@@ -930,3 +930,51 @@ tr:hover td { background: #fcfaf5; }
 .logo svg { display: block; width: 20px; height: 20px; }
 .app-sidebar .logo svg { width: 21px; height: 21px; }
 .login-card .logo svg { width: 22px; height: 22px; }
+
+
+/* Object workspace: horizontal workstream navigation and clearer stock hierarchy */
+.project-tabs-heading + .tabs {
+  display:flex; flex-wrap:nowrap; gap:7px; overflow-x:auto;
+  overscroll-behavior-x:contain; scrollbar-width:thin;
+  scrollbar-color:#c9b9a5 transparent; padding:2px 2px 11px;
+  scroll-padding-inline:12px;
+}
+.project-tabs-heading + .tabs .tab { flex:0 0 auto; white-space:nowrap; }
+.stock-material-row {
+  align-items:flex-start; padding:17px 18px; gap:16px; border-color:#e3dccf;
+}
+.stock-material-main { flex:1 1 420px; min-width:0; }
+.stock-material-main > b {
+  display:inline-block; margin:0 7px 5px 0; color:#263b2e; font-size:15px;
+}
+.stock-material-main > .muted.small { line-height:1.55; }
+.stock-material-actions {
+  flex:0 1 auto; align-self:center; justify-content:flex-end;
+}
+.procurement-request-card {
+  margin-bottom:12px; padding:16px 18px; border-color:#e3dccf;
+}
+.procurement-request-card > .row-between { gap:10px; margin-bottom:8px; }
+.procurement-request-card .doc-line { padding:9px 0; }
+.procurement-project-summary {
+  padding:17px 18px; border-left:3px solid #bd8a5b;
+}
+.procurement-project-summary h3 { margin-top:0; }
+.procurement-project-summary .kv > div {
+  min-width:0; padding:9px 10px; border-radius:8px; background:#f7f4ed;
+}
+.procurement-project-summary .kv b {
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+@media (max-width:640px) {
+  .stock-material-row { padding:14px; gap:12px; }
+  .stock-material-actions {
+    width:100%; justify-content:flex-start; padding-top:10px;
+    border-top:1px solid #eee8dd;
+  }
+  .stock-material-actions .btn { min-height:44px; }
+  .procurement-request-card { padding:14px; }
+  .procurement-request-card .actions { width:100%; }
+  .procurement-request-card .actions .btn { min-height:44px; }
+  .project-tabs-heading + .tabs .tab { min-height:44px; }
+}
