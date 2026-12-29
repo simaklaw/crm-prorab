@@ -3328,6 +3328,10 @@ def create_construction_journal_entry(h, conn, jid):
         clean[key] = _journal_text(payload, key, label, limit, required)
         if key in ("start_date","end_date","issued_date","handover_date","document_date") and clean[key]:
             clean[key] = valid_date_str(clean[key], label)
+    if section_no == 5:
+        if payload.get("confirmed_signed") is not True:
+            raise ApiError(400, "Подтвердите, что исполнительный документ фактически подписан всеми необходимыми лицами")
+        clean["confirmed_signed"] = True
     if section_no == 1 and not (clean.get("start_date") or clean.get("end_date")):
         raise ApiError(400, "Для раздела 1 укажите дату начала или окончания работы специалиста")
     if section_no == 1 and clean.get("start_date") and clean.get("end_date") and clean["end_date"] < clean["start_date"]:
