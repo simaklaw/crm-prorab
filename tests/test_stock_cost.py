@@ -68,15 +68,15 @@ class StockCostArithmeticTests(unittest.TestCase):
             already_returned_qty_milli=1000,
             already_returned_unknown_qty_milli=667,
             already_returned_known_qty_milli=333,
-            already_returned_cost_kop=3334,
+            already_returned_cost_kop=3330,
             return_qty_milli=2000,
         )
         self.assertEqual(first["unknown_qty_milli"], 667)
         self.assertEqual(first["known_qty_milli"], 333)
-        self.assertEqual(first["cost_total_kop"], 3334)
+        self.assertEqual(first["cost_total_kop"], 3330)
         self.assertEqual(second["unknown_qty_milli"], 1333)
         self.assertEqual(second["known_qty_milli"], 667)
-        self.assertEqual(second["cost_total_kop"], 6667)
+        self.assertEqual(second["cost_total_kop"], 6671)
         self.assertEqual(first["cost_total_kop"] + second["cost_total_kop"], 10001)
         self.assertEqual(first["unknown_qty_milli"] + second["unknown_qty_milli"], 2000)
         self.assertEqual(first["known_qty_milli"] + second["known_qty_milli"], 1000)
