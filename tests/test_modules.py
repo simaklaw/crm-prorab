@@ -111,7 +111,8 @@ class ModulesTest(unittest.TestCase):
     def test_01_price_book_crud_and_search(self):
         st, data = self.owner.json("POST", "/api/price-book", {
             "name": "Кладка перегородок", "unit": "м²", "qty": "10",
-            "price": "1500,50", "section": "Отделочные", "note": "газоблок"})
+            "price": "1500,50", "section": "Отделочные", "note": "газоблок",
+            "norm_code": "08-02-001-01", "norm_source": "ФСНБ-2022, ФГИС ЦС"})
         self.assertEqual(st, 201, data)
         bid = data["id"]
 
@@ -119,6 +120,13 @@ class ModulesTest(unittest.TestCase):
         st, _ = self.owner.json("POST", "/api/price-book", {
             "name": "Кладка перегородок", "unit": "м²", "price": "100"})
         self.assertEqual(st, 400)
+
+        # Код нормы без источника не принимается: код должен быть проверяемым.
+        st, error = self.owner.json("POST", "/api/price-book", {
+            "name": "Позиция без источника нормы", "unit": "шт", "price": "100",
+            "norm_code": "01-01-001-01"})
+        self.assertEqual(st, 400, error)
+        self.assertIn("источник", str(error))
 
         # Пустая цена — ошибка, не ноль.
         st, _ = self.owner.json("POST", "/api/price-book", {
@@ -130,7 +138,14 @@ class ModulesTest(unittest.TestCase):
         self.assertEqual(len(data["items"]), 1)
         self.assertEqual(data["items"][0]["price_kop"], 150050)
         self.assertEqual(data["items"][0]["amount_kop"], 1500500)
+        self.assertEqual(data["items"][0]["norm_code"], "08-02-001-01")
+        self.assertEqual(data["items"][0]["norm_source"], "ФСНБ-2022, ФГИС ЦС")
         self.assertIn("Отделочные", data["sections"])
+
+        # Поиск находит позицию и по коду нормы.
+        st, data = self.owner.json("GET", "/api/price-book?q=" + quote("08-02-001-01"))
+        self.assertEqual(st, 200)
+        self.assertEqual([item["id"] for item in data["items"]], [bid])
         type(self).book_id = bid
 
         # Прораб справочник не видит и не ведёт.
@@ -143,7 +158,8 @@ class ModulesTest(unittest.TestCase):
     def test_02_from_price_book_and_manual_items(self):
         # Ручная позиция прямо в смету «Дома».
         st, data = self.owner.json("POST", "/api/projects/1/estimate/manual", {
-            "name": "Кладка перегородок", "unit": "м²", "qty": "10", "price": "1500"})
+            "name": "Кладка перегородок", "unit": "м²", "qty": "10", "price": "1500",
+            "norm_code": "08-02-001-01", "norm_source": "ФСНБ-2022, ФГИС ЦС"})
         self.assertEqual(st, 201, data)
         manual_id = data["id"]
 
@@ -155,6 +171,12 @@ class ModulesTest(unittest.TestCase):
                                    {"section": "Отделочные"})
         self.assertEqual(st, 201, data)
         type(self).book_id = data["id"]
+
+        # Код нормы и источник из сметы переехали в справочник.
+        st, data = self.owner.json("GET", "/api/price-book?q=" + quote("08-02-001-01"))
+        self.assertEqual(st, 200)
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["norm_source"], "ФСНБ-2022, ФГИС ЦС")
 
         # Второй объект: позиция из справочника одной кнопкой.
         st, data = self.owner.json("POST", "/api/projects",
@@ -169,6 +191,8 @@ class ModulesTest(unittest.TestCase):
         st, proj = self.owner.json("GET", f"/api/projects/{pid}")
         self.assertEqual(len(proj["estimate"]), 1)
         self.assertEqual(proj["estimate"][0]["price_kop"], 150000)
+        self.assertEqual(proj["estimate"][0]["norm_code"], "08-02-001-01")
+        self.assertEqual(proj["estimate"][0]["norm_source"], "ФСНБ-2022, ФГИС ЦС")
         self.assertEqual(proj["estimate_total_kop"], 1500000)
 
         # Пустая цена ручной позиции — ошибка.

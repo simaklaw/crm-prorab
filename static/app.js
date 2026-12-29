@@ -5117,7 +5117,7 @@ async function renderPriceBook() {
   });
   const row = it => `
     <tr>
-      <td>${esc(it.name)}${it.note ? `<div class="muted small">${esc(it.note)}</div>` : ""}</td>
+      <td>${esc(it.name)}${it.norm_code ? `<div class="muted small">Код нормы: ${esc(it.norm_code)}${it.norm_source ? ` · ${esc(it.norm_source)}` : ""}</div>` : ""}${it.note ? `<div class="muted small">${esc(it.note)}</div>` : ""}</td>
       <td>${esc(it.unit)}</td>
       <td class="num">${qty(it.qty_milli)}</td>
       <td class="num">${money(it.price_kop)}</td>
@@ -5131,7 +5131,7 @@ async function renderPriceBook() {
     они попадают вручную или кнопкой «В справочник» из сметы.</p>
     <div class="toolbar-row">
       <button class="btn btn-primary" id="pb-new">Добавить позицию</button>
-      <label style="margin:0;flex:1;min-width:180px">Поиск<input id="pb-q" placeholder="название или раздел"></label>
+      <label style="margin:0;flex:1;min-width:180px">Поиск<input id="pb-q" placeholder="название, раздел или код нормы"></label>
     </div>
     <div id="pb-body">
     ${items.length ? Object.entries(bySection).map(([sec, list]) => `
@@ -5180,6 +5180,8 @@ function openPriceBookModal() {
       <label>Цена за единицу, ₽<input name="price" inputmode="decimal" placeholder="например, 1500" required></label>
       <label>Раздел<input name="section" placeholder="например, Отделочные работы"></label>
       <label>Заметка<input name="note"></label>
+      <label>Код нормы (ФСНБ/ГЭСН)<input name="norm_code" placeholder="например, 01-01-001-01" maxlength="40"></label>
+      <label>Источник нормы<input name="norm_source" placeholder="например, ФСНБ-2022, ФГИС ЦС" maxlength="300"></label>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="pb-cancel">Отмена</button>
         <button type="submit" class="btn btn-primary">Добавить в справочник</button>
@@ -5193,7 +5195,8 @@ function openPriceBookModal() {
     try {
       await api("/api/price-book", { method: "POST", body: {
         name: f.elements.name.value, unit: f.elements.unit.value, qty: f.elements.qty.value,
-        price: f.elements.price.value, section: f.elements.section.value, note: f.elements.note.value } });
+        price: f.elements.price.value, section: f.elements.section.value, note: f.elements.note.value,
+        norm_code: f.elements.norm_code.value, norm_source: f.elements.norm_source.value } });
       closeModal(); toast("Позиция добавлена в справочник"); renderPriceBook();
     } catch (err) {
       busy(btn, false);

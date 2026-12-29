@@ -121,6 +121,24 @@ def line_amount_kop(qty_milli, price_kop):
         raise ApiError(400, str(exc)) from exc
 
 
+def clean_norm_fields(body):
+    """Опциональные код нормы (ФСНБ/ГЭСН) и её источник.
+
+    Код не выдумывается и не проверяется против внешней базы в runtime:
+    CRM только сохраняет то, что ввёл пользователь, и фиксирует источник,
+    чтобы код можно было сверить с открытыми данными ФГИС ЦС.
+    """
+    code = str(body.get("norm_code") or "").strip()
+    if len(code) > 40 or (code and not re.fullmatch(r"[A-Za-zА-Яа-я0-9][A-Za-zА-Яа-я0-9._\-/]*", code)):
+        raise ApiError(400, "Код нормы: буквы, цифры и знаки .-_/ , не длиннее 40 символов")
+    source = str(body.get("norm_source") or "").strip()
+    if len(source) > 300:
+        raise ApiError(400, "Источник нормы превышает 300 символов")
+    if code and not source:
+        raise ApiError(400, "Для кода нормы укажите источник (например, ФСНБ-2022, ФГИС ЦС)")
+    return code, source
+
+
 def fmt_qty(milli):
     d = (Decimal(milli) / 1000).normalize()
     s = format(d, "f")
@@ -1169,6 +1187,29 @@ def _migration_012_construction_journal_title_versions(conn):
              row["created_by"], row["created_by_name"], row["created_at"]))
 
 
+def _migration_013_normative_rate_codes(conn):
+    """Коды норм (ФСНБ/ГЭСН) и источник для справочника расценок и сметы.
+
+    Поля опциональны: существующие позиции компании не получают выдуманных
+    кодов. Источник фиксируется текстом, чтобы код нормы можно было сверить
+    с первоисточником (открытые данные ФГИС ЦС), а не с пересказом.
+    """
+    for table in ("price_book", "estimate_items"):
+        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column, ddl in (
+            ("norm_code", "TEXT NOT NULL DEFAULT ''"),
+            ("norm_source", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_price_book_norm_code "
+        "ON price_book(company_id, norm_code)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_estimate_items_norm_code "
+        "ON estimate_items(norm_code)")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1182,6 +1223,7 @@ SCHEMA_MIGRATIONS = [
     (10, "aook_structured_payload", _migration_010_aook_payload),
     (11, "construction_journals", _migration_011_construction_journals),
     (12, "construction_journal_title_versions", _migration_012_construction_journal_title_versions),
+    (13, "normative_rate_codes", _migration_013_normative_rate_codes),
 ]
 
 
@@ -2480,9 +2522,13 @@ def edit_item(h, conn, iid):
         if not str(body["unit"]).strip():
             raise ApiError(400, "Единица обязательна")
         fields.append("unit=?"); values.append(str(body["unit"]).strip())
+    if "norm_code" in body or "norm_source" in body:
+        norm_code, norm_source = clean_norm_fields(body)
+        fields.append("norm_code=?"); values.append(norm_code)
+        fields.append("norm_source=?"); values.append(norm_source)
     if not fields:
         raise ApiError(400, "Нечего обновлять")
-    changed = ", ".join(k for k in ("name", "unit", "qty", "price") if k in body)
+    changed = ", ".join(k for k in ("name", "unit", "qty", "price", "norm_code", "norm_source") if k in body)
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -2532,14 +2578,15 @@ def add_manual_item(h, conn, pid):
         raise ApiError(400, "Единица обязательна")
     qty = qty_to_milli(body.get("qty"), "Количество")
     price = price_to_kop(body.get("price"), "Цена")
+    norm_code, norm_source = clean_norm_fields(body)
     with write_transaction(conn):
         p = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
                          (p["id"], user["company_id"])).fetchone()
         if not p:
             raise ApiError(404, "Объект не найден")
         cur = conn.execute("INSERT INTO estimate_items (project_id, name, unit, qty_milli, price_kop,"
-                           " source_row, created_at) VALUES (?,?,?,?,?,NULL,?)",
-                           (p["id"], name, unit, qty, price, now_iso()))
+                           " source_row, norm_code, norm_source, created_at) VALUES (?,?,?,?,?,NULL,?,?,?)",
+                           (p["id"], name, unit, qty, price, norm_code, norm_source, now_iso()))
         log_audit(conn, user, "estimate_item_manual", "estimate_item", cur.lastrowid,
                   f"Вручную: «{name}» {fmt_qty(qty)} {unit} × {fmt_money(price)}", project_id=p["id"])
     h.send_json({"id": cur.lastrowid, "amount_kop": line_amount_kop(qty, price)}, status=201)
@@ -2551,6 +2598,7 @@ def item_to_price_book(h, conn, iid):
     body = h.json_body()
     section = str(body.get("section") or "").strip()[:100]
     note = str(body.get("note") or "").strip()[:500]
+    body_norm_code, body_norm_source = clean_norm_fields(body)
     try:
         with write_transaction(conn):
             item = conn.execute(
@@ -2558,10 +2606,14 @@ def item_to_price_book(h, conn, iid):
                 "WHERE e.id=? AND pr.company_id=?", (int(iid), user["company_id"])).fetchone()
             if not item:
                 raise ApiError(404, "Позиция не найдена")
+            norm_code = body_norm_code or str(item["norm_code"] or "")
+            norm_source = body_norm_source or str(item["norm_source"] or "")
+            if norm_code and not norm_source:
+                raise ApiError(400, "Для кода нормы укажите источник (например, ФСНБ-2022, ФГИС ЦС)")
             cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
-                               " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                               " section, note, norm_code, norm_source, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                                (user["company_id"], item["name"], item["unit"], item["qty_milli"],
-                                item["price_kop"], section, note, now_iso()))
+                                item["price_kop"], section, note, norm_code, norm_source, now_iso()))
             log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
                       f"В справочник: «{item['name']}» {item['unit']} × {fmt_money(item['price_kop'])}",
                       project_id=item["project_id"])
@@ -9696,7 +9748,8 @@ def price_book_list(h, conn):
                         (user["company_id"],)).fetchall()
     out = []
     for r in rows:
-        if search and search not in r["name"].lower() and search not in (r["section"] or "").lower():
+        if search and search not in r["name"].lower() and search not in (r["section"] or "").lower() \
+                and search not in (r["norm_code"] or "").lower():
             continue
         out.append({**dict(r), "amount_kop": line_amount_kop(r["qty_milli"], r["price_kop"])})
     sections = sorted({r["section"] for r in rows if r["section"]})
@@ -9718,11 +9771,13 @@ def price_book_create(h, conn):
     price = price_to_kop(body.get("price"), "Цена")
     section = str(body.get("section") or "").strip()[:100]
     note = str(body.get("note") or "").strip()[:500]
+    norm_code, norm_source = clean_norm_fields(body)
     try:
         with write_transaction(conn):
             cur = conn.execute("INSERT INTO price_book (company_id, name, unit, qty_milli, price_kop,"
-                               " section, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                               (user["company_id"], name, unit, qty, price, section, note, now_iso()))
+                               " section, note, norm_code, norm_source, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                               (user["company_id"], name, unit, qty, price, section, note,
+                                norm_code, norm_source, now_iso()))
             log_audit(conn, user, "price_book_added", "price_book", cur.lastrowid,
                       f"В справочник: «{name}» {unit} × {fmt_money(price)}")
     except sqlite3.IntegrityError as exc:
@@ -9763,9 +9818,9 @@ def estimate_from_price_book(h, conn, pid):
                 if not row:
                     raise ApiError(400, "Позиция справочника не найдена")
                 conn.execute("INSERT INTO estimate_items (project_id, name, unit, qty_milli,"
-                             " price_kop, source_row, created_at) VALUES (?,?,?,?,?,NULL,?)",
+                             " price_kop, source_row, norm_code, norm_source, created_at) VALUES (?,?,?,?,?,NULL,?,?,?)",
                              (p["id"], row["name"], row["unit"], row["qty_milli"],
-                              row["price_kop"], now_iso()))
+                              row["price_kop"], row["norm_code"], row["norm_source"], now_iso()))
                 added += 1
             log_audit(conn, user, "estimate_from_price_book", "project", p["id"],
                       f"Из справочника добавлено позиций: {added}", project_id=p["id"])

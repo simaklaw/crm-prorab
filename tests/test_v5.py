@@ -1258,7 +1258,8 @@ class V5Test(unittest.TestCase):
                               (7, "stock_inventory_adjustments"),
                               (8, "executive_documents"), (9, "executive_document_versions"),
                               (10, "aook_structured_payload"), (11, "construction_journals"),
-                              (12, "construction_journal_title_versions")])
+                              (12, "construction_journal_title_versions"),
+                              (13, "normative_rate_codes")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
@@ -1318,7 +1319,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 12)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 13)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
