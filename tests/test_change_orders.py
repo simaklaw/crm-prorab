@@ -56,8 +56,16 @@ class ChangeOrderTests(unittest.TestCase):
         cls.owner, cls.foreman, cls.guest = Client(cls.base), Client(cls.base), Client(cls.base)
         assert cls.owner.login("owner", "owner123")[0] == 200
         assert cls.foreman.login("prorab", "prorab123")[0] == 200
-        status, assigned = cls.owner.json("POST", "/api/projects/1/members", {"user_id": 2})
-        assert status in (200, 201), assigned
+        status, item = cls.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Основа для тестов дополнительных работ", "unit": "шт",
+            "qty": "100", "price": "1",
+        })
+        assert status == 201, item
+        status, task = cls.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": 2,
+            "due_date": "2027-03-01", "plan_qty": "1",
+        })
+        assert status == 200, task
 
     @classmethod
     def tearDownClass(cls):
