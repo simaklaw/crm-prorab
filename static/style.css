@@ -884,7 +884,7 @@ tr:hover td { background: #fcfaf5; }
   .app-sidebar { padding-top: 10px; }
   .app-sidebar .brand { padding-bottom: 9px; }
   .topnav { gap: 4px; }
-  .navlink { min-height: 40px; padding: 7px 10px; }
+  .navlink { min-height: 44px; padding: 7px 10px; }
   .workspace-topbar { background: #fffefa; }
   .workspace-main.wrap { padding-top: 17px; }
   .project-heading { flex-wrap: wrap; }
