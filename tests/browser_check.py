@@ -532,6 +532,101 @@ def main():
                    and "Поставка оприходована" in history_text,
                    "в карточке закупки видна полная история от заявки до приёмки")
 
+            # Частичная выдача из резерва, привязка к задаче и история выдач.
+            task_for_reservation = owner.evaluate("""async pid => {
+                const itemResponse = await fetch('/api/projects/' + pid + '/estimate/manual', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: 'Работа для резерва E2E', unit: 'шт', qty: '1', price: '1' })
+                });
+                if (!itemResponse.ok) throw new Error('Не удалось создать позицию для задачи резерва');
+                const item = await itemResponse.json();
+                const taskResponse = await fetch('/api/projects/' + pid + '/tasks', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ estimate_item_id: item.id, assignee_id: 2,
+                        due_date: '2027-01-30', plan_qty: '1' })
+                });
+                if (!taskResponse.ok) throw new Error('Не удалось создать задачу для резерва');
+                return (await taskResponse.json()).id;
+            }""", current_project_id)
+            owner.click("#mat-btn")
+            owner.wait_for_selector("#mat-form")
+            owner.fill('#mat-form input[name="name"]', "Материал для резерва E2E")
+            owner.fill('#mat-form input[name="unit"]', "шт")
+            owner.click('#mat-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""async () => {
+                const d = await (await fetch('/api/projects/1/materials')).json();
+                return d.materials.some(m => m.name === 'Материал для резерва E2E');
+            }""")
+            reserve_material = owner.evaluate("""async pid => {
+                const d = await (await fetch('/api/projects/' + pid + '/materials')).json();
+                return d.materials.find(m => m.name === 'Материал для резерва E2E');
+            }""", current_project_id)
+            reserve_material_id = reserve_material["id"]
+            owner.click(f'button[data-move="in:{reserve_material_id}"]')
+            owner.wait_for_selector("#move-form")
+            owner.fill('#move-form input[name="qty"]', "10")
+            owner.click('#move-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.click(f'button[data-reserve="{reserve_material_id}"]')
+            owner.wait_for_selector("#reserve-form")
+            owner.fill('#reserve-form input[name="qty"]', "2")
+            owner.select_option('#reserve-form select[name="task_id"]', value=str(task_for_reservation))
+            owner.fill('#reserve-form input[name="comment"]', "Материал для конкретной задачи")
+            owner.click('#reserve-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            reservation_card = owner.locator("#tab-body .doc-row").filter(
+                has_text="Материал для резерва E2E")
+            reservation_details = reservation_card.locator("details.stock-reservations")
+            reservation_details.locator("summary").click()
+            expect("Работа для резерва E2E" in reservation_details.inner_text(),
+                   "резерв сохраняет и показывает связанную задачу")
+            reservation_id = int(reservation_details.locator(
+                "button[data-reservation-consume]").first.get_attribute("data-reservation-consume"))
+            owner.locator(f'button[data-reservation-consume="{reservation_id}"]').click()
+            owner.wait_for_selector("#consume-reservation-form")
+            owner.fill('#consume-reservation-form input[name="qty"]', "1")
+            owner.select_option('#consume-reservation-form select[name="issued_to_user_id"]', value="2")
+            owner.fill('#consume-reservation-form input[name="comment"]', "Первая выдача из резерва")
+            owner.click('#consume-reservation-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            reservation_card = owner.locator("#tab-body .doc-row").filter(
+                has_text="Материал для резерва E2E")
+            reservation_details = reservation_card.locator("details.stock-reservations")
+            reservation_details.locator("summary").click()
+            expect("Выдано: 1 из 2" in reservation_details.inner_text()
+                   and "остаток к выдаче: 1" in reservation_details.inner_text(),
+                   "после частичной выдачи UI показывает выданное и оставшееся количество")
+            expect(reservation_details.locator("details.reservation-issues").inner_text().count("Первая выдача") == 1,
+                   "в истории резерва отображается конкретная частичная выдача")
+            reservation_details.locator(f'button[data-reservation-consume="{reservation_id}"]').click()
+            owner.wait_for_selector("#consume-reservation-form")
+            owner.fill('#consume-reservation-form input[name="qty"]', "1")
+            owner.select_option('#consume-reservation-form select[name="issued_to_user_id"]', value="2")
+            owner.fill('#consume-reservation-form input[name="comment"]', "Завершение выдачи")
+            owner.click('#consume-reservation-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            reservation_card = owner.locator("#tab-body .doc-row").filter(
+                has_text="Материал для резерва E2E")
+            reservation_details = reservation_card.locator("details.stock-reservations")
+            reservation_details.locator("summary").click()
+            final_reservation_text = reservation_details.inner_text()
+            expect("израсходован" in final_reservation_text and "Выдано: 2 из 2" in final_reservation_text,
+                   "полное потребление переводит резерв в состояние «израсходован»")
+            expect(reservation_details.locator("button[data-reservation-consume]").count() == 0,
+                   "после полного потребления кнопка выдачи больше не показывается")
+            issue_state = owner.evaluate("""async args => {
+                const d = await (await fetch('/api/projects/' + args.pid + '/materials/' + args.mid + '/reservations')).json();
+                const r = d.reservations.find(item => item.id === args.rid);
+                return { balance: (await (await fetch('/api/projects/' + args.pid + '/materials')).json())
+                    .materials.find(m => m.id === args.mid).balance_milli,
+                    reserved: d.reserved_milli, status: r.status, consumed: r.consumed_milli,
+                    reason: r.close_reason, issues: r.issues.length };
+            }""", {"pid": current_project_id, "mid": reserve_material_id, "rid": reservation_id})
+            expect(issue_state == {"balance": 8000, "reserved": 0, "status": "released",
+                   "consumed": 2000, "reason": "consumed", "issues": 2},
+                   "две частичные выдачи атомарно списаны со склада и сохранены в журнале резерва")
+
             # На мобильном экране основные элементы навигации и выхода
             # должны иметь удобную для касания высоту, а не только визуальный размер.
             mobile_nav_height = foreman.locator(".navlink").first.evaluate(
