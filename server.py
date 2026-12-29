@@ -502,6 +502,8 @@ _MIGRATIONS = [
     ("documents", "customer_name_snapshot", "TEXT"),
     ("documents", "project_name_snapshot", "TEXT"),
     ("documents", "project_address_snapshot", "TEXT"),
+    ("documents", "period_start", "TEXT"),
+    ("documents", "period_end", "TEXT"),
     ("documents", "status", "TEXT NOT NULL DEFAULT 'issued'"),
     ("documents", "void_reason", "TEXT NOT NULL DEFAULT ''"),
     ("documents", "voided_at", "TEXT"),
@@ -2808,13 +2810,24 @@ def create_documents(h, conn, pid):
     lines_in = body.get("lines") or []
     if not lines_in:
         raise ApiError(400, "Выберите хотя бы одну принятую работу")
+    raw_period_start = str(body.get("period_start") or "").strip()
+    raw_period_end = str(body.get("period_end") or "").strip()
+    if bool(raw_period_start) != bool(raw_period_end):
+        raise ApiError(400, "Укажите обе границы отчётного периода или оставьте обе пустыми")
+    period_start = valid_date_str(raw_period_start, "Начало отчётного периода") if raw_period_start else None
+    period_end = valid_date_str(raw_period_end, "Окончание отчётного периода") if raw_period_end else None
+    if period_start and period_end and period_start > period_end:
+        raise ApiError(400, "Начало отчётного периода не может быть позже окончания")
     with _write_lock:
         conn.execute("BEGIN IMMEDIATE")
         try:
             # Сохраняем отпечаток исходного набора строк: один request_id
             # не должен подтверждать повтор с другим составом или ставками.
+            fingerprint_payload = (lines_in if not period_start else {
+                "lines": lines_in, "period_start": period_start, "period_end": period_end,
+            })
             request_fingerprint = hashlib.sha256(json.dumps(
-                lines_in, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                fingerprint_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
             ).encode("utf-8")).hexdigest()
             existing = conn.execute("SELECT * FROM doc_batches WHERE request_id=?",
                                     (request_id,)).fetchone()
@@ -2874,12 +2887,12 @@ def create_documents(h, conn, pid):
                 n = (int(mx) if mx is not None else 0) + 1
                 number = f"{prefix}-{n:04d}"
                 cur = conn.execute("INSERT INTO documents (batch_id, company_id, project_id, kind,"
-                                   " number, total_kop, created_at, company_name_snapshot,"
+                                   " number, total_kop, created_at, period_start, period_end, company_name_snapshot,"
                                    " company_inn_snapshot, customer_name_snapshot,"
                                    " project_name_snapshot, project_address_snapshot)"
-                                   " VALUES (?,?,?,?,?,?,?, ?,?,?,?,?)",
+                                   " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                    (batch_id, p["company_id"], p["id"], kind, number, total, created,
-                                    comp["name"], comp["inn"], comp["customer_name"],
+                                    period_start, period_end, comp["name"], comp["inn"], comp["customer_name"],
                                     p["name"], p["address"]))
                 doc_id = cur.lastrowid
                 for x in prepared:
@@ -2888,7 +2901,8 @@ def create_documents(h, conn, pid):
                                  " unit, qty_milli, price_kop, amount_kop) VALUES (?,?,?,?,?,?,?)",
                                  (doc_id, r["id"], r["item_name"], r["unit"],
                                   x["qty_milli"], x["price_kop"], x["amount_kop"]))
-                docs.append({"id": doc_id, "kind": kind, "number": number, "total_kop": total})
+                docs.append({"id": doc_id, "kind": kind, "number": number, "total_kop": total,
+                             "period_start": period_start, "period_end": period_end})
             for x in prepared:
                 conn.execute("UPDATE reports SET invoiced_milli=accepted_milli WHERE id=?",
                              (x["report"]["id"],))
@@ -3874,7 +3888,7 @@ def _build_ks2_working_xlsx(data):
         ("Заказчик", company.get("customer_name", ""), "Объект", project.get("name", "")),
         ("Адрес объекта", project.get("address", ""), "Акт CRM", d.get("number", "")),
         ("Договор №", "", "Дата договора", ""),
-        ("Отчётный период с", "", "по", ""),
+        ("Отчётный период с", d.get("period_start") or "", "по", d.get("period_end") or ""),
         ("Дата формирования", str(d.get("created_at", ""))[:10], "Документ CRM ID", str(d.get("id", ""))),
     ]
     row = 4
