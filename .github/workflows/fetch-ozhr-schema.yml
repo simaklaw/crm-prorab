@@ -1,0 +1,35 @@
+name: Fetch OZHR schema (temporary)
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download official schema archive from Minstroy
+        run: |
+          mkdir -p /tmp/ozhr
+          URL='https://minstroyrf.gov.ru/upload/iblock/723/fe35me5lx1pop39xw3zw5lgid2shx0t9/%D0%9E%D0%B1%D1%89%D0%B8%D0%B8%CC%86%20%D0%B6%D1%83%D1%80%D0%BD%D0%B0%D0%BB%20%D1%80%D0%B0%D0%B1%D0%BE%D1%82.zip'
+          curl -sL --max-time 120 -A 'Mozilla/5.0' -o /tmp/ozhr/ozhr.zip "$URL" || wget -O /tmp/ozhr/ozhr.zip "$URL"
+          ls -la /tmp/ozhr/
+          sha256sum /tmp/ozhr/ozhr.zip || true
+          file /tmp/ozhr/ozhr.zip || true
+      - name: Unpack and inventory
+        run: |
+          cd /tmp/ozhr && mkdir -p unpacked && (unzip -o ozhr.zip -d unpacked || python3 -c "import zipfile; zipfile.ZipFile('ozhr.zip').extractall('unpacked')")
+          find unpacked -type f | sort
+          find unpacked -type f -name '*.xsd' -exec sha256sum {} +
+      - name: Commit schema kit to repo
+        run: |
+          mkdir -p docs/schemas/general-work-journal/2025-09-09
+          cp -r /tmp/ozhr/unpacked/* docs/schemas/general-work-journal/2025-09-09/ 2>/dev/null || cp -r /tmp/ozhr/unpacked/. docs/schemas/general-work-journal/2025-09-09/
+          cp /tmp/ozhr/ozhr.zip docs/schemas/general-work-journal/2025-09-09/_source-archive.zip
+          sha256sum /tmp/ozhr/ozhr.zip > docs/schemas/general-work-journal/2025-09-09/SHA256SUMS.txt
+          find docs/schemas/general-work-journal/2025-09-09 -name '*.xsd' -exec sha256sum {} + >> docs/schemas/general-work-journal/2025-09-09/SHA256SUMS.txt || true
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add docs/schemas/general-work-journal/2025-09-09
+          git commit -m 'docs(schemas): official OZHR XSD kit 2025-09-09 from Minstroy' || echo 'nothing to commit'
+          git push
