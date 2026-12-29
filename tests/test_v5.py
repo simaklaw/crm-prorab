@@ -423,21 +423,27 @@ class V5Test(unittest.TestCase):
             self.assertIsNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
             ).fetchone())
+            self.assertIsNone(conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
+            ).fetchone())
 
             server.apply_schema_migrations(conn)
             rows = conn.execute(
                 "SELECT version, name FROM schema_migrations ORDER BY version").fetchall()
             self.assertEqual([(row["version"], row["name"]) for row in rows],
-                             [(1, "legacy_schema_baseline")])
+                             [(1, "legacy_schema_baseline"), (2, "project_expenses_ledger")])
+            self.assertIsNotNone(conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
+            ).fetchone())
 
-            # Повторный запуск не добавляет повторную запись и не меняет дату применения.
+            # Повторный запуск не добавляет повторные записи и не меняет даты применения.
             applied_at = conn.execute(
-                "SELECT applied_at FROM schema_migrations WHERE version=1").fetchone()[0]
+                "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 1)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 2)
             self.assertEqual(conn.execute(
-                "SELECT applied_at FROM schema_migrations WHERE version=1").fetchone()[0],
+                "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
 
             # Нельзя молча открыть базу, мигрированную более новой версией приложения.
