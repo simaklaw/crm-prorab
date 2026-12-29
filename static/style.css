@@ -1045,6 +1045,24 @@ tr:hover td { background: #fcfaf5; }
 .foreman-project-card summary { cursor:pointer; font-weight:650; }
 .foreman-report-card { padding:20px; border-top:3px solid #bd7c42; }
 .foreman-report-card form > label { margin:14px 0; }
+.foreman-report-card .report-material-consumption {
+  margin:16px 0; padding:14px; border:1px solid var(--line);
+  border-radius:12px; background:var(--surface-soft);
+}
+.foreman-report-card .report-material-consumption h3 { margin:0 0 6px; font-size:15px; }
+.foreman-report-card .report-material-consumption > p { margin:0 0 12px; }
+.report-material-input {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(130px,190px);
+  align-items:center; gap:12px; padding:9px 0;
+  border-top:1px solid var(--line);
+}
+.report-material-input > span { min-width:0; }
+.report-material-input .muted { display:block; margin-top:3px; }
+.report-material-input input { min-width:0; margin:0; }
+.report-material-snapshot { margin:10px 0; padding:10px 12px; border:1px solid var(--line); border-radius:10px; }
+.report-material-snapshot summary { cursor:pointer; font-weight:650; }
+.report-material-snapshot .doc-row { gap:12px; padding:7px 0; }
+
 .foreman-report-card input, .foreman-report-card select,
 .foreman-report-card textarea { background:#fffefa; }
 .foreman-report-card #rep-submit { min-height:48px; margin-top:10px; }
