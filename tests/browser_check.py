@@ -841,6 +841,14 @@ def main():
             foreman.click('#foreman-co-form button[type="submit"]')
             foreman.wait_for_selector(".overlay", state="detached")
             foreman.wait_for_function("() => document.querySelector('main')?.innerText.includes('Дополнительная герметизация E2E')")
+            co_check = owner.evaluate("""async () => {
+                const response = await fetch('/api/projects/1/change-orders');
+                const payload = await response.json();
+                return {status: response.status, rows: payload.change_orders || []};
+            }""")
+            expect(co_check["status"] == 200 and any(
+                row["description"] == "Дополнительная герметизация E2E" and row["status"] == "pending"
+                for row in co_check["rows"]), "владелец получает ожидающую заявку через API")
             owner.goto(BASE + "/#/overview")
             owner.wait_for_selector('.project-card[href="#/project/1"]')
             owner.locator('.project-card[href="#/project/1"]').click()
