@@ -2815,7 +2815,12 @@ def list_payments(h, conn, did):
         "FROM customer_advance_allocations a JOIN customer_advances ca ON ca.id=a.advance_id "
         "WHERE a.invoice_document_id=? ORDER BY a.allocated_date, a.id", (d["id"],))]
     for allocation in advance_allocations:
-        allocation["reversed_kop"] = int(allocation["amount_kop"] - allocation["net_amount_kop"])
+        reversals = [dict(r) for r in conn.execute(
+            "SELECT amount_kop, reversal_date, reason FROM customer_advance_allocation_reversals "
+            "WHERE allocation_id=? AND company_id=? ORDER BY reversal_date, id",
+            (allocation["id"], user["company_id"]))]
+        allocation["reversals"] = reversals
+        allocation["reversed_kop"] = sum(int(r["amount_kop"]) for r in reversals)
     advance_paid = sum(r["net_amount_kop"] for r in advance_allocations)
     paid = direct_paid + advance_paid
     debt = (int(d["total_kop"] - paid)
