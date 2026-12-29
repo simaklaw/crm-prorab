@@ -70,8 +70,8 @@ def _three_digits_words(n, feminine):
 
 def amount_in_words(kop):
     """Сумма прописью по-русски для документов."""
-    value = int(kop)
-    rub, k = divmod(abs(value), 100)
+    total_kop = int(kop)
+    rub, k = divmod(abs(total_kop), 100)
     if rub == 0:
         rub_words = "ноль"
     else:
@@ -90,6 +90,6 @@ def amount_in_words(kop):
         rub_words = " ".join(parts)
     result = (f"{rub_words} {_plural(rub, ('рубль', 'рубля', 'рублей'))} "
               f"{k:02d} {_plural(k, ('копейка', 'копейки', 'копеек'))}")
-    if value < 0:
+    if total_kop < 0:
         result = "минус " + result
     return result[:1].upper() + result[1:]
