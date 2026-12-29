@@ -2844,7 +2844,6 @@ async function openStockCostLedgerModal(data, mat) {
   m.querySelector("#stock-cost-ledger-close").onclick = closeModal;
 }
 
-async 
 async function openStockM11HistoryModal(data, mat) {
   let moves = [];
   try {
@@ -2873,7 +2872,7 @@ async function openStockM11HistoryModal(data, mat) {
   m.querySelector("#m11-close").onclick = closeModal;
 }
 
-function openStockMoveModal(data, mat, moveType) {
+async function openStockMoveModal(data, mat, moveType) {
   // /api/projects/{id} is owner-only; the foremen roster is therefore a safe
   // fallback when session UI state is being refreshed after a mutation.
   const isOwner = Boolean((state.me && state.me.role === "owner") || Array.isArray(data.foremen));
