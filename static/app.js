@@ -755,6 +755,7 @@ function renderEstimateTab(body, data) {
       <button class="btn btn-primary" id="import-btn">Загрузить смету (CSV / XLSX)</button>
       <button class="btn btn-ghost" id="manual-item-btn">Добавить вручную</button>
       <button class="btn btn-ghost" id="from-book-btn">Из справочника расценок</button>
+      <button class="btn btn-ghost" id="work-norms-btn">Нормативы материалов</button>
       ${data.estimate.length ? `<a class="btn btn-ghost" href="/api/projects/${data.project.id}/estimate/export.csv">Скачать смету (CSV)</a>` : ""}
       <span class="muted small">Примеры: examples/tile.csv, examples/tile.xlsx</span>
     </div>
@@ -772,6 +773,7 @@ function renderEstimateTab(body, data) {
   document.getElementById("import-btn").onclick = () => openImportModal(data.project.id);
   document.getElementById("manual-item-btn").onclick = () => openManualItemModal(data);
   document.getElementById("from-book-btn").onclick = () => openFromPriceBookModal(data);
+  document.getElementById("work-norms-btn").onclick = () => openWorkMaterialNormsModal(data);
   body.querySelectorAll("[data-to-book]").forEach(b => b.onclick = () => {
     const it = data.estimate.find(x => x.id === Number(b.dataset.toBook));
     openToPriceBookModal(it, data.project.id);
@@ -781,6 +783,102 @@ function renderEstimateTab(body, data) {
     openEditItemModal(it, data.project.id);
   });
 }
+
+async function openWorkMaterialNormsModal(data) {
+  const pid = data.project.id;
+  let stock, normsData;
+  try {
+    [stock, normsData] = await Promise.all([
+      api(`/api/projects/${pid}/materials`),
+      api(`/api/projects/${pid}/work-material-norms`),
+    ]);
+  } catch (err) {
+    toast("Не удалось загрузить нормативы: " + err.message, "error");
+    return;
+  }
+  const materials = stock.materials || [];
+  if (!data.estimate.length || !materials.length) {
+    toast("Для настройки нормативов нужны сметные позиции и материалы объекта", "warn");
+    return;
+  }
+  const m = openModal(`
+    <h2>Нормативы расхода материалов</h2>
+    <p class="muted small">Укажите количество материала на одну единицу конкретной сметной работы. Норматив не списывает материал со склада и не является фактическим расходом.</p>
+    <div id="work-norm-error"></div>
+    <form id="work-norm-form">
+      <label>Сметная работа<select name="estimate_item_id" required>
+        ${data.estimate.map(it => `<option value="${it.id}">${esc(it.name)} · ${esc(it.unit)}</option>`).join("")}
+      </select></label>
+      <label>Материал<select name="material_id" required>
+        ${materials.map(mat => `<option value="${mat.id}">${esc(mat.name)} · ${esc(mat.unit)}</option>`).join("")}
+      </select></label>
+      <label>Норма на 1 единицу работы, <span id="work-norm-unit">${esc(materials[0].unit)}</span>
+        <input name="qty_per_unit" inputmode="decimal" placeholder="например, 3,5" required></label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="work-norm-close">Закрыть</button>
+        <button type="submit" class="btn btn-primary">Сохранить норматив</button>
+      </div>
+    </form>
+    <h3>Настроенные нормативы</h3>
+    <div id="work-norm-list" class="muted small">Загружаем…</div>`);
+  const form = m.querySelector("#work-norm-form");
+  const materialSelect = form.elements.material_id;
+  const syncUnit = () => {
+    const material = materials.find(x => x.id === Number(materialSelect.value));
+    m.querySelector("#work-norm-unit").textContent = material ? material.unit : "";
+  };
+  materialSelect.onchange = syncUnit;
+  m.querySelector("#work-norm-close").onclick = closeModal;
+  const refresh = async () => {
+    const result = await api(`/api/projects/${pid}/work-material-norms`);
+    const list = m.querySelector("#work-norm-list");
+    if (!result.norms.length) {
+      list.innerHTML = '<div class="empty small">Нормативы ещё не заданы.</div>';
+      return;
+    }
+    list.innerHTML = result.norms.map(n => `
+      <div class="doc-row">
+        <div><b>${esc(n.work_name)}</b><div class="muted small">${qty(n.qty_per_unit_milli)} ${esc(n.material_unit)} на 1 ${esc(n.work_unit)} · ${esc(n.material_name)}</div></div>
+        <button type="button" class="btn btn-ghost btn-sm" data-delete-work-norm="${n.id}">Удалить</button>
+      </div>`).join("");
+    list.querySelectorAll("[data-delete-work-norm]").forEach(button => {
+      button.onclick = async () => {
+        if (!confirm("Удалить этот норматив?")) return;
+        button.disabled = true;
+        try {
+          await api(`/api/projects/${pid}/work-material-norms/${button.dataset.deleteWorkNorm}`, { method: "DELETE" });
+          toast("Норматив удалён");
+          await refresh();
+        } catch (err) {
+          button.disabled = false;
+          setBanner(m, err.message);
+        }
+      };
+    });
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    busy(button, true, "Сохраняем…");
+    try {
+      await api(`/api/projects/${pid}/work-material-norms`, { method: "POST", body: {
+        estimate_item_id: Number(form.elements.estimate_item_id.value),
+        material_id: Number(form.elements.material_id.value),
+        qty_per_unit: form.elements.qty_per_unit.value,
+      }});
+      form.elements.qty_per_unit.value = "";
+      toast("Норматив сохранён");
+      await refresh();
+      busy(button, false);
+    } catch (err) {
+      busy(button, false);
+      setBanner(m, err.message + " Значения формы сохранены.");
+    }
+  };
+  syncUnit();
+  await refresh();
+}
+
 
 function openEditItemModal(it, pid) {
   const m = openModal(`
