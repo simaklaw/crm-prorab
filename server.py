@@ -6103,18 +6103,22 @@ def add_stock_move(h, conn, pid, mid):
             elif move_type == "return" and issue_row and issue_row["cost_total_kop"] is not None:
                 prior_returns = conn.execute(
                     "SELECT COALESCE(SUM(qty_milli),0) qty, "
-                    "COALESCE(SUM(cost_total_kop),0) cost FROM stock_moves "
-                    "WHERE return_of_move_id=? AND move_type='return'",
+                    "COALESCE(SUM(cost_total_kop),0) cost, "
+                    "COALESCE(SUM(CASE WHEN cost_total_kop IS NULL THEN 1 ELSE 0 END),0) unknown_count "
+                    "FROM stock_moves WHERE return_of_move_id=? AND move_type='return'",
                     (return_of_move_id,)).fetchone()
                 issue_qty = int(issue_row["qty_milli"])
                 returned_before = int(prior_returns["qty"])
                 returned_after = returned_before + qty
                 if returned_after > issue_qty:
                     raise ApiError(400, "Сумма возвратов превышает исходную выдачу")
-                issue_cost = int(issue_row["cost_total_kop"])
-                cumulative_cost = (issue_cost if returned_after == issue_qty else
-                                   (issue_cost * returned_after + issue_qty // 2) // issue_qty)
-                cost_total_kop = cumulative_cost - int(prior_returns["cost"])
+                # If any prior linked return has unknown legacy cost, don't invent a
+                # residual value for the later return.
+                if int(prior_returns["unknown_count"]) == 0:
+                    issue_cost = int(issue_row["cost_total_kop"])
+                    cumulative_cost = (issue_cost if returned_after == issue_qty else
+                                       (issue_cost * returned_after + issue_qty // 2) // issue_qty)
+                    cost_total_kop = cumulative_cost - int(prior_returns["cost"])
             cur = conn.execute(
                 "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
                 "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
