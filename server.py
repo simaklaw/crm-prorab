@@ -1405,7 +1405,16 @@ def list_change_orders(h, conn, pid):
             "LEFT JOIN users d ON d.id=co.decided_by "
             "WHERE co.company_id=? AND co.project_id=? AND co.requested_by=? ORDER BY co.id DESC",
             (user["company_id"], project["id"], user["id"])).fetchall()
-    h.send_json({"change_orders": [dict(row) for row in rows]})
+    orders = []
+    for row in rows:
+        item = dict(row)
+        item["history"] = [dict(event) for event in conn.execute(
+            "SELECT h.event, h.details, h.created_at, u.name actor_name "
+            "FROM change_order_history h JOIN users u ON u.id=h.actor_id "
+            "WHERE h.change_order_id=? AND h.company_id=? ORDER BY h.id",
+            (row["id"], user["company_id"])).fetchall()]
+        orders.append(item)
+    h.send_json({"change_orders": orders})
 
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/change-orders")
