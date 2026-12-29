@@ -908,3 +908,21 @@ tr:hover td { background: #fcfaf5; }
     animation-iteration-count: 1 !important;
   }
 }
+
+
+/* Finance hierarchy on the portfolio overview */
+.num,
+.stat b,
+.attention-value,
+.project-progress-value,
+.project-progress-facts b,
+.debt-value {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.stat-debt::before { background: #a93630; }
+.stat-debt b, .debt-value { color: #96332e !important; }
+.project-card .kv b { overflow-wrap: anywhere; }
+@media (min-width: 1200px) {
+  .workspace-main.wrap { padding-top: 34px; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
