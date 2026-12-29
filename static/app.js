@@ -1860,6 +1860,16 @@ function renderExecutiveDocumentsTab(body, data) {
             <div class="document-meta">${esc(d.work_name)} · ${esc(d.work_location)}</div>
             <div class="muted small">Освидетельствование: ${d.inspection_date ? fmtDate(d.inspection_date) : "не указано"} · Участников: ${(d.participants || []).length}</div>
             <div class="muted small">РД: ${esc(d.project_document)}</div>
+            <div class="executive-completeness">
+              <b>Заполнение карточки: ${Number(d.completeness?.completed || 0)} из ${Number(d.completeness?.total || 0)}</b>
+              <details>
+                <summary>Показать проверку реквизитов</summary>
+                <ul class="small">
+                  ${(d.completeness?.items || []).map(item => `<li>${item.complete ? "Заполнено" : "Не заполнено"} — ${esc(item.label)}</li>`).join("")}
+                </ul>
+                <p class="muted small">${esc(d.completeness?.notice || "Проверка заполнения не подтверждает юридическую комплектность акта.")}</p>
+              </details>
+            </div>
             <div class="executive-attachments">
               <b>Приложения (${(d.attachments || []).length})</b>
               ${(d.attachments || []).map(a => `<div class="document-meta"><a href="/api/files/${Number(a.file_id)}" target="_blank" rel="noopener">${esc(a.name)}</a> · ${esc(({project:"Проектная документация",quality:"Документ качества",laboratory:"Лабораторный протокол",material:"Документ на материал",photo:"Фото",other:"Прочее"})[a.category] || "Прочее")}${a.doc_number ? " · № " + esc(a.doc_number) : ""}${a.doc_date ? " · " + fmtDate(a.doc_date) : ""}${a.pages ? " · " + Number(a.pages) + " л." : ""}</div>`).join("") || '<span class="muted small">Приложения не загружены</span>'}
@@ -1874,10 +1884,13 @@ function renderExecutiveDocumentsTab(body, data) {
       list.innerHTML = `<p class="form-error" role="alert">Не удалось загрузить реестр: ${esc(error.message)}</p>`;
     }
   };
-  load();
-  body.querySelectorAll("[data-aosr-attachment]").forEach(button => {
-    button.onclick = () => openAosrAttachmentModal(data, button.dataset.aosrAttachment, load);
+  // Реестр загружается асинхронно: делегируем обработчик контейнеру,
+  // иначе кнопки приложений ещё не существуют в момент первичной привязки.
+  list.addEventListener("click", event => {
+    const button = event.target.closest("[data-aosr-attachment]");
+    if (button) openAosrAttachmentModal(data, button.dataset.aosrAttachment, load);
   });
+  load();
   const create = body.querySelector("#create-aosr");
   if (create) create.onclick = () => openAosrDraftModal(data, load);
 }
