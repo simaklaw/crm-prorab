@@ -507,6 +507,9 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, baseline_project)
         baseline_paid_kop = baseline_project["paid_kop"]
         baseline_debt_kop = baseline_project["debt_kop"]
+        st, baseline_payment_ledger = self.owner.json("GET", "/api/projects/1/payment-ledger")
+        self.assertEqual(st, 200, baseline_payment_ledger)
+        baseline_ledger_totals = baseline_payment_ledger["totals"]
         report_id, doc_ids, docs = self._accepted_report_and_docs("advance-ledger")
         invoice = next(d for d in docs if d["kind"] == "invoice")
         self.assertEqual(invoice["total_kop"], 100000)
@@ -690,34 +693,6 @@ class V5Test(unittest.TestCase):
         self.assertEqual(payment_list["paid_kop"], 100000)
         self.assertEqual(payment_list["debt_kop"], 0)
 
-        # Общий журнал разделяет реальные движения денег и внутренние зачёты.
-        st, payment_ledger = self.owner.json("GET", "/api/projects/1/payment-ledger")
-        self.assertEqual(st, 200, payment_ledger)
-        self.assertEqual(payment_ledger["totals"], {
-            "direct_paid_kop": 70000,
-            "advance_received_kop": 70000,
-            "cash_received_kop": 140000,
-            "advance_refunded_kop": 40000,
-            "cash_net_kop": 100000,
-            "advance_allocated_net_kop": 30000,
-            "invoice_applied_kop": 100000,
-        })
-        event_types = {row["event_type"] for row in payment_ledger["rows"]}
-        self.assertTrue({"direct_payment", "advance_received", "advance_refund",
-                         "advance_allocation", "allocation_reversal"}.issubset(event_types))
-        allocation_rows = [row for row in payment_ledger["rows"]
-                           if row["event_type"] == "advance_allocation"]
-        reversal_rows = [row for row in payment_ledger["rows"]
-                         if row["event_type"] == "allocation_reversal"]
-        refund_rows = [row for row in payment_ledger["rows"]
-                       if row["event_type"] == "advance_refund"]
-        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in allocation_rows],
-                         [(40000, False)])
-        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in reversal_rows],
-                         [(-10000, False)])
-        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in refund_rows],
-                         [(-40000, True)])
-        self.assertTrue(all(row["invoice_id"] == invoice["id"] for row in allocation_rows + reversal_rows))
 
         # После частичного сторно свободный остаток снова доступен к возврату.
         refund_body = {
@@ -739,6 +714,41 @@ class V5Test(unittest.TestCase):
         self.assertEqual(ledger["allocated_total_kop"], 30000)
         self.assertEqual(ledger["refunded_total_kop"], 40000)
         self.assertEqual(ledger["available_total_kop"], 0)
+
+        # Общий журнал разделяет реальные движения денег и внутренние зачёты.
+        st, payment_ledger = self.owner.json("GET", "/api/projects/1/payment-ledger")
+        self.assertEqual(st, 200, payment_ledger)
+        totals = payment_ledger["totals"]
+        self.assertEqual(totals["direct_paid_kop"],
+                         baseline_ledger_totals["direct_paid_kop"] + 70000)
+        self.assertEqual(totals["advance_received_kop"],
+                         baseline_ledger_totals["advance_received_kop"] + 70000)
+        self.assertEqual(totals["cash_received_kop"],
+                         baseline_ledger_totals["cash_received_kop"] + 140000)
+        self.assertEqual(totals["advance_refunded_kop"],
+                         baseline_ledger_totals["advance_refunded_kop"] + 40000)
+        self.assertEqual(totals["cash_net_kop"],
+                         totals["cash_received_kop"] - totals["advance_refunded_kop"])
+        self.assertEqual(totals["advance_allocated_net_kop"],
+                         baseline_ledger_totals["advance_allocated_net_kop"] + 30000)
+        self.assertEqual(totals["invoice_applied_kop"],
+                         baseline_ledger_totals["invoice_applied_kop"] + 100000)
+        event_types = {row["event_type"] for row in payment_ledger["rows"]}
+        self.assertTrue({"direct_payment", "advance_received", "advance_refund",
+                         "advance_allocation", "allocation_reversal"}.issubset(event_types))
+        allocation_rows = [row for row in payment_ledger["rows"]
+                           if row["event_type"] == "advance_allocation" and row["advance_id"] == advance_id]
+        reversal_rows = [row for row in payment_ledger["rows"]
+                         if row["event_type"] == "allocation_reversal" and row["advance_id"] == advance_id]
+        refund_rows = [row for row in payment_ledger["rows"]
+                       if row["event_type"] == "advance_refund" and row["advance_id"] == advance_id]
+        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in allocation_rows],
+                         [(40000, False)])
+        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in reversal_rows],
+                         [(-10000, False)])
+        self.assertEqual([(row["amount_kop"], row["cash_flow"]) for row in refund_rows],
+                         [(-40000, True)])
+        self.assertTrue(all(row["invoice_id"] == invoice["id"] for row in allocation_rows + reversal_rows))
 
         st, project = self.owner.json("GET", "/api/projects/1")
         self.assertEqual(st, 200, project)
