@@ -3112,6 +3112,8 @@ def _clean_aook_data(raw):
     partial = decision.get("partial_load_percent")
     if partial in ("", None): partial = None
     else:
+        if isinstance(partial, bool):
+            raise ApiError(400, "Процент частичного нагружения должен быть целым числом")
         try: partial = int(partial)
         except (TypeError, ValueError): raise ApiError(400, "Процент частичного нагружения должен быть целым числом")
         if not 1 <= partial <= 100: raise ApiError(400, "Процент частичного нагружения должен быть от 1 до 100")
@@ -3157,7 +3159,7 @@ def create_executive_document(h, conn, pid):
         "inspection_result": str(body.get("inspection_result") or "").strip(),
         "subsequent_work": str(body.get("subsequent_work") or "").strip(),
     }
-    for key, label in (("work_name", "Наименование скрытых работ"),
+    for key, label in (("work_name", "Наименование ответственной конструкции" if doc_type == "AOOK" else "Наименование скрытых работ"),
                        ("work_location", "Место выполнения работ"),
                        ("project_document", "Проектная/рабочая документация")):
         if not fields[key]:
@@ -3281,7 +3283,7 @@ def update_executive_document(h, conn, did):
         fields[key] = str(body.get(key, row[key]) or "").strip()
         if len(fields[key]) > 4000:
             raise ApiError(400, "Одно из текстовых полей превышает 4000 символов")
-    for key, label in (("work_name", "Наименование скрытых работ"),
+    for key, label in (("work_name", "Наименование ответственной конструкции" if row["doc_type"] == "AOOK" else "Наименование скрытых работ"),
                        ("work_location", "Место выполнения работ"),
                        ("project_document", "Проектная/рабочая документация")):
         if not fields[key]:
