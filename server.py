@@ -868,6 +868,66 @@ def _migration_006_stock_cost_events(conn):
     """)
 
 
+def _migration_007_stock_inventory_adjustments(conn):
+    """Add an immutable, auditable physical stock-count adjustment journal."""
+    conn.execute("""
+        CREATE TABLE stock_inventory_adjustments (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            material_id INTEGER NOT NULL REFERENCES materials(id),
+            balance_before_milli INTEGER NOT NULL CHECK (balance_before_milli >= 0),
+            counted_qty_milli INTEGER NOT NULL CHECK (counted_qty_milli >= 0),
+            qty_delta_milli INTEGER NOT NULL CHECK (qty_delta_milli != 0),
+            known_cost_delta_kop INTEGER,
+            unknown_qty_delta_milli INTEGER NOT NULL DEFAULT 0,
+            reason TEXT NOT NULL CHECK (length(trim(reason)) >= 3),
+            comment TEXT NOT NULL DEFAULT '',
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            actor_id INTEGER REFERENCES users(id),
+            actor_name_snapshot TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(company_id, request_id),
+            CHECK (counted_qty_milli = balance_before_milli + qty_delta_milli),
+            CHECK (
+                (qty_delta_milli > 0 AND unknown_qty_delta_milli >= 0
+                 AND unknown_qty_delta_milli <= qty_delta_milli)
+                OR
+                (qty_delta_milli < 0 AND unknown_qty_delta_milli <= 0
+                 AND unknown_qty_delta_milli >= qty_delta_milli)
+            ),
+            CHECK (
+                known_cost_delta_kop IS NOT NULL
+                OR unknown_qty_delta_milli = qty_delta_milli
+            )
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX ix_stock_inventory_adjustments_material
+        ON stock_inventory_adjustments(company_id, material_id, id)
+    """)
+    conn.execute("""
+        CREATE TRIGGER trg_stock_inventory_adjustments_no_update
+        BEFORE UPDATE ON stock_inventory_adjustments
+        BEGIN SELECT RAISE(ABORT, 'STOCK_INVENTORY_ADJUSTMENT_IMMUTABLE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER trg_stock_inventory_adjustments_no_delete
+        BEFORE DELETE ON stock_inventory_adjustments
+        BEGIN SELECT RAISE(ABORT, 'STOCK_INVENTORY_ADJUSTMENT_IMMUTABLE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER trg_stock_inventory_adjustments_no_archived_insert
+        BEFORE INSERT ON stock_inventory_adjustments
+        WHEN EXISTS (
+            SELECT 1 FROM projects
+            WHERE id=NEW.project_id AND company_id=NEW.company_id AND archived_at IS NOT NULL
+        )
+        BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END
+    """)
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -875,6 +935,7 @@ SCHEMA_MIGRATIONS = [
     (4, "customer_advance_allocation_reversals", _migration_004_customer_advance_allocation_reversals),
     (5, "session_token_hash", _migration_005_session_token_hash),
     (6, "stock_cost_events", _migration_006_stock_cost_events),
+    (7, "stock_inventory_adjustments", _migration_007_stock_inventory_adjustments),
 ]
 
 
