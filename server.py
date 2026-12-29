@@ -1071,73 +1071,54 @@ def _migration_010_aook_payload(conn):
 
 
 def _migration_011_construction_journals(conn):
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS construction_journals (
-            id INTEGER PRIMARY KEY,
-            company_id INTEGER NOT NULL,
-            project_id INTEGER NOT NULL,
+    statements = (
+        """CREATE TABLE IF NOT EXISTS construction_journals (
+            id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
             journal_number TEXT NOT NULL,
             construction_type TEXT NOT NULL CHECK(construction_type IN ('construction','reconstruction','capital_repair')),
-            start_date TEXT NOT NULL,
-            end_date TEXT NOT NULL DEFAULT '',
-            permit_number TEXT NOT NULL DEFAULT '',
-            permit_date TEXT NOT NULL DEFAULT '',
+            start_date TEXT NOT NULL, end_date TEXT NOT NULL DEFAULT '',
+            permit_number TEXT NOT NULL DEFAULT '', permit_date TEXT NOT NULL DEFAULT '',
             parties_json TEXT NOT NULL DEFAULT '{}',
             status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','closed')),
             mode TEXT NOT NULL DEFAULT 'paper_working' CHECK(mode='paper_working'),
-            request_id TEXT NOT NULL,
-            request_fingerprint TEXT NOT NULL,
-            created_by INTEGER NOT NULL,
-            created_by_name TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            UNIQUE(company_id, request_id),
-            UNIQUE(company_id, project_id, journal_number)
-        );
-        CREATE TABLE IF NOT EXISTS construction_journal_entries (
-            id INTEGER PRIMARY KEY,
-            company_id INTEGER NOT NULL,
-            project_id INTEGER NOT NULL,
+            request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+            created_by INTEGER NOT NULL, created_by_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+            UNIQUE(company_id, request_id), UNIQUE(company_id, project_id, journal_number)
+        )""",
+        """CREATE TABLE IF NOT EXISTS construction_journal_entries (
+            id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
             journal_id INTEGER NOT NULL REFERENCES construction_journals(id),
             section_no INTEGER NOT NULL CHECK(section_no IN (1,2,3,5)),
-            entry_date TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
+            entry_date TEXT NOT NULL, payload_json TEXT NOT NULL,
             correction_of_id INTEGER REFERENCES construction_journal_entries(id),
-            correction_reason TEXT NOT NULL DEFAULT '',
-            request_id TEXT NOT NULL,
-            request_fingerprint TEXT NOT NULL,
-            created_by INTEGER NOT NULL,
-            created_by_name TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
+            correction_reason TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL, created_by INTEGER NOT NULL,
+            created_by_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
             UNIQUE(company_id, request_id)
-        );
-        CREATE TABLE IF NOT EXISTS construction_journal_events (
-            id INTEGER PRIMARY KEY,
-            company_id INTEGER NOT NULL,
-            project_id INTEGER NOT NULL,
+        )""",
+        """CREATE TABLE IF NOT EXISTS construction_journal_events (
+            id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
             journal_id INTEGER NOT NULL REFERENCES construction_journals(id),
-            event TEXT NOT NULL,
-            details TEXT NOT NULL DEFAULT '',
-            actor_id INTEGER NOT NULL,
-            actor_name TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_construction_journals_project
-            ON construction_journals(company_id, project_id, id);
-        CREATE INDEX IF NOT EXISTS idx_construction_journal_entries_journal
-            ON construction_journal_entries(company_id, journal_id, section_no, entry_date, id);
-        CREATE TRIGGER IF NOT EXISTS trg_construction_journal_entries_no_update
+            event TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
+            actor_id INTEGER NOT NULL, actor_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_construction_journals_project ON construction_journals(company_id, project_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_construction_journal_entries_journal ON construction_journal_entries(company_id, journal_id, section_no, entry_date, id)",
+        """CREATE TRIGGER IF NOT EXISTS trg_construction_journal_entries_no_update
             BEFORE UPDATE ON construction_journal_entries
-            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_ENTRY_IMMUTABLE'); END;
-        CREATE TRIGGER IF NOT EXISTS trg_construction_journal_entries_no_delete
+            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_ENTRY_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_construction_journal_entries_no_delete
             BEFORE DELETE ON construction_journal_entries
-            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_ENTRY_IMMUTABLE'); END;
-        CREATE TRIGGER IF NOT EXISTS trg_construction_journal_events_no_update
+            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_ENTRY_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_construction_journal_events_no_update
             BEFORE UPDATE ON construction_journal_events
-            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_EVENT_IMMUTABLE'); END;
-        CREATE TRIGGER IF NOT EXISTS trg_construction_journal_events_no_delete
+            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_EVENT_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_construction_journal_events_no_delete
             BEFORE DELETE ON construction_journal_events
-            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_EVENT_IMMUTABLE'); END;
-    """)
+            BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_EVENT_IMMUTABLE'); END""",
+    )
+    for statement in statements:
+        conn.execute(statement)
 
 
 SCHEMA_MIGRATIONS = [
