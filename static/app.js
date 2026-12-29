@@ -1363,6 +1363,7 @@ async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
   let mats = [], requests = [], suppliers = [], analytics = [], analyticsTruncated = false, projectAnalytics = null, priceTrends = { series: [], alerts: [], truncated: false };
+  let transfers = [], companyProjects = [];
   try {
     const [stock, procurement, supplierData, analyticsData, projectAnalyticsData, priceTrendData] = await Promise.all([
       api(`/api/projects/${pid}/materials`),
@@ -1384,6 +1385,13 @@ async function renderStockTab(body, data) {
       }
     }));
     var reservationsByMaterial = Object.fromEntries(reservationPairs);
+    try { transfers = (await api(`/api/projects/${pid}/stock-transfers`)).transfers || []; } catch (err) {}
+    if (isOwner) {
+      try {
+        const overview = await api("/api/overview");
+        companyProjects = (overview.projects || []).filter(p => !p.archived_at);
+      } catch (err) {}
+    }
     suppliers = supplierData.suppliers || [];
     analytics = analyticsData.rows || [];
     analyticsTruncated = Boolean(analyticsData.truncated);
@@ -1441,6 +1449,24 @@ async function renderStockTab(body, data) {
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
       </div></div>`;
     }).join("") : `<div class="card empty"><h3>Материалов пока нет</h3><p>Владелец добавляет материалы. Для закупки сначала создайте материал в справочнике объекта.</p></div>`}
+    <section class="card stock-transfer-panel">
+      <div class="row-between"><h3>Перемещения между объектами</h3>
+        ${isOwner && !data.project.archived_at && mats.length && companyProjects.some(p => p.id !== pid)
+          ? '<button class="btn btn-primary btn-sm" id="stock-transfer-add">Переместить материал</button>' : ""}
+      </div>
+      ${transfers.length ? transfers.map(t => `<div class="stock-transfer-row">
+        <div><b>№${t.id} · ${esc(t.name_snapshot)}</b> ${t.status === "in_transit" ? badge("В пути", "b-part") : badge("Получено", "b-ok")}
+          <div class="muted small">${esc(t.source_project_name)} → ${esc(t.destination_project_name)} · ${qty(t.qty_milli)} ${esc(t.unit_snapshot)}</div>
+          <div class="muted small">${esc(t.comment || "Без комментария")} · ${fmtDate(t.created_at)} · оценка ${money(t.total_cost_kop || 0)}</div>
+          ${t.history && t.history.length ? `<details><summary>История перемещения (${t.history.length})</summary>
+            ${t.history.map(h => `<div class="muted small">${h.event === "dispatched" ? "Отправлено" : h.event === "received" ? "Получено" : esc(h.event)} · ${fmtDate(h.created_at)} · ${esc(h.actor_name || "Пользователь")} · ${esc(h.details || "")}</div>`).join("")}
+          </details>` : ""}
+        </div>
+        ${isOwner && t.status === "in_transit" && !data.project.archived_at
+          ? `<button class="btn btn-ok btn-sm" data-transfer-receive="${t.id}">Подтвердить получение</button>` : ""}
+      </div>`).join("") : '<p class="muted small">Перемещений по этому объекту пока нет.</p>'}
+      <p class="muted small">При отправке материал вычитается из доступного остатка отправителя. На объекте-получателе он появится только после подтверждения получения.</p>
+    </section>
     ${isOwner ? `<div class="row-between"><h3>Поставщики</h3><button class="btn btn-primary btn-sm" id="supplier-add-btn">Добавить поставщика</button></div><div class="card">
       ${suppliers.length ? suppliers.map(s => `<div class="doc-line"><span><b>${esc(s.name)}</b> ${s.is_active ? "" : '<span class="badge">Неактивен</span>'}<span class="muted small"> · заказов: ${s.order_count || 0} · закуплено на ${money(s.received_value_kop || 0)}</span>
         <span class="muted small">${esc(s.inn || "")}${s.phone ? " · " + esc(s.phone) : ""}</span></span>
@@ -1520,6 +1546,17 @@ async function renderStockTab(body, data) {
     const [type, mid] = b.dataset.move.split(":");
     const mat = mats.find(x => x.id === Number(mid));
     await openStockMoveModal(data, mat, type);
+  });
+  const transferAdd = document.getElementById("stock-transfer-add");
+  if (transferAdd) transferAdd.onclick = () => openStockTransferModal(data, mats, companyProjects);
+  body.querySelectorAll("[data-transfer-receive]").forEach(b => b.onclick = async () => {
+    const id = Number(b.dataset.transferReceive);
+    if (!id || !confirm("Подтвердить фактическое получение материала на объект?")) return;
+    busy(b, true);
+    try {
+      await api(`/api/stock-transfers/${id}/receive`, { method: "POST", body: {} });
+      toast("Получение подтверждено"); await renderProject(pid);
+    } catch (err) { busy(b, false); toast(err.message, "error"); }
   });
   body.querySelectorAll("[data-purchase-approve]").forEach(b => b.onclick = () => {
     const request = requests.find(r => r.id === Number(b.dataset.purchaseApprove));
@@ -1886,6 +1923,46 @@ function openMaterialModal(data) {
         name: f.name.value, unit: f.unit.value, min_qty: f.min_qty.value || undefined } });
       closeModal(); toast("Материал добавлен"); renderProject(data.project.id);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены."); }
+  };
+}
+
+async function openStockTransferModal(data, materials, projects) {
+  const pid = data.project.id;
+  const destinations = projects.filter(p => p.id !== pid && !p.archived_at);
+  if (!materials.length || !destinations.length) {
+    toast("Для перемещения нужны материал и другой активный объект", "error"); return;
+  }
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() :
+    String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  const m = openModal(`
+    <h2>Перемещение материала</h2>
+    <p class="muted small">Материал будет списан из свободного остатка объекта-отправителя. На получателе он появится после отдельного подтверждения.</p>
+    <div id="stock-transfer-error"></div>
+    <form id="stock-transfer-form">
+      <label>Объект-получатель<select name="destination_project_id" required>
+        ${destinations.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
+      </select></label>
+      <label>Материал<select name="material_id" required>
+        ${materials.map(mat => `<option value="${mat.id}" data-available="${mat.available_milli ?? mat.balance_milli}">${esc(mat.name)} · свободно ${qty(mat.available_milli ?? mat.balance_milli)} ${esc(mat.unit)}</option>`).join("")}
+      </select></label>
+      <label>Количество<input name="qty" inputmode="decimal" required></label>
+      <label>Комментарий<input name="comment" maxlength="500" placeholder="Например, переброска на соседний объект"></label>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" id="stock-transfer-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Отправить</button></div>
+    </form>`);
+  m.querySelector("#stock-transfer-cancel").onclick = closeModal;
+  const form = m.querySelector("#stock-transfer-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]'); busy(btn, true);
+    try {
+      await api(`/api/projects/${pid}/stock-transfers`, { method: "POST", body: {
+        destination_project_id: Number(form.destination_project_id.value),
+        material_id: Number(form.material_id.value), qty: form.qty.value,
+        comment: form.comment.value, request_id: requestId,
+      }});
+      closeModal(); toast("Материал отправлен. Ожидается подтверждение получателя."); await renderProject(pid);
+    } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены; повторная отправка использует тот же ключ."); }
   };
 }
 
