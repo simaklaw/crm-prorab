@@ -478,6 +478,10 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 201, receipt)
         advance_id = receipt["id"]
         self.assertEqual(receipt["available_kop"], 70000)
+        st, after_receipt = self.owner.json("GET", "/api/projects/1")
+        self.assertEqual(st, 200, after_receipt)
+        self.assertEqual(after_receipt["paid_kop"], baseline_paid_kop)
+        self.assertEqual(after_receipt["customer_advance_available_kop"], 70000)
 
         # Потерянный ответ не должен создавать повторное поступление.
         st, duplicate = self.owner.json("POST", "/api/projects/1/customer-advances", receipt_body)
@@ -556,6 +560,10 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, project)
         self.assertEqual(project["paid_kop"], baseline_paid_kop + 100000)
         self.assertEqual(project["debt_kop"], baseline_debt_kop)
+        self.assertEqual(project["customer_advance_received_kop"], 70000)
+        self.assertEqual(project["customer_advance_allocated_kop"], 40000)
+        self.assertEqual(project["customer_advance_refunded_kop"], 30000)
+        self.assertEqual(project["customer_advance_available_kop"], 0)
 
         # Аванс не становится прямой оплатой: это отдельный регистр и отдельный зачёт.
         db = sqlite3.connect(self.db)
