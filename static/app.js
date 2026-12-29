@@ -1840,8 +1840,8 @@ function renderExecutiveDocumentsTab(body, data) {
   body.innerHTML = `
     <div class="toolbar-row">
       <div><h2>Исполнительная документация</h2>
-        <p class="muted small">Реестр проектов АОСР. Создание черновика не заменяет фактическое освидетельствование и подписи комиссии.</p></div>
-      ${canCreate ? '<button class="btn btn-primary" id="create-aosr">Создать черновик АОСР</button>' : ""}
+        <p class="muted small">Реестр АОСР и АООК. Черновики помогают собрать реквизиты, но не заменяют фактическое освидетельствование и подписи комиссии.</p></div>
+      ${canCreate ? '<div class="actions"><button class="btn btn-primary" id="create-aosr">Создать АОСР</button><button class="btn btn-secondary" id="create-aook">Создать АООК</button></div>' : ""}
     </div>
     <div id="executive-document-list" aria-live="polite"><p class="muted small">Загружаем реестр…</p></div>`;
   const list = body.querySelector("#executive-document-list");
@@ -1880,7 +1880,7 @@ function renderExecutiveDocumentsTab(body, data) {
           <div class="actions doc-actions">
             ${state.me?.role === "owner" && d.status === "draft" ? `<button class="btn btn-ghost btn-sm" type="button" data-aosr-edit="${d.id}">Редактировать</button><button class="btn btn-ghost btn-sm" type="button" data-aosr-attachment="${d.id}">Добавить приложение</button>` : ""}
             ${state.me?.role === "owner" ? `<button class="btn btn-ghost btn-sm" type="button" data-aosr-history="${d.id}">История редакций</button>` : ""}
-            ${state.me?.role === "owner" && d.doc_type === "AOSR" ? `<a class="btn btn-ghost btn-sm" href="/api/executive-documents/${d.id}/aosr.docx">Скачать проект DOCX</a>` : ""}
+            ${state.me?.role === "owner" ? `<a class="btn btn-ghost btn-sm" href="/api/executive-documents/${d.id}/${d.doc_type === "AOOK" ? "aook" : "aosr"}.docx">Скачать проект DOCX</a>` : ""}
           </div>
         </article>`).join("") : '<div class="card empty"><h3>Исполнительных документов пока нет</h3><p>Создайте черновик АОСР после подготовки исходных реквизитов и материалов.</p></div>';
     } catch (error) {
@@ -1895,8 +1895,10 @@ function renderExecutiveDocumentsTab(body, data) {
     const editButton = event.target.closest("[data-aosr-edit]");
     if (editButton) {
       const doc = executiveDocuments.find(item => String(item.id) === editButton.dataset.aosrEdit);
-      if (doc) openAosrEditModal(data, doc, load);
-      else load();
+      if (doc) {
+        if (doc.doc_type === "AOOK") openAookModal(data, load, doc);
+        else openAosrEditModal(data, doc, load);
+      } else load();
       return;
     }
     const historyButton = event.target.closest("[data-aosr-history]");
@@ -1905,6 +1907,8 @@ function renderExecutiveDocumentsTab(body, data) {
   load();
   const create = body.querySelector("#create-aosr");
   if (create) create.onclick = () => openAosrDraftModal(data, load);
+  const createAook = body.querySelector("#create-aook");
+  if (createAook) createAook.onclick = () => openAookModal(data, load);
 }
 
 function openAosrDraftModal(data, onSuccess) {
@@ -1960,6 +1964,85 @@ function openAosrDraftModal(data, onSuccess) {
       busy(submit, false);
       toast(error.message, "error");
     }
+  };
+}
+
+
+function openAookModal(data, onSuccess, doc = null) {
+  const editing = Boolean(doc);
+  const a = doc?.aook_data || {};
+  const decision = a.decision || {};
+  const people = (doc?.participants || []).map(p =>
+    [p.category, p.name, p.position, p.organization, p.authority].join(" | ")).join("\n");
+  const m = openModal(\`
+    <h2>\${editing ? "Редактирование черновика АООК" : "Новый черновик АООК"}</h2>
+    <p class="muted small">Рекомендуемый образец приложения № 4 к приказу Минстроя России № 344/пр. Заполняйте по документам объекта; решение комиссии и подписи не создаются автоматически.</p>
+    <form id="aook-draft-form" class="form-grid">
+      <label>Номер акта<input name="doc_number" maxlength="100" value="\${esc(doc?.doc_number || "")}"></label>
+      <label>Дата составления<input name="document_date" type="date" value="\${esc(doc?.document_date || "")}"></label>
+      <label class="full">Предъявленная ответственная конструкция<input name="work_name" required maxlength="4000" value="\${esc(doc?.work_name || "")}" placeholder="Например, монолитная железобетонная фундаментная плита"></label>
+      <label class="full">Место / участок<input name="work_location" required maxlength="4000" value="\${esc(doc?.work_location || "")}"></label>
+      <label class="full">1. Краткая характеристика конструкции<textarea name="construction_description" rows="2" maxlength="4000">\${esc(a.construction_description || "")}</textarea></label>
+      <label class="full">2. Проектная документация, номера чертежей и разработчики<input name="project_document" required maxlength="4000" value="\${esc(doc?.project_document || "")}"><textarea name="project_designers" rows="2" maxlength="4000" placeholder="Наименование проектировщика, раздел, ГИП/разработчики">\${esc(a.project_designers || "")}</textarea></label>
+      <label class="full">3. Скрытые работы и реквизиты соответствующих АОСР<textarea name="hidden_works_refs" rows="2" maxlength="4000">\${esc(a.hidden_works_refs || "")}</textarea></label>
+      <label class="full">4. Применённые материалы, изделия и документы качества/безопасности<textarea name="materials_quality" rows="2" maxlength="4000">\${esc(a.materials_quality || "")}</textarea></label>
+      <label class="full">5. Исполнительные схемы, экспертизы, обследования и подтверждающие документы<textarea name="supporting_documents" rows="2" maxlength="4000">\${esc(a.supporting_documents || "")}</textarea></label>
+      <label class="full">6. Испытания и опробования: документы, даты, номера<textarea name="tests" rows="2" maxlength="4000">\${esc(a.tests || "")}</textarea></label>
+      <label>7. Начало работ<input name="start_date" type="date" value="\${esc(a.start_date || "")}"></label>
+      <label>Окончание работ<input name="end_date" type="date" value="\${esc(a.end_date || "")}"></label>
+      <label class="full">8. Подтверждение соответствия: конкретные требования, нормы и разделы проекта<textarea name="compliance" rows="2" maxlength="4000">\${esc(a.compliance || "")}</textarea></label>
+      <fieldset class="full"><legend>9. Проект решения комиссии — отметить только подтверждённое</legend>
+        <label><input name="use_as_intended" type="checkbox" \${decision.use_as_intended ? "checked" : ""}> Использование конструкции по назначению</label>
+        <label>Частичное нагружение, % проектной нагрузки<input name="partial_load_percent" type="number" min="1" max="100" step="1" value="\${esc(decision.partial_load_percent || "")}"></label>
+        <label>Полное нагружение — условия<textarea name="full_load_conditions" rows="2" maxlength="4000">\${esc(decision.full_load_conditions || "")}</textarea></label>
+        <label>Разрешённые последующие работы<textarea name="subsequent_work" rows="2" maxlength="4000">\${esc(decision.subsequent_work || "")}</textarea></label>
+      </fieldset>
+      <label class="full">Представители комиссии<textarea name="participants" rows="5" placeholder="Каждая строка: категория | ФИО | должность | организация | основание полномочий">\${esc(people)}</textarea><span class="muted small">Категории: developer, builder, builder_control, designer, subcontractor. Проектировщика указывайте, если он привлечён.</span></label>
+      <label class="full">Дополнительные сведения<textarea name="additional_info" rows="2" maxlength="4000">\${esc(a.additional_info || "")}</textarea></label>
+      <label>Количество экземпляров<input name="copies_count" maxlength="100" value="\${esc(a.copies_count || "")}"></label>
+      \${editing ? \`<label class="full">Причина изменения<input name="change_summary" maxlength="500" placeholder="Например, уточнены реквизиты проекта"></label>\` : ""}
+      <div class="form-actions full">
+        <button class="btn btn-ghost" type="button" id="aook-cancel">Отмена</button>
+        <button class="btn btn-primary" type="submit">\${editing ? "Сохранить новую редакцию" : "Сохранить черновик АООК"}</button>
+      </div>
+    </form>\`);
+  m.querySelector("#aook-cancel").onclick = closeModal;
+  const form = m.querySelector("#aook-draft-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const f = form.elements;
+    const participants = f.participants.value.split("\n").map(line => line.trim()).filter(Boolean).map(line => {
+      const [category = "", name = "", position = "", organization = "", authority = ""] = line.split("|").map(x => x.trim());
+      return { category, name, role: category, position, organization, authority };
+    });
+    const aook_data = {
+      construction_description: f.construction_description.value,
+      project_designers: f.project_designers.value, hidden_works_refs: f.hidden_works_refs.value,
+      materials_quality: f.materials_quality.value, supporting_documents: f.supporting_documents.value,
+      tests: f.tests.value, start_date: f.start_date.value, end_date: f.end_date.value,
+      compliance: f.compliance.value, additional_info: f.additional_info.value,
+      copies_count: f.copies_count.value, full_load_conditions: f.full_load_conditions.value,
+      subsequent_work: f.subsequent_work.value,
+      decision: { use_as_intended: f.use_as_intended.checked,
+        partial_load_percent: f.partial_load_percent.value || null }
+    };
+    const requestId = "aook-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+    const submit = form.querySelector('[type="submit"]'); busy(submit, true);
+    try {
+      const body = { doc_number: f.doc_number.value, document_date: f.document_date.value,
+        inspection_date: "", work_name: f.work_name.value, work_location: f.work_location.value,
+        project_document: f.project_document.value, participants, aook_data };
+      if (editing) {
+        body.expected_version = Number(doc.version || 1); body.request_id = requestId;
+        body.change_summary = f.change_summary.value;
+        await api(\`/api/executive-documents/\${Number(doc.id)}\`, { method: "PUT", body });
+      } else {
+        body.doc_type = "AOOK"; body.request_id = requestId;
+        await api(\`/api/projects/\${data.project.id}/executive-documents\`, { method: "POST", body });
+      }
+      closeModal(); toast(editing ? "Редакция АООК сохранена" : "Черновик АООК сохранён");
+      await onSuccess();
+    } catch (error) { busy(submit, false); toast(error.message, "error"); }
   };
 }
 
