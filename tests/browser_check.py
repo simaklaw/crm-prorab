@@ -484,6 +484,15 @@ def main():
                    "прораб видит журнал резерва своего объекта без управляющих кнопок")
             expect(foreman.locator("details.foreman-stock-summary button").count() == 0,
                    "прорабу не показываются действия управления резервами")
+            foreman.wait_for_selector("details.foreman-stock-documents")
+            foreman.locator("details.foreman-stock-documents summary").click()
+            issue_docs = foreman.locator("details.foreman-stock-documents")
+            expect("Первая выдача для возврата" in issue_docs.inner_text()
+                   and "Вторая выдача для возврата" in issue_docs.inner_text(),
+                   "прораб видит в мобильном кабинете свои складские выдачи")
+            expect(issue_docs.locator('a[href="/api/stock-moves/' + str(first_issue["issue_move_id"]) + '/m11.xlsx"]').count() == 1
+                   and issue_docs.locator('a[href="/api/stock-moves/' + str(second_issue["issue_move_id"]) + '/m11.xlsx"]').count() == 1,
+                   "для каждой собственной выдачи доступна отдельная накладная М-11")
             foreman.wait_for_selector("details.foreman-transfer-summary")
             foreman.locator("details.foreman-transfer-summary summary").click()
             transfer_text = foreman.locator("details.foreman-transfer-summary").inner_text()
