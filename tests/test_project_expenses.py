@@ -138,13 +138,21 @@ class ProjectExpenseTests(unittest.TestCase):
         self.assertEqual(len(listed[1]["expenses"]), 1)
         self.assertEqual(listed[1]["expenses"][0]["void_reason"], "Ошибка при вводе")
 
-    def test_archived_project_rejects_new_expense(self):
+    def test_archived_project_rejects_new_and_void_expense_operations(self):
+        path = f"/api/projects/{self.project_id}/expenses"
+        status, expense = self.owner.json("POST", path, self.payload())
+        self.assertEqual(status, 201, expense)
         status, archived = self.owner.json("POST", f"/api/projects/{self.project_id}/archive", {
             "reason": "Завершён"})
         self.assertEqual(status, 200, archived)
-        status, result = self.owner.json(
-            "POST", f"/api/projects/{self.project_id}/expenses", self.payload())
+        status, result = self.owner.json("POST", path, self.payload())
         self.assertEqual(status, 409, result)
+        status, result = self.owner.json(
+            "POST", f"/api/project-expenses/{expense['id']}/void", {"reason": "Попытка после архива"})
+        self.assertEqual(status, 409, result)
+        listed = self.owner.json("GET", path)
+        self.assertEqual(listed[1]["active_total_kop"], 125050)
+        self.assertEqual(listed[1]["expenses"][0]["status"], "active")
 
     def test_nonexistent_or_foreign_expense_id_is_not_disclosed(self):
         status, result = self.owner.json("POST", "/api/project-expenses/999999/void", {
