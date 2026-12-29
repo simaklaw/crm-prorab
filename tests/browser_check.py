@@ -597,7 +597,9 @@ def main():
             expect("Выдано: 1 из 2" in reservation_details.inner_text()
                    and "остаток к выдаче: 1" in reservation_details.inner_text(),
                    "после частичной выдачи UI показывает выданное и оставшееся количество")
-            expect(reservation_details.locator("details.reservation-issues").inner_text().count("Первая выдача") == 1,
+            issue_history = reservation_details.locator("details.reservation-issues")
+            issue_history.locator("summary").click()
+            expect(issue_history.inner_text().count("Первая выдача") == 1,
                    "в истории резерва отображается конкретная частичная выдача")
             reservation_details.locator(f'button[data-reservation-consume="{reservation_id}"]').click()
             owner.wait_for_selector("#consume-reservation-form")
