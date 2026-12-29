@@ -2137,10 +2137,11 @@ async function renderForeman() {
   const procurementByProject = {};
   await Promise.all(projectIds.map(async pid => {
     try {
-      const [stock, procurement, changeOrders] = await Promise.all([
+      const [stock, procurement, changeOrders, transferData] = await Promise.all([
         api(`/api/projects/${pid}/materials`),
         api(`/api/projects/${pid}/purchase-requests`),
         api(`/api/projects/${pid}/change-orders`),
+        api(`/api/projects/${pid}/stock-transfers`),
       ]);
       const materials = stock.materials || [];
       const reservationPairs = await Promise.all(materials.map(async material => {
@@ -2150,7 +2151,8 @@ async function renderForeman() {
         } catch (err) { return [material.id, []]; }
       }));
       procurementByProject[pid] = { materials, reservationsByMaterial: Object.fromEntries(reservationPairs),
-        requests: procurement.requests || [], changeOrders: changeOrders.change_orders || [] };
+        requests: procurement.requests || [], changeOrders: changeOrders.change_orders || [],
+        transfers: transferData.transfers || [] };
     } catch (err) {
       procurementByProject[pid] = { materials: [], requests: [], error: err.message };
     }
@@ -2178,6 +2180,14 @@ async function renderForeman() {
           <div class="muted small">${esc(({pending:"ожидает решения",approved:"утверждена",rejected:"отклонена"}[co.status] || co.status))}</div>
           ${co.decision_comment ? `<div class="muted small">${esc(co.decision_comment)}</div>` : ""}
         </div></div>`).join("") : '<p class="muted small">Запросов дополнительных работ пока нет.</p>'}
+        ${info.transfers?.length ? `<details class="foreman-transfer-summary">
+          <summary>Межобъектные перемещения (${info.transfers.length})</summary>
+          ${info.transfers.map(t => `<div class="doc-row"><div>
+            <b>${esc(t.name_snapshot)} · ${t.status === "in_transit" ? "в пути" : "получено"}</b>
+            <div class="muted small">${esc(t.source_project_name)} → ${esc(t.destination_project_name)} · ${qty(t.qty_milli)} ${esc(t.unit_snapshot)}</div>
+            <div class="muted small">${esc(t.comment || "Без комментария")} · ${fmtDate(t.created_at)}</div>
+          </div></div>`).join("")}
+        </details>` : ""}
         ${info.error ? `<p class="muted small">${esc(info.error)}</p>` : ""}
         ${info.requests.length ? info.requests.map(r => `
           <div class="doc-row"><div>
