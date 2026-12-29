@@ -187,6 +187,9 @@ class ProcurementApiTest(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM stock_moves WHERE material_id=?", (material_id,)
             ).fetchone()[0], 0)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE material_id=?", (material_id,)
+            ).fetchone()[0], 0)
             conn.execute("DROP TRIGGER fail_purchase_audit")
             conn.commit()
         finally:
@@ -229,6 +232,35 @@ class ProcurementApiTest(unittest.TestCase):
         stock2 = next(x for x in materials["materials"] if x["id"] == material2_id)
         self.assertEqual(stock2["balance_milli"], 4000)
         self.assertEqual(stock2["purchased_kop"], 52000)
+
+        # New purchase receipts are mirrored into the append-only cost ledger
+        # in the same transaction; a retry must not duplicate the event.
+        conn = server.connect()
+        try:
+            events = conn.execute(
+                "SELECT material_id, event_type, qty_delta_milli, unknown_qty_delta_milli, "
+                "cost_delta_kop, source_type, source_id FROM stock_cost_events "
+                "WHERE material_id IN (?,?) ORDER BY material_id, id",
+                (material_id, material2_id)).fetchall()
+            by_material = {}
+            for event in events:
+                by_material.setdefault(int(event["material_id"]), []).append(dict(event))
+            self.assertEqual(len(by_material[material_id]), 2)
+            self.assertEqual(
+                [(e["event_type"], e["qty_delta_milli"], e["unknown_qty_delta_milli"], e["cost_delta_kop"])
+                 for e in by_material[material_id]],
+                [("receipt", 4000, 0, 50200), ("receipt", 4000, 0, 52000)])
+            self.assertEqual(
+                [(e["event_type"], e["qty_delta_milli"], e["cost_delta_kop"])
+                 for e in by_material[material2_id]],
+                [("receipt", 4000, 52000)])
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM stock_cost_events WHERE source_type='stock_move' "
+                    "AND source_id=?", (receipt["stock_move_id"],)
+                ).fetchone()[0], 1)
+        finally:
+            conn.close()
 
         status, completed_replay = self.request("POST", f"/api/purchase-requests/{request_id}/receive", {
             "line_id": line_id, "qty": "0.001", "price": "130",
