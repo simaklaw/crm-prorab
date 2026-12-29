@@ -1919,7 +1919,7 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
     1: {title:"Раздел 1 · Инженерно-технический персонал", fields:[["organization","Организация",true],["person_name","ФИО специалиста",true],["position","Должность",true],["work_type","Вид выполняемых работ",true],["start_date","Дата начала работы на объекте","date"],["end_date","Дата окончания работы на объекте","date"]]},
     2: {title:"Раздел 2 · Специальные журналы", fields:[["journal_name","Наименование специального журнала",true],["issued_date","Дата выдачи","date",true],["organization","Организация",true],["representative","Представитель",true],["handover_date","Дата передачи заказчику","date",true],["receiver","Получатель",true]]},
     3: {title:"Раздел 3 · Сведения о выполнении работ", fields:[["conditions","Условия производства работ",false],["work_name","Наименование и описание работ",true],["work_location","Место работ: оси, отметки, этаж/участок",true],["method","Методы выполнения",false],["materials","Материалы, изделия и конструкции",false],["tests","Испытания и опробования",false]]},
-    5: {title:"Раздел 5 · Исполнительная документация", fields:[["document_name","Наименование документа",true],["document_number","Номер документа",true],["document_date","Дата подписания","date",true],["work_type","Вид работ",true],["work_location","Место расположения конструкции/участка",true],["signers","Должности и ФИО подписантов",true]]}
+    5: {title:"Раздел 5 · Исполнительная документация", fields:[["document_name","Наименование документа",true],["document_number","Номер документа",true],["document_date","Дата подписания","date",true],["work_type","Вид работ",true],["work_location","Место расположения конструкции/участка",true],["signers","Должности и ФИО подписантов",true],["confirmed_signed","Подтверждаю, что документ фактически подписан всеми необходимыми лицами","checkbox",true]]}
   };
   const schema = schemas[sectionNo]; if (!schema) return;
   const m = openModal(`
@@ -1927,14 +1927,14 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
     <p class="muted small">Дата записи — дата фактического события, а не дата ввода в CRM.</p>
     <form id="construction-journal-entry-form" class="form-grid">
       <label>Дата события<input name="entry_date" type="date" required></label>
-      ${schema.fields.map(([name,label,type,required]) => `<label class="full">${label}${type === "date" ? `<input name="${name}" type="date" ${required ? "required" : ""}>` : `<textarea name="${name}" rows="2" maxlength="4000" ${required ? "required" : ""}></textarea>`}</label>`).join("")}
+      ${schema.fields.map(([name,label,type,required]) => `<label class="full">${label}${type === "date" ? `<input name="${name}" type="date" ${required ? "required" : ""}>` : type === "checkbox" ? `<input name="${name}" type="checkbox" ${required ? "required" : ""}>` : `<textarea name="${name}" rows="2" maxlength="4000" ${required ? "required" : ""}></textarea>`}</label>`).join("")}
       <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-entry-cancel">Отмена</button><button class="btn btn-primary" type="submit">Добавить запись</button></div>
     </form>`);
   m.querySelector("#journal-entry-cancel").onclick = closeModal;
   const form = m.querySelector("#construction-journal-entry-form");
   form.onsubmit = async event => {
     event.preventDefault(); const f = form.elements; const payload = {};
-    for (const [name] of schema.fields) payload[name] = f[name].value;
+    for (const [name,,type] of schema.fields) payload[name] = type === "checkbox" ? f[name].checked : f[name].value;
     const button = form.querySelector('[type="submit"]'); busy(button,true);
     try {
       await api(`/api/construction-journals/${Number(journalId)}/entries`, {method:"POST",body:{
