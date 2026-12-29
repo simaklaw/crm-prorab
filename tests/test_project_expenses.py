@@ -1,5 +1,6 @@
 """"Интеграционные тесты прямых расходов объекта."""
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -102,6 +103,19 @@ class ProjectExpenseTests(unittest.TestCase):
         self.assertEqual(listed[0], 200, listed)
         self.assertEqual(listed[1]["active_total_kop"], 125050)
         self.assertEqual(listed[1]["expenses"][0]["created_by_name"], "Анна Смирнова")
+        check = sqlite3.connect(self.db)
+        try:
+            audit = check.execute(
+                "SELECT action FROM audit_events WHERE entity='project_expense' AND entity_id=? "
+                "ORDER BY id", (first[1]["id"],)).fetchall()
+            self.assertEqual([row[0] for row in audit], ["project_expense_created"])
+            with self.assertRaises(sqlite3.IntegrityError):
+                check.execute("DELETE FROM project_expenses WHERE id=?", (first[1]["id"],))
+            check.rollback()
+            self.assertEqual(check.execute(
+                "SELECT COUNT(*) FROM project_expenses WHERE id=?", (first[1]["id"],)).fetchone()[0], 1)
+        finally:
+            check.close()
 
     def test_request_id_payload_conflict_is_rejected(self):
         path = f"/api/projects/{self.project_id}/expenses"
@@ -137,6 +151,15 @@ class ProjectExpenseTests(unittest.TestCase):
         self.assertEqual(listed[1]["voided_total_kop"], 125050)
         self.assertEqual(len(listed[1]["expenses"]), 1)
         self.assertEqual(listed[1]["expenses"][0]["void_reason"], "Ошибка при вводе")
+        check = sqlite3.connect(self.db)
+        try:
+            audit = check.execute(
+                "SELECT action FROM audit_events WHERE entity='project_expense' AND entity_id=? "
+                "ORDER BY id", (expense["id"],)).fetchall()
+            self.assertEqual([row[0] for row in audit],
+                             ["project_expense_created", "project_expense_voided"])
+        finally:
+            check.close()
 
     def test_archived_project_rejects_new_and_void_expense_operations(self):
         path = f"/api/projects/{self.project_id}/expenses"
