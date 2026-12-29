@@ -3335,7 +3335,7 @@ def create_construction_journal_entry(h, conn, jid):
             ("start_date","Дата начала работы на объекте",10,False),("end_date","Дата окончания работы на объекте",10,False)),
         2: (("journal_name","Наименование специального журнала",300,True),("issued_date","Дата выдачи",10,True),
             ("organization","Организация",250,True),("representative","Представитель",200,True),
-            ("handover_date","Дата передачи заказчику",10,False),("receiver","Получатель",200,False)),
+            ("handover_date","Дата передачи заказчику",10,True),("receiver","Получатель",200,True)),
         3: (("conditions","Условия производства работ",1500,False),("work_name","Наименование и описание работ",4000,True),
             ("work_location","Место работ: оси, отметки, этаж/участок",1500,True),("method","Методы выполнения",1500,False),
             ("materials","Материалы, изделия и конструкции",2000,False),("tests","Испытания и опробования",2000,False)),
@@ -3347,6 +3347,8 @@ def create_construction_journal_entry(h, conn, jid):
         clean[key] = _journal_text(payload, key, label, limit, required)
         if key in ("start_date","end_date","issued_date","handover_date","document_date") and clean[key]:
             clean[key] = valid_date_str(clean[key], label)
+    if section_no == 1 and not (clean.get("start_date") or clean.get("end_date")):
+        raise ApiError(400, "Для раздела 1 укажите дату начала или окончания работы специалиста")
     if section_no == 1 and clean.get("start_date") and clean.get("end_date") and clean["end_date"] < clean["start_date"]:
         raise ApiError(400, "Дата окончания работы специалиста не может быть раньше даты начала")
     correction_of_id = body.get("correction_of_id")
