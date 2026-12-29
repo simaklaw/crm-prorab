@@ -584,7 +584,7 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(chained["unit_cost_kop"], 15000)
         self.assertEqual(chained["total_cost_kop"], 4995)
         status, chained_receipt = self.owner.json(
-            "POST", f"/api/stock-transfers/{chained[\"id\"]}/receive")
+            "POST", "/api/stock-transfers/" + str(chained["id"]) + "/receive")
         self.assertEqual(status, 200, chained_receipt)
         third_material = next(
             row for row in self.materials(third_project["id"])
