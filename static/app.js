@@ -1462,7 +1462,7 @@ async function renderStockTab(body, data) {
             ${t.history.map(h => `<div class="muted small">${h.event === "dispatched" ? "Отправлено" : h.event === "received" ? "Получено" : esc(h.event)} · ${fmtDate(h.created_at)} · ${esc(h.actor_name || "Пользователь")} · ${esc(h.details || "")}</div>`).join("")}
           </details>` : ""}
         </div>
-        ${isOwner && t.status === "in_transit" && !data.project.archived_at
+        ${isOwner && t.status === "in_transit" && t.destination_project_id === pid && !data.project.archived_at
           ? `<button class="btn btn-ok btn-sm" data-transfer-receive="${t.id}">Подтвердить получение</button>` : ""}
       </div>`).join("") : '<p class="muted small">Перемещений по этому объекту пока нет.</p>'}
       <p class="muted small">При отправке материал вычитается из доступного остатка отправителя. На объекте-получателе он появится только после подтверждения получения.</p>
