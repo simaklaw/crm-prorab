@@ -6378,7 +6378,33 @@ def list_materials(h, conn, pid):
     user = h.require_user(conn)
     p = _project_member(conn, user, pid)
     rows = conn.execute("SELECT * FROM materials WHERE project_id=? ORDER BY name, unit", (p["id"],)).fetchall()
-    h.send_json({"materials": [_material_row(conn, m) for m in rows]})
+    issue_scope = " AND sm.issued_to_user_id=?" if user["role"] == "foreman" else ""
+    issue_params = (p["id"], user["company_id"], user["id"]) if issue_scope else (p["id"], user["company_id"])
+    issue_sql = (
+        "SELECT sm.id, sm.material_id, sm.qty_milli, sm.created_at, sm.comment, "
+        "sm.issued_to_user_id, sm.reservation_id, "
+        "COALESCE(sm.material_name_snapshot, m.name) material_name, "
+        "COALESCE(sm.unit_snapshot, m.unit) material_unit, "
+        "COALESCE(sm.recipient_name_snapshot, u.name, '') recipient_name, "
+        "COALESCE(sm.created_by_name_snapshot, issuer.name, '') issuer_name "
+        "FROM stock_moves sm JOIN materials m ON m.id=sm.material_id AND m.company_id=sm.company_id "
+        "LEFT JOIN users u ON u.id=sm.issued_to_user_id "
+        "LEFT JOIN users issuer ON issuer.id=sm.created_by "
+        "WHERE sm.project_id=? AND sm.company_id=? AND sm.move_type='out'"
+        + issue_scope + " ORDER BY sm.id DESC LIMIT 200"
+    )
+    issue_rows = [dict(row) for row in conn.execute(issue_sql, issue_params)]
+    issue_count_sql = (
+        "SELECT COUNT(*) FROM stock_moves sm "
+        "WHERE sm.project_id=? AND sm.company_id=? AND sm.move_type='out'" + issue_scope
+    )
+    issue_count = int(conn.execute(issue_count_sql, issue_params).fetchone()[0])
+    h.send_json({
+        "materials": [_material_row(conn, m) for m in rows],
+        "stock_issues": issue_rows,
+        "stock_issues_truncated": issue_count > len(issue_rows),
+        "stock_issues_count": issue_count,
+    })
 
 
 @route("POST", r"/api/projects/(?P<pid>\d+)/materials")
