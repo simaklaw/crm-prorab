@@ -902,10 +902,10 @@ def main():
                                          "available": 0, "paid": 50000, "debt": 4990000},
                    "аванс разделён на зачёт и возврат, счёт погашен ровно на сумму зачёта")
             owner.click('[data-tab="docs"]')
-            owner.wait_for_selector("a[href*='/print']")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.querySelectorAll(\"a[href*='/print']\").length === 2")
 
             # --- печать каждого документа отдельно ---
-            hrefs = owner.eval_on_selector_all(".doc-row a[href*='/print']", "els => els.map(e => e.getAttribute('href'))")
+            hrefs = owner.eval_on_selector_all("#tab-body .doc-row a[href*='/print']", "els => els.map(e => e.getAttribute('href'))")
             expect(len(hrefs) == 2, "у каждого документа своя страница печати")
             for i, href in enumerate(hrefs):
                 pg = owner_ctx.new_page()
