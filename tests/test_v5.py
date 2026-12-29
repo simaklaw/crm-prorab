@@ -120,7 +120,7 @@ class V5Test(unittest.TestCase):
         cls.proc.terminate()
         cls.proc.wait(timeout=10)
 
-    def _accepted_report_and_docs(self, suffix):
+    def _accepted_report_and_docs(self, suffix, period_start=None, period_end=None):
         """Создаёт позицию сметы, задачу, отчёт 10 шт по 100 ₽ и принимает; возвращает (report_id, doc_ids)."""
         st, data = self.owner.json("POST", "/api/projects/1/estimate/manual", {
             "name": f"Работа {suffix}", "unit": "шт", "qty": "100", "price": "100"})
@@ -138,9 +138,14 @@ class V5Test(unittest.TestCase):
         st, data = self.owner.json("POST", f"/api/reports/{rid}/decision", {
             "action": "accept", "comment": "ok"})
         self.assertEqual(st, 200, data)
-        st, data = self.owner.json("POST", "/api/projects/1/documents", {
+        document_body = {
             "request_id": f"req-{suffix}-0001",
-            "lines": [{"report_id": rid, "price": "100"}]})
+            "lines": [{"report_id": rid, "price": "100"}],
+        }
+        if period_start:
+            document_body["period_start"] = period_start
+            document_body["period_end"] = period_end
+        st, data = self.owner.json("POST", "/api/projects/1/documents", document_body)
         self.assertEqual(st, 200, data)
         return rid, [d["id"] for d in data["documents"]], data["documents"]
 
@@ -149,7 +154,8 @@ class V5Test(unittest.TestCase):
         import openpyxl
 
         suffix = str(time.time_ns())
-        report_id, doc_ids, docs = self._accepted_report_and_docs("ks2-" + suffix[-10:])
+        report_id, doc_ids, docs = self._accepted_report_and_docs(
+            "ks2-" + suffix[-10:], period_start="2026-12-01", period_end="2026-12-29")
         act = next(d for d in docs if d["kind"] == "act")
         status, payload, headers = self.owner.raw("GET", f"/api/documents/{act['id']}/ks2.xlsx")
         self.assertEqual(status, 200)
@@ -162,7 +168,8 @@ class V5Test(unittest.TestCase):
         self.assertEqual(sheet["A4"].value, "Исполнитель")
         self.assertTrue(sheet["B4"].value)
         self.assertEqual(sheet["A8"].value, "Отчётный период с")
-        self.assertIsNone(sheet["B8"].value)
+        self.assertEqual(sheet["B8"].value, "2026-12-01")
+        self.assertEqual(sheet["F8"].value, "2026-12-29")
         self.assertEqual(sheet["A12"].value, 1)
         self.assertEqual(sheet["C12"].value, "Работа ks2-" + suffix[-10:])
         self.assertEqual(sheet["E12"].value, 10)
@@ -241,6 +248,29 @@ class V5Test(unittest.TestCase):
 
         st, _, _ = self.owner.raw("GET", f"/api/stock-moves/{inbound['id']}/m11.xlsx")
         self.assertEqual(st, 404)
+
+
+    def test_document_reporting_period_requires_valid_complete_ordered_dates(self):
+        base = {
+            "request_id": "period-validation-0001",
+            "lines": [{"report_id": 999999, "price": "100"}],
+        }
+        st, incomplete = self.owner.json("POST", "/api/projects/1/documents", {
+            **base, "period_start": "2026-12-01"})
+        self.assertEqual(st, 400, incomplete)
+        self.assertIn("обе границы", incomplete["error"].lower())
+
+        st, reversed_period = self.owner.json("POST", "/api/projects/1/documents", {
+            **base, "request_id": "period-validation-0002",
+            "period_start": "2026-12-29", "period_end": "2026-12-01"})
+        self.assertEqual(st, 400, reversed_period)
+        self.assertIn("позже", reversed_period["error"].lower())
+
+        st, malformed = self.owner.json("POST", "/api/projects/1/documents", {
+            **base, "request_id": "period-validation-0003",
+            "period_start": "2026-02-30", "period_end": "2026-03-01"})
+        self.assertEqual(st, 400, malformed)
+        self.assertIn("не является существующей датой", malformed["error"].lower())
 
 
     def test_purchase_request_keeps_planned_price_snapshot_after_price_book_change(self):
