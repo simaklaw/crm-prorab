@@ -438,6 +438,20 @@ CREATE TABLE IF NOT EXISTS stock_transfer_history (
 CREATE INDEX IF NOT EXISTS ix_stock_transfers_source ON stock_transfers(company_id, source_project_id, id);
 CREATE INDEX IF NOT EXISTS ix_stock_transfers_destination ON stock_transfers(company_id, destination_project_id, status, id);
 CREATE INDEX IF NOT EXISTS ix_stock_transfer_history ON stock_transfer_history(transfer_id, id);
+CREATE TABLE IF NOT EXISTS stock_reservations (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  material_id INTEGER NOT NULL REFERENCES materials(id),
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','released')),
+  request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+  comment TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+  released_by INTEGER REFERENCES users(id), released_at TEXT,
+  UNIQUE (company_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS ix_stock_reservations_active
+  ON stock_reservations(company_id, material_id, status);
 CREATE TABLE IF NOT EXISTS invoice_payments (
   id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
   document_id INTEGER NOT NULL REFERENCES documents(id),
@@ -4867,8 +4881,16 @@ def _material_balance(conn, material_id):
     return int(row["b"]) - int(sent) + int(received)
 
 
+def _material_reserved(conn, material_id):
+    row = conn.execute(
+        "SELECT COALESCE(SUM(qty_milli),0) q FROM stock_reservations "
+        "WHERE material_id=? AND status='active'", (material_id,)).fetchone()
+    return int(row["q"])
+
+
 def _material_row(conn, m):
     balance = _material_balance(conn, m["id"])
+    reserved = _material_reserved(conn, m["id"])
     # Умножение больших INTEGER в SQLite может незаметно перейти в REAL.
     # Считаем каждую приходную строку в Python целыми числами с ROUND_HALF_UP.
     purchases = conn.execute(
@@ -4889,6 +4911,7 @@ def _material_row(conn, m):
         "SELECT COALESCE(SUM(total_cost_kop),0) q FROM stock_transfers "
         "WHERE destination_material_id=? AND status='received'", (m["id"],)).fetchone()["q"]
     return {**dict(m), "balance_milli": balance,
+            "reserved_milli": reserved, "available_milli": max(0, balance - reserved),
             "purchased_kop": int(spent + transport_spent),
             "transport_kop": int(transport_spent),
             "transferred_in_kop": int(transfer_in),
@@ -5029,8 +5052,11 @@ def add_stock_move(h, conn, pid, mid):
                 return
 
             balance = _material_balance(conn, m["id"])
-            if move_type == "out" and qty > balance:
-                raise ApiError(400, f"Нельзя списать больше остатка: доступно {fmt_qty(balance)} {m['unit']}")
+            if move_type == "out":
+                reserved = _material_reserved(conn, m["id"])
+                available = max(0, balance - reserved)
+                if qty > available:
+                    raise ApiError(400, f"Нельзя списать больше свободного остатка: доступно {fmt_qty(available)} {m['unit']}; зарезервировано {fmt_qty(reserved)}")
 
             if move_type == "return":
                 outstanding_issued = conn.execute(
@@ -5147,6 +5173,106 @@ def _material_landed_average_price(conn, material):
     return (total_cost * 1000 + total_qty // 2) // total_qty
 
 
+@route("GET", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/reservations")
+def list_stock_reservations(h, conn, pid, mid):
+    user = h.require_user(conn)
+    project = _project_member(conn, user, pid)
+    material = conn.execute(
+        "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+        (int(mid), project["id"], user["company_id"])).fetchone()
+    if not material:
+        raise ApiError(404, "Материал не найден на этом объекте")
+    rows = conn.execute(
+        "SELECT sr.*, u.name created_by_name FROM stock_reservations sr "
+        "JOIN users u ON u.id=sr.created_by "
+        "WHERE sr.company_id=? AND sr.project_id=? AND sr.material_id=? ORDER BY sr.id DESC",
+        (user["company_id"], project["id"], material["id"])).fetchall()
+    if user["role"] == "foreman":
+        rows = [row for row in rows if row["created_by"] == user["id"]]
+    h.send_json({"reservations": [dict(row) for row in rows],
+                 "reserved_milli": _material_reserved(conn, material["id"]),
+                 "available_milli": max(0, _material_balance(conn, material["id"]) -
+                                         _material_reserved(conn, material["id"]))})
+
+
+@route("POST", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/reservations")
+def create_stock_reservation(h, conn, pid, mid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    qty = qty_to_milli(body.get("qty"), "Количество")
+    if qty > 10 ** 12:
+        raise ApiError(400, "Количество слишком большое")
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    comment = str(body.get("comment") or "").strip()[:500]
+    fingerprint = hashlib.sha256(json.dumps({
+        "project_id": int(pid), "material_id": int(mid), "qty_milli": qty,
+        "comment": comment,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        project = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                               (int(pid), user["company_id"])).fetchone()
+        material = conn.execute(
+            "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+            (int(mid), int(pid), user["company_id"])).fetchone()
+        if not project or not material:
+            raise ApiError(404, "Объект или материал не найден")
+        if project["archived_at"]:
+            raise ApiError(409, "Нельзя резервировать материалы архивного объекта")
+        existing = conn.execute(
+            "SELECT * FROM stock_reservations WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого резерва")
+            h.send_json({"id": existing["id"], "status": existing["status"], "duplicate": True})
+            return
+        balance = _material_balance(conn, material["id"])
+        reserved = _material_reserved(conn, material["id"])
+        available = max(0, balance - reserved)
+        if qty > available:
+            raise ApiError(400, f"Недостаточно свободного остатка: доступно {fmt_qty(available)} {material['unit']}")
+        cur = conn.execute(
+            "INSERT INTO stock_reservations (company_id, project_id, material_id, qty_milli, "
+            "status, request_id, request_fingerprint, comment, created_by, created_at) "
+            "VALUES (?,?,?,?, 'active',?,?,?,?,?)",
+            (user["company_id"], project["id"], material["id"], qty,
+             request_id, fingerprint, comment, user["id"], now_iso()))
+        row = conn.execute("SELECT * FROM stock_reservations WHERE id=?", (cur.lastrowid,)).fetchone()
+        log_audit(conn, user, "stock_reserved", "stock_reservation", row["id"],
+                  f"{material['name']}: {fmt_qty(qty)} {material['unit']}; {comment}",
+                  project_id=project["id"])
+    h.send_json({"id": cur.lastrowid, "status": "active",
+                 "reserved_milli": _material_reserved(conn, material["id"]),
+                 "available_milli": max(0, _material_balance(conn, material["id"]) -
+                                         _material_reserved(conn, material["id"]))}, status=201)
+
+
+@route("POST", r"/api/stock-reservations/(?P<rid>\\d+)/release")
+def release_stock_reservation(h, conn, rid):
+    user = h.require_user(conn, "owner")
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT sr.*, p.archived_at FROM stock_reservations sr "
+            "JOIN projects p ON p.id=sr.project_id "
+            "WHERE sr.id=? AND sr.company_id=?",
+            (int(rid), user["company_id"])).fetchone()
+        if not row:
+            raise ApiError(404, "Резервирование не найдено")
+        if row["status"] == "released":
+            h.send_json({"id": row["id"], "status": "released", "idempotent": True})
+            return
+        conn.execute(
+            "UPDATE stock_reservations SET status='released', released_by=?, released_at=? "
+            "WHERE id=? AND status='active'", (user["id"], now_iso(), row["id"]))
+        log_audit(conn, user, "stock_reservation_released", "stock_reservation", row["id"],
+                  f"Освобождён резерв {fmt_qty(row['qty_milli'])}", project_id=row["project_id"])
+    h.send_json({"id": row["id"], "status": "released",
+                 "available_milli": max(0, _material_balance(conn, row["material_id"]) -
+                                         _material_reserved(conn, row["material_id"]))})
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/stock-transfers")
 def list_stock_transfers(h, conn, pid):
     user = h.require_user(conn)
@@ -5214,8 +5340,10 @@ def create_stock_transfer(h, conn, pid):
         if not material:
             raise ApiError(404, "Материал не найден на объекте-отправителе")
         balance = _material_balance(conn, material["id"])
-        if qty > balance:
-            raise ApiError(400, f"Нельзя переместить больше остатка: доступно {fmt_qty(balance)} {material['unit']}")
+        reserved = _material_reserved(conn, material["id"])
+        available = max(0, balance - reserved)
+        if qty > available:
+            raise ApiError(400, f"Нельзя переместить больше свободного остатка: доступно {fmt_qty(available)} {material['unit']}; зарезервировано {fmt_qty(reserved)}")
         destination_material = conn.execute(
             "SELECT * FROM materials WHERE project_id=? AND company_id=? AND name=? AND unit=?",
             (destination["id"], user["company_id"], material["name"], material["unit"])).fetchone()
