@@ -6463,7 +6463,7 @@ def list_stock_moves(h, conn, pid, mid):
 
 
 
-@route("POST", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/inventory-adjustments")
+@route("POST", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/inventory-adjustments")
 def create_stock_inventory_adjustment(h, conn, pid, mid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
@@ -6563,7 +6563,7 @@ def create_stock_inventory_adjustment(h, conn, pid, mid):
     }, status=201)
 
 
-@route("GET", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/inventory-adjustments")
+@route("GET", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/inventory-adjustments")
 def list_stock_inventory_adjustments(h, conn, pid, mid):
     user = h.require_user(conn)
     project = _project_member(conn, user, pid)
