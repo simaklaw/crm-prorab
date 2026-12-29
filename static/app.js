@@ -1329,7 +1329,8 @@ function renderReportsTab(body, data) {
     <div class="card report-card" data-report="${r.id}">
       <div class="pc-head"><h3>${esc(r.item_name)}</h3>${reportBadge(r)}</div>
       <div class="muted small">${esc(r.author_name)} · ${fmtDate(r.created_at)} · отчёт №${r.id}</div>
-      <div>Сдано: <b>${qty(r.qty_milli)} ${esc(r.unit)}</b>${r.comment ? ` · «${esc(r.comment)}»` : ""}</div>
+      <div>Выполнено: <b>${qty(r.qty_milli)} ${esc(r.unit)}</b> · дата работ: ${esc(r.work_date || "не указана")}${r.comment ? ` · «${esc(r.comment)}»` : ""}</div>
+      ${r.material_consumption?.length ? `<div class="small"><b>Расход материалов:</b> ${r.material_consumption.map(x => `${esc(x.material_name_snapshot)} — ${x.actual_qty_milli == null ? "не указан" : qty(x.actual_qty_milli) + " " + esc(x.material_unit_snapshot)}`).join("; ")}</div>` : ""}
       ${reportPhotoGallery(r.photos)}
       ${outcome}
       ${r.status === "accepted" && r.decider_name ? `<div class="muted small">Принял: ${esc(r.decider_name)} · ${fmtDate(r.decided_at)}</div>` : ""}
@@ -3214,7 +3215,8 @@ async function renderForeman() {
     <div class="card foreman-report-history-card">
       <div class="pc-head"><b>${esc(r.item_name)}</b>${reportBadge(r)}</div>
       <div class="muted small">${esc(r.project_name)} · ${fmtDate(r.created_at)} · отчёт №${r.id}</div>
-      <div>Сдано: <b>${qty(r.qty_milli)} ${esc(r.unit)}</b>${r.comment ? ` · «${esc(r.comment)}»` : ""}</div>
+      <div>Сдано: <b>${qty(r.qty_milli)} ${esc(r.unit)}</b> · дата выполнения: ${esc(r.work_date || "не указана")}${r.comment ? ` · «${esc(r.comment)}»` : ""}</div>
+      ${r.material_consumption?.length ? `<details class="report-material-snapshot"><summary>Фактический расход материалов</summary>${r.material_consumption.map(x => `<div class="doc-row"><span>${esc(x.material_name_snapshot)} · норма: ${x.norm_qty_per_unit_milli_snapshot == null ? "не задана" : qty(x.norm_qty_per_unit_milli_snapshot) + " " + esc(x.material_unit_snapshot) + " на единицу работы"}</span><b>${x.actual_qty_milli == null ? "Факт не указан" : qty(x.actual_qty_milli) + " " + esc(x.material_unit_snapshot)}</b></div>`).join("")}</details>` : ""}
       ${reportPhotoGallery(r.photos)}
       ${r.status === "returned" ? `<div class="small err-text">Причина возврата: ${esc(r.decision_comment)}</div>` : ""}
       ${r.status === "accepted" && r.accepted_milli < r.qty_milli
@@ -3235,8 +3237,15 @@ async function renderForeman() {
           <select name="task" required>
             ${tasks.map(t => `<option value="${t.id}">${esc(t.item_name)} — ${esc(t.project_name)} (осталось ${qty(Math.max(0, t.remaining_milli))} ${esc(t.unit)})</option>`).join("")}
           </select></label>
+        <label>Дата выполнения работ
+          <input name="work_date" type="date" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}" required></label>
         <label>Сколько сделано, <span id="rep-unit"></span>
           <input name="qty" inputmode="decimal" placeholder="например, 45" required></label>
+        <div class="report-material-consumption">
+          <h3>Фактический расход материалов</h3>
+          <p class="muted small">Укажите расход материалов именно на эту работу. Выдача со склада и М-11 автоматически расходом не считаются. Поля можно оставить пустыми, если данные пока не внесены.</p>
+          <div id="rep-material-usage"></div>
+        </div>
         <label>Комментарий (можно отредактировать после расшифровки)
           <textarea name="comment" rows="3" placeholder="например, Второй этаж"></textarea></label>
         <label class="file-label">Фотографии выполненных работ
@@ -3286,6 +3295,23 @@ async function renderForeman() {
   function syncUnit() {
     const t = tasks.find(x => x.id === Number(form.task.value));
     unitSpan.textContent = t ? t.unit : "";
+    const usage = document.getElementById("rep-material-usage");
+    if (!usage) return;
+    const projectMaterials = (procurementByProject[t?.project_id]?.materials || []);
+    if (!projectMaterials.length) {
+      usage.innerHTML = '<p class="muted small">На объекте пока нет карточек материалов.</p>';
+      return;
+    }
+    const norms = new Map((t?.material_norms || []).map(n => [Number(n.material_id), n]));
+    usage.innerHTML = projectMaterials.map(material => {
+      const norm = norms.get(Number(material.id));
+      return `<label class="report-material-input">
+        <span><b>${esc(material.name)}</b> · ${esc(material.unit)}
+          ${norm ? `<span class="muted small">Норма: ${qty(norm.qty_per_unit_milli)} ${esc(material.unit)} на 1 ${esc(t.unit)}</span>` : '<span class="muted small">Норматив не задан</span>'}
+        </span>
+        <input data-material-qty="${material.id}" inputmode="decimal" placeholder="Фактически израсходовано">
+      </label>`;
+    }).join("");
   }
   form.task.onchange = syncUnit; syncUnit();
   app.querySelectorAll("[data-submit-task]").forEach(b => b.onclick = () => {
@@ -3430,7 +3456,11 @@ async function renderForeman() {
     if (!pendingReportPayload) {
       pendingReportPayload = {
         request_id: `r-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`,
-        task_id: Number(form.task.value), qty: form.qty.value, comment: form.comment.value,
+        task_id: Number(form.task.value), qty: form.qty.value,
+        work_date: form.work_date.value, comment: form.comment.value,
+        material_consumption: [...form.querySelectorAll("[data-material-qty]")]
+          .filter(input => input.value.trim() !== "")
+          .map(input => ({ material_id: Number(input.dataset.materialQty), qty: input.value })),
       };
     }
     const payload = pendingReportPayload;
