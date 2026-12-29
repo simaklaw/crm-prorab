@@ -2047,7 +2047,7 @@ async function renderStockTab(body, data) {
           }).join("")}
         </details>` : '<p class="muted small">Активных резервов и истории нет.</p>'}
       </div><div class="actions stock-material-actions">
-        ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button><button class="btn btn-ghost btn-sm" data-reserve="${m.id}">Резервировать</button>` : ""}
+        ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button><button class="btn btn-ghost btn-sm" data-reserve="${m.id}">Резервировать</button><button class="btn btn-ghost btn-sm" data-inventory-count="${m.id}">Инвентаризация</button><button class="btn btn-ghost btn-sm" data-cost-ledger="${m.id}">Себестоимость</button>` : ""}
         <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
       </div></div>`;
@@ -2151,6 +2151,14 @@ async function renderStockTab(body, data) {
       (reservationsByMaterial[material.id]?.reservations || []).map(row => ({ ...row, material })))
       .find(row => Number(row.id) === id);
     if (reservation) await openStockReservationConsumeModal(data, reservation.material, reservation);
+  });
+  body.querySelectorAll("[data-inventory-count]").forEach(b => b.onclick = async () => {
+    const mat = mats.find(x => x.id === Number(b.dataset.inventoryCount));
+    if (mat) await openInventoryAdjustmentModal(data, mat);
+  });
+  body.querySelectorAll("[data-cost-ledger]").forEach(b => b.onclick = async () => {
+    const mat = mats.find(x => x.id === Number(b.dataset.costLedger));
+    if (mat) await openStockCostLedgerModal(data, mat);
   });
   body.querySelectorAll("[data-move]").forEach(b => b.onclick = async () => {
     const [type, mid] = b.dataset.move.split(":");
@@ -2682,6 +2690,131 @@ async function openStockReservationModal(data, mat) {
       closeModal(); toast("Материал зарезервирован"); await renderProject(pid);
     } catch (err) { busy(btn, false); setBanner(m, err.message + " Поля сохранены; повторная отправка использует тот же ключ."); }
   };
+}
+
+async function openInventoryAdjustmentModal(data, mat) {
+  const pid = data.project.id;
+  const requestId = (crypto.randomUUID ? crypto.randomUUID() :
+    String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  let history = [];
+  try {
+    const result = await api(`/api/projects/${pid}/materials/${mat.id}/inventory-adjustments`);
+    history = result.adjustments || [];
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  const m = openModal(`
+    <h2>Инвентаризация: ${esc(mat.name)}</h2>
+    <p>Учётный остаток: <b>${qty(mat.balance_milli)} ${esc(mat.unit)}</b></p>
+    <p class="muted small">Укажите фактически пересчитанное количество. Излишек без подтверждённой оценки останется с неизвестной себестоимостью. Оценку за единицу указывайте только при увеличении остатка; недостача списывается по регистру.</p>
+    <div id="inventory-adjustment-error"></div>
+    <form id="inventory-adjustment-form">
+      <label>Фактический остаток, ${esc(mat.unit)}
+        <input name="counted_qty" inputmode="decimal" value="${qty(mat.balance_milli)}" required>
+      </label>
+      <label>Оценка единицы, ₽ <span class="muted small">(необязательно, только для излишка)</span>
+        <input name="unit_cost" inputmode="decimal" placeholder="Оставьте пустым, если стоимость неизвестна">
+      </label>
+      <label>Причина корректировки
+        <input name="reason" maxlength="300" required placeholder="Например, пересчёт после инвентаризации">
+      </label>
+      <label>Комментарий
+        <input name="comment" maxlength="500" placeholder="Место хранения, комиссия, акт пересчёта…">
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="inventory-adjustment-cancel">Отмена</button>
+        <button type="submit" class="btn btn-primary">Зафиксировать остаток</button>
+      </div>
+    </form>
+    ${history.length ? `<details class="stock-inventory-history"><summary>Предыдущие корректировки (${history.length})</summary>
+      ${history.slice(0, 5).map(row => `<div class="doc-line"><span><b>${row.qty_delta_milli > 0 ? "+" : "−"}${qty(Math.abs(row.qty_delta_milli))} ${esc(mat.unit)}</b> · ${esc(row.reason)}
+        <div class="muted small">${fmtDate(row.created_at)} · ${esc(row.actor_name_snapshot || "Пользователь")}${row.comment ? " · " + esc(row.comment) : ""}</div></span></div>`).join("")}
+    </details>` : ""}
+  `);
+  m.querySelector("#inventory-adjustment-cancel").onclick = closeModal;
+  const form = m.querySelector("#inventory-adjustment-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]');
+    busy(btn, true);
+    try {
+      const result = await api(`/api/projects/${pid}/materials/${mat.id}/inventory-adjustments`, {
+        method: "POST",
+        body: {
+          counted_qty: form.counted_qty.value,
+          unit_cost: form.unit_cost.value,
+          reason: form.reason.value,
+          comment: form.comment.value,
+          request_id: requestId,
+        },
+      });
+      closeModal();
+      toast(`Остаток скорректирован: ${qty(result.balance_milli)} ${mat.unit}`);
+      await renderProject(pid);
+    } catch (err) {
+      busy(btn, false);
+      setBanner(m, err.message + " Данные формы сохранены; повторная отправка использует тот же ключ.");
+    }
+  };
+}
+
+async function openStockCostLedgerModal(data, mat) {
+  let ledger;
+  try {
+    ledger = await api(`/api/projects/${data.project.id}/materials/${mat.id}/cost-ledger`);
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  const labels = {
+    opening_unknown: "Начальный остаток",
+    receipt: "Приход",
+    issue: "Выдача",
+    return: "Возврат",
+    transfer_out: "Перемещение — отправка",
+    transfer_in: "Перемещение — приёмка",
+    freight_adjustment: "Транспортные расходы",
+    inventory_adjustment: "Инвентаризация",
+    reversal: "Сторно",
+  };
+  const quantity = value => (Number(value) > 0 ? "+" : "−") + qty(Math.abs(Number(value || 0)));
+  const cost = value => value == null ? "неизвестна" :
+    (Number(value) > 0 ? "+" : Number(value) < 0 ? "−" : "") + money(Math.abs(Number(value)));
+  const m = openModal(`
+    <h2>Стоимостной регистр: ${esc(mat.name)}</h2>
+    <div class="stock-cost-ledger-summary">
+      <div class="stock-cost-ledger-kpi"><span>Физический остаток</span><b>${qty(ledger.physical_balance_milli)} ${esc(mat.unit)}</b></div>
+      <div class="stock-cost-ledger-kpi"><span>Количество в регистре</span><b>${qty(ledger.ledger_balance_milli)} ${esc(mat.unit)}</b></div>
+      <div class="stock-cost-ledger-kpi"><span>Известный остаток</span><b>${qty(ledger.known_qty_milli)} ${esc(mat.unit)}</b></div>
+      <div class="stock-cost-ledger-kpi"><span>Стоимость известной части</span><b>${money(ledger.known_cost_kop)}</b></div>
+      <div class="stock-cost-ledger-kpi"><span>Неизвестная стоимость</span><b>${qty(ledger.unknown_qty_milli)} ${esc(mat.unit)}</b></div>
+      <div class="stock-cost-ledger-kpi"><span>Средняя цена известной части</span><b>${ledger.known_average_price_kop == null ? "—" : money(ledger.known_average_price_kop) + " / ед."}</b></div>
+    </div>
+    <div class="banner ${ledger.is_reconciled ? "banner-ok" : "banner-warn"}">
+      ${ledger.is_reconciled
+        ? "Количество сверено с физическим складским балансом."
+        : "Расхождение количества: " + quantity(ledger.reconciliation_delta_milli) + " " + esc(mat.unit) + ". Нужна проверка операций."}
+    </div>
+    ${ledger.unknown_qty_milli > 0
+      ? '<p class="muted small">Стоимость показана только для известной части остатка. Неизвестное количество не оценено и не включено в сумму.</p>'
+      : '<p class="muted small">Все количество в регистре имеет известную cost basis. Это оценка по текущей событийной модели, а не рыночная стоимость.</p>'}
+    <h3>Последние события</h3>
+    ${ledger.events.length ? `<div class="stock-cost-ledger-events">
+      ${ledger.events.map(event => `<div class="stock-cost-event-row">
+        <div><b>${esc(labels[event.event_type] || event.event_type)}</b>
+          <div class="muted small">${fmtDate(event.effective_at)} · ${esc(event.actor_name_snapshot || "Пользователь")}</div>
+          ${event.comment ? `<div class="muted small">${esc(event.comment)}</div>` : ""}
+          <div class="muted small">${esc(event.source_type)} №${event.source_id}</div>
+        </div>
+        <div class="stock-cost-event-values"><b>${quantity(event.qty_delta_milli)} ${esc(mat.unit)}</b>
+          <span>${cost(event.cost_delta_kop)}</span></div>
+      </div>`).join("")}
+    </div>` : '<p class="muted small">Событий пока нет.</p>'}
+    ${ledger.events_truncated ? '<p class="muted small">Показаны последние 200 событий.</p>' : ""}
+    <div class="modal-actions"><button type="button" class="btn btn-primary" id="stock-cost-ledger-close">Закрыть</button></div>
+  `);
+  m.querySelector("#stock-cost-ledger-close").onclick = closeModal;
 }
 
 async function openStockMoveModal(data, mat, moveType) {
