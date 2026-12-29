@@ -123,6 +123,14 @@ def main():
 
             owner.click(".project-card")
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
+            destination_project = owner.evaluate("""async () => {
+                const response = await fetch('/api/projects', { method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: 'Объект-получатель E2E', address: 'Тестовый адрес' }) });
+                if (!response.ok) throw new Error('Не удалось создать объект-получатель');
+                return await response.json();
+            }""")
+            destination_project_id = destination_project["id"]
             ok("пустой экран предлагает следующий шаг (загрузить смету)")
 
             # --- ручное назначение прораба на объект ---
@@ -282,6 +290,33 @@ def main():
                     .find(el => el.innerText.includes('Кабель для E2E'));
                 return card && card.innerText.includes('резерв: 0') && card.innerText.includes('свободно: 10');
             }""")
+
+            # Межобъектное перемещение: отправка, состояние «в пути», приёмка.
+            owner.click("#stock-transfer-add")
+            owner.wait_for_selector("#stock-transfer-form")
+            owner.select_option('#stock-transfer-form select[name="destination_project_id"]',
+                                value=str(destination_project_id))
+            owner.select_option('#stock-transfer-form select[name="material_id"]', value=str(material_id))
+            owner.fill('#stock-transfer-form input[name="qty"]', "2")
+            owner.fill('#stock-transfer-form input[name="comment"]', "E2E-перемещение")
+            owner.click('#stock-transfer-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""() => document.querySelector('.stock-transfer-panel')
+                ?.innerText.includes('В пути')""")
+            source_balance = owner.evaluate("""async mid => {
+                const data = await fetch('/api/projects/1/materials').then(r => r.json());
+                return data.materials.find(m => m.id === mid)?.balance_milli;
+            }""", material_id)
+            expect(source_balance == 8000, "отправка уменьшила остаток источника на количество перемещения")
+            owner.once("dialog", lambda dialog: dialog.accept())
+            owner.locator("button[data-transfer-receive]").first.click()
+            owner.wait_for_function("""() => document.querySelector('.stock-transfer-panel')
+                ?.innerText.includes('Получено')""")
+            destination_balance = owner.evaluate("""async args => {
+                const data = await fetch('/api/projects/' + args.pid + '/materials').then(r => r.json());
+                return data.materials.find(m => m.name === 'Кабель для E2E')?.balance_milli;
+            }""", {"pid": destination_project_id})
+            expect(destination_balance == 2000, "приёмка перемещения добавила материал на объект-получатель")
 
             owner.click(f'button[data-move="out:{material_id}"]')
             owner.wait_for_selector("#move-form")
