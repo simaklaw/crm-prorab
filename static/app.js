@@ -1995,11 +1995,13 @@ async function renderForeman() {
   const procurementByProject = {};
   await Promise.all(projectIds.map(async pid => {
     try {
-      const [stock, procurement] = await Promise.all([
+      const [stock, procurement, changeOrders] = await Promise.all([
         api(`/api/projects/${pid}/materials`),
         api(`/api/projects/${pid}/purchase-requests`),
+        api(`/api/projects/${pid}/change-orders`),
       ]);
-      procurementByProject[pid] = { materials: stock.materials || [], requests: procurement.requests || [] };
+      procurementByProject[pid] = { materials: stock.materials || [], requests: procurement.requests || [],
+        changeOrders: changeOrders.change_orders || [] };
     } catch (err) {
       procurementByProject[pid] = { materials: [], requests: [], error: err.message };
     }
@@ -2010,7 +2012,13 @@ async function renderForeman() {
     return `
       <div class="card">
         <div class="row-between"><b>${esc(projectName)}</b>
-          <button class="btn btn-ghost btn-sm" data-foreman-purchase-request="${pid}">Создать заявку</button></div>
+          <div class="actions"><button class="btn btn-ghost btn-sm" data-foreman-purchase-request="${pid}">Заявка на материал</button>
+          <button class="btn btn-primary btn-sm" data-foreman-change-order="${pid}">Запрос допработы</button></div></div>
+        ${info.changeOrders?.length ? info.changeOrders.map(co => `<div class="doc-row"><div>
+          <b>${esc(co.description)}</b> · ${qty(co.qty_milli)} ${esc(co.unit)}
+          <div class="muted small">${esc(({pending:"ожидает решения",approved:"утверждена",rejected:"отклонена"}[co.status] || co.status))}</div>
+          ${co.decision_comment ? `<div class="muted small">${esc(co.decision_comment)}</div>` : ""}
+        </div></div>`).join("") : '<p class="muted small">Запросов дополнительных работ пока нет.</p>'}
         ${info.error ? `<p class="muted small">${esc(info.error)}</p>` : ""}
         ${info.requests.length ? info.requests.map(r => `
           <div class="doc-row"><div>
@@ -2099,6 +2107,10 @@ async function renderForeman() {
     const pid = Number(button.dataset.foremanPurchaseRequest);
     button.onclick = () => openPurchaseRequestModal({ project: { id: pid } },
       (procurementByProject[pid] || {}).materials || [], renderForeman);
+  });
+  app.querySelectorAll("[data-foreman-change-order]").forEach(button => {
+    const pid = Number(button.dataset.foremanChangeOrder);
+    button.onclick = () => openForemanChangeOrderModal(pid);
   });
 
   if (!tasks.length) return;
