@@ -521,6 +521,12 @@ _MIGRATIONS = [
     ("stock_moves", "reservation_id", "INTEGER REFERENCES stock_reservations(id)"),
     ("stock_moves", "return_of_move_id", "INTEGER REFERENCES stock_moves(id)"),
     ("stock_moves", "cost_total_kop", "INTEGER"),
+    ("stock_moves", "material_name_snapshot", "TEXT"),
+    ("stock_moves", "unit_snapshot", "TEXT"),
+    ("stock_moves", "recipient_name_snapshot", "TEXT"),
+    ("stock_moves", "created_by_name_snapshot", "TEXT"),
+    ("stock_moves", "project_name_snapshot", "TEXT"),
+    ("stock_moves", "project_address_snapshot", "TEXT"),
     ("stock_reservations", "consumed_milli", "INTEGER NOT NULL DEFAULT 0"),
     ("stock_reservations", "close_reason", "TEXT NOT NULL DEFAULT ''"),
     ("stock_reservations", "task_id", "INTEGER REFERENCES tasks(id)"),
@@ -3657,6 +3663,164 @@ def _build_document_xlsx(data):
 
 
 
+
+def _build_m11_working_xlsx(data):
+    """Build a working M-11 issue slip from a single stock-out snapshot."""
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    move, company = data["move"], data["company"]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "М-11"
+    ws.sheet_view.showGridLines = False
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.freeze_panes = "A11"
+
+    dark = "244B38"
+    line = Side(style="thin", color="9A9A9A")
+    strong = Side(style="medium", color=dark)
+
+    def safe_text(value):
+        value = str(value or "")
+        return "'" + value if value[:1] in ("=", "+", "-", "@") else value
+
+    doc_number = "М-11-" + str(int(move["id"])).zfill(6)
+    ws.merge_cells("A1:G1")
+    ws["A1"] = "ТРЕБОВАНИЕ-НАКЛАДНАЯ — РАБОЧАЯ ФОРМА М-11"
+    ws["A1"].font = Font(name="Arial", size=14, bold=True, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", fgColor=dark)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 30
+
+    ws.merge_cells("A2:G2")
+    warning = ("Рабочая форма CRM, не электронная подпись и не подтверждение фактической передачи. "
+               "Проверьте основание, реквизиты и подписи до использования.")
+    if not data["snapshot_complete"]:
+        warning += " Часть сведений восстановлена из текущих карточек старой операции — проверьте их."
+    ws["A2"] = warning
+    ws["A2"].font = Font(name="Arial", size=9, italic=True, color="7E4920")
+    ws["A2"].fill = PatternFill("solid", fgColor="F7EBDD")
+    ws["A2"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[2].height = 34
+
+    metadata = [
+        ("Организация", company.get("name", ""), "ИНН", company.get("inn", "")),
+        ("Объект / подразделение", move["document_project_name"], "Адрес", move["document_project_address"]),
+        ("Документ", doc_number, "Дата передачи", str(move.get("created_at") or "")[:10]),
+        ("Отпустил", move["document_issuer_name"], "Получил", move["document_recipient_name"]),
+        ("Основание / назначение", move.get("comment", ""), "ID движения CRM", str(move["id"])),
+        ("Склад / участок", move["document_project_name"], "Номер резерва", str(move.get("reservation_id") or "")),
+    ]
+    for row_index, (left_label, left_value, right_label, right_value) in enumerate(metadata, 4):
+        ws.cell(row_index, 1, left_label).font = Font(bold=True, color=dark)
+        ws.merge_cells(start_row=row_index, start_column=2, end_row=row_index, end_column=4)
+        ws.cell(row_index, 2, safe_text(left_value))
+        ws.cell(row_index, 5, right_label).font = Font(bold=True, color=dark)
+        ws.merge_cells(start_row=row_index, start_column=6, end_row=row_index, end_column=7)
+        ws.cell(row_index, 6, safe_text(right_value))
+        for col in range(1, 8):
+            ws.cell(row_index, col).alignment = Alignment(vertical="center", wrap_text=True)
+
+    ws.merge_cells("A10:G10")
+    ws["A10"] = "Материалы, передаваемые под ответственность получателя"
+    ws["A10"].font = Font(bold=True, color=dark, size=11)
+
+    headers = ["№", "Код", "Наименование материала", "Ед. изм.",
+               "Количество", "Получатель", "Примечание"]
+    for col, value in enumerate(headers, 1):
+        cell = ws.cell(11, col, value)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = Border(top=strong, bottom=strong, left=line, right=line)
+    ws.row_dimensions[11].height = 32
+
+    values = [1, "", safe_text(move["document_material_name"]),
+              safe_text(move["document_material_unit"]),
+              int(move["qty_milli"]) / 1000,
+              safe_text(move["document_recipient_name"]),
+              safe_text(move.get("comment", ""))]
+    for col, value in enumerate(values, 1):
+        cell = ws.cell(12, col, value)
+        cell.border = Border(top=line, bottom=line, left=line, right=line)
+        cell.alignment = Alignment(vertical="top", wrap_text=(col in (3, 4, 6, 7)))
+        if col == 5:
+            cell.number_format = "#,##0.000"
+            cell.alignment = Alignment(horizontal="right", vertical="top")
+
+    ws.merge_cells("A13:D13")
+    ws["A13"] = "ИТОГО ОТПУЩЕНО"
+    ws["A13"].font = Font(bold=True, color="FFFFFF")
+    ws["A13"].fill = PatternFill("solid", fgColor=dark)
+    ws["E13"] = int(move["qty_milli"]) / 1000
+    ws["E13"].number_format = "#,##0.000"
+    ws["E13"].font = Font(bold=True, color="FFFFFF")
+    ws["E13"].fill = PatternFill("solid", fgColor=dark)
+    for col in range(1, 8):
+        ws.cell(13, col).border = Border(top=strong, bottom=strong)
+
+    ws.merge_cells("A16:C16")
+    ws["A16"] = "Отпустил: должность, ФИО"
+    ws.merge_cells("E16:G16")
+    ws["E16"] = "Получил: должность, ФИО"
+    for cell in (ws["A16"], ws["E16"]):
+        cell.font = Font(bold=True, color=dark)
+    for row_index in (18, 20):
+        ws.merge_cells(start_row=row_index, start_column=1, end_row=row_index, end_column=3)
+        ws.merge_cells(start_row=row_index, start_column=5, end_row=row_index, end_column=7)
+        for col in (1, 5):
+            ws.cell(row_index, col, " ")
+            ws.cell(row_index, col).border = Border(bottom=line)
+    ws.merge_cells("A19:C19")
+    ws.merge_cells("E19:G19")
+    ws["A19"] = "Подпись / расшифровка"
+    ws["E19"] = "Подпись / расшифровка"
+    ws.merge_cells("A21:C21")
+    ws.merge_cells("E21:G21")
+    ws["A21"] = "Дата"
+    ws["E21"] = "Дата"
+
+    widths = {1: 7, 2: 15, 3: 38, 4: 12, 5: 15, 6: 24, 7: 32}
+    for col, width in widths.items():
+        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.print_area = "A1:G21"
+
+    source = wb.create_sheet("Источник данных")
+    source.append(["Поле", "Значение"])
+    source_rows = [
+        ("ID движения", move["id"]),
+        ("Тип движения", move["move_type"]),
+        ("ID объекта", move["project_id"]),
+        ("ID материала", move["material_id"]),
+        ("Наименование (снимок)", safe_text(move.get("material_name_snapshot"))),
+        ("Единица (снимок)", safe_text(move.get("unit_snapshot"))),
+        ("Количество, milli", move["qty_milli"]),
+        ("Получатель (снимок)", safe_text(move.get("recipient_name_snapshot"))),
+        ("Отпустил (снимок)", safe_text(move.get("created_by_name_snapshot"))),
+        ("Дата операции", move.get("created_at")),
+        ("Комментарий / назначение", safe_text(move.get("comment"))),
+        ("Снимок заполнен полностью", "Да" if data["snapshot_complete"] else "Нет — проверить старую операцию"),
+    ]
+    for record in source_rows:
+        source.append(list(record))
+    source.column_dimensions["A"].width = 32
+    source.column_dimensions["B"].width = 64
+    for cell in source[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=dark)
+
+    output = io.BytesIO()
+    wb.save(output)
+    return output.getvalue()
+
+
+
 def _build_ks2_working_xlsx(data):
     """Build a clearly-labelled working KS-2 form from an issued act snapshot.
 
@@ -6589,11 +6753,14 @@ def add_stock_move(h, conn, pid, mid):
             cur = conn.execute(
                 "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
                 "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
-                "return_of_move_id, cost_total_kop) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "return_of_move_id, cost_total_kop, material_name_snapshot, unit_snapshot, "
+                "recipient_name_snapshot, created_by_name_snapshot, project_name_snapshot, project_address_snapshot) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (p["company_id"], p["id"], m["id"], move_type, qty, price_kop, comment,
-                 user["id"], now_iso(), request_id, issued_to_user_id, return_of_move_id,
-                 cost_total_kop))
+                 user["id"], event_at, request_id, issued_to_user_id, return_of_move_id,
+                 cost_total_kop, m["name"], m["unit"],
+                 recipient["name"] if recipient and move_type == "out" else "",
+                 user["name"], p["name"], p["address"]))
             if move_type == "out":
                 _append_stock_cost_event(
                     conn, user, p["id"], m["id"], "issue",
@@ -6655,6 +6822,53 @@ def list_stock_moves(h, conn, pid, mid):
         foreman_id=user["id"] if user["role"] == "foreman" else None)
     h.send_json({"moves": rows, "open_issues": open_issues, "material": _material_row(conn, m)})
 
+
+
+
+@route("GET", r"/api/stock-moves/(?P<mid>\d+)/m11\.xlsx")
+def export_stock_move_m11(h, conn, mid):
+    user = h.require_user(conn)
+    row = conn.execute(
+        "SELECT sm.*, "
+        "COALESCE(sm.material_name_snapshot, m.name) document_material_name, "
+        "COALESCE(sm.unit_snapshot, m.unit) document_material_unit, "
+        "COALESCE(sm.recipient_name_snapshot, recipient.name, '') document_recipient_name, "
+        "COALESCE(sm.created_by_name_snapshot, issuer.name, '') document_issuer_name, "
+        "COALESCE(sm.project_name_snapshot, p.name) document_project_name, "
+        "COALESCE(sm.project_address_snapshot, p.address) document_project_address "
+        "FROM stock_moves sm "
+        "JOIN materials m ON m.id=sm.material_id AND m.company_id=sm.company_id "
+        "JOIN projects p ON p.id=sm.project_id AND p.company_id=sm.company_id "
+        "LEFT JOIN users recipient ON recipient.id=sm.issued_to_user_id "
+        "LEFT JOIN users issuer ON issuer.id=sm.created_by "
+        "WHERE sm.id=? AND sm.company_id=? AND sm.move_type='out'",
+        (int(mid), user["company_id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Выдача материала не найдена")
+    if user["role"] == "foreman":
+        _project_member(conn, user, row["project_id"])
+        if row["issued_to_user_id"] != user["id"]:
+            raise ApiError(404, "Выдача материала не найдена")
+    elif user["role"] != "owner":
+        raise ApiError(403, "Недостаточно прав для получения накладной")
+    company = conn.execute(
+        "SELECT name, inn FROM companies WHERE id=?",
+        (user["company_id"],)).fetchone()
+    snapshot_complete = all(row[key] not in (None, "") for key in (
+        "material_name_snapshot", "unit_snapshot", "recipient_name_snapshot",
+        "created_by_name_snapshot", "project_name_snapshot"))
+    payload = _build_m11_working_xlsx({
+        "move": dict(row), "company": dict(company),
+        "snapshot_complete": snapshot_complete,
+    })
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    h.send_header("Content-Disposition", f'attachment; filename="M-11-working-{int(row["id"]):06d}.xlsx"')
+    h.send_header("Content-Length", str(len(payload)))
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(payload)
 
 
 @route("GET", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/cost-ledger")
@@ -7029,11 +7243,15 @@ def consume_stock_reservation(h, conn, rid):
         cur = conn.execute(
             "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
             "price_kop, comment, created_by, created_at, request_id, issued_to_user_id, "
-            "reservation_id, cost_total_kop) "
-            "VALUES (?,?,?,'out',?,0,?,?,?,?,?,?,?)",
+            "reservation_id, cost_total_kop, material_name_snapshot, unit_snapshot, "
+            "recipient_name_snapshot, created_by_name_snapshot, project_name_snapshot, project_address_snapshot) "
+            "VALUES (?,?,?,'out',?,0,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], row["project_id"], row["material_id"], qty,
              comment, user["id"], event_at, request_id, recipient_id, int(rid),
-             issue_move_cost_kop))
+             issue_move_cost_kop, row["material_name"], row["unit"], recipient["name"],
+             user["name"],
+             conn.execute("SELECT name FROM projects WHERE id=?", (row["project_id"],)).fetchone()["name"],
+             conn.execute("SELECT address FROM projects WHERE id=?", (row["project_id"],)).fetchone()["address"]))
         _append_stock_cost_event(
             conn, user, row["project_id"], row["material_id"], "issue",
             -qty, -issue_allocation["unknown_qty_milli"], -issue_cost_kop,
