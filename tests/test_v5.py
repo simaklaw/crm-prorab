@@ -924,6 +924,77 @@ class V5Test(unittest.TestCase):
             proc.terminate()
             proc.wait(timeout=10)
 
+    def test_stock_return_issue_link_migrates_existing_stock_moves_without_losing_legacy_returns(self):
+        # Имитируем базу до появления return_of_move_id, сохраняя выданные и возвращённые объёмы.
+        legacy_schema = server.SCHEMA.replace(
+            "  reservation_id INTEGER REFERENCES stock_reservations(id),\n"
+            "  return_of_move_id INTEGER REFERENCES stock_moves(id)",
+            "  reservation_id INTEGER REFERENCES stock_reservations(id)")
+        self.assertNotEqual(legacy_schema, server.SCHEMA)
+
+        db_path = Path(self.tmp) / "legacy-return-issue.sqlite3"
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(legacy_schema)
+            server.seed(conn)
+            material = conn.execute(
+                "INSERT INTO materials (company_id, project_id, name, unit, min_qty_milli, created_at) "
+                "VALUES (1,1,'Материал со старым возвратом','шт',0,'2026-01-01T00:00:00Z')")
+            material_id = material.lastrowid
+            issue = conn.execute(
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+                "price_kop, comment, created_by, created_at, request_id, issued_to_user_id) "
+                "VALUES (1,1,?,'out',5000,0,'legacy issue',1,'2026-01-02T00:00:00Z',NULL,2)",
+                (material_id,))
+            issue_id = issue.lastrowid
+            conn.execute(
+                "INSERT INTO stock_moves (company_id, project_id, material_id, move_type, qty_milli, "
+                "price_kop, comment, created_by, created_at, request_id, issued_to_user_id) "
+                "VALUES (1,1,?,'return',2000,0,'legacy return',1,'2026-01-03T00:00:00Z',NULL,2)",
+                (material_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        proc, base = start_server(db_path, 8893)
+        try:
+            owner = Client(base)
+            status, _ = owner.login("owner", "owner123")
+            self.assertEqual(status, 200)
+            status, ledger = owner.json(
+                "GET", f"/api/projects/1/materials/{material_id}/moves")
+            self.assertEqual(status, 200, ledger)
+            self.assertEqual(len(ledger["open_issues"]), 1)
+            self.assertEqual(ledger["open_issues"][0]["issue_move_id"], issue_id)
+            self.assertEqual(ledger["open_issues"][0]["returned_milli"], 2000)
+            self.assertEqual(ledger["open_issues"][0]["outstanding_milli"], 3000)
+
+            exact_return = owner.json("POST",
+                f"/api/projects/1/materials/{material_id}/moves", {
+                    "move_type": "return", "qty": "3",
+                    "return_of_move_id": issue_id,
+                    "request_id": "migrated-exact-return-01",
+                })
+            self.assertEqual(exact_return[0], 201, exact_return)
+            self.assertEqual(exact_return[1]["return_of_move_id"], issue_id)
+
+            check = sqlite3.connect(db_path)
+            try:
+                columns = {row[1] for row in check.execute("PRAGMA table_info(stock_moves)")}
+                self.assertIn("return_of_move_id", columns)
+                indexes = {row[1] for row in check.execute("PRAGMA index_list(stock_moves)")}
+                self.assertIn("ix_stock_moves_return_issue", indexes)
+                stored = check.execute(
+                    "SELECT return_of_move_id FROM stock_moves WHERE id=?",
+                    (exact_return[1]["id"],)).fetchone()[0]
+                self.assertEqual(stored, issue_id)
+            finally:
+                check.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
     def test_05_exports_timesheet_registry_xlsx(self):
         st, data = self.owner.json("POST", "/api/projects/1/time-entries", {
             "user_id": 2, "work_date": "2027-03-05", "minutes": 480, "kind": "vacation"})
