@@ -226,7 +226,10 @@ def main():
             owner.fill('#construction-journal-entry-form textarea[name="work_location"]', "Оси 1–4, отметка -3.200")
             owner.click('#construction-journal-entry-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('Армирование фундаментной плиты')")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('1 записей')")
+            journal_card.locator("details summary").click()
+            expect(journal_card.inner_text().includes("Армирование фундаментной плиты"),
+                   "рабочая запись отображается в общем журнале")
 
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
