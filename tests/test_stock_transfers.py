@@ -103,6 +103,13 @@ class StockTransferTests(unittest.TestCase):
         status, result = self.dispatch("4")
         self.assertEqual(status, 201, result)
         self.assertEqual(result["status"], "in_transit")
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            transfer_out_event = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "FROM stock_cost_events WHERE source_type='stock_transfer' AND source_id=? "
+                "AND event_type='transfer_out'", (result["id"],)).fetchone()
+        self.assertEqual(tuple(transfer_out_event), (-4000, 0, -40000))
         source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
         destination = next(m for m in self.materials(self.destination_id) if m["name"] == "Цемент М500")
         self.assertEqual(source["balance_milli"], 6000)
@@ -119,6 +126,14 @@ class StockTransferTests(unittest.TestCase):
         received = self.owner.json("POST", f"/api/stock-transfers/{result['id']}/receive")
         self.assertEqual(received[0], 200, received)
         self.assertEqual(received[1]["status"], "received")
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            transfer_in_event = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop, related_event_id "
+                "FROM stock_cost_events WHERE source_type='stock_transfer' AND source_id=? "
+                "AND event_type='transfer_in'", (result["id"],)).fetchone()
+        self.assertEqual(tuple(transfer_in_event[:3]), (4000, 0, 40000))
+        self.assertEqual(transfer_in_event["related_event_id"], transfer_out_event["id"])
         destination = next(m for m in self.materials(self.destination_id) if m["name"] == "Цемент М500")
         self.assertEqual(destination["balance_milli"], 4000)
         self.assertEqual(destination["transferred_in_kop"], 40000)
@@ -130,6 +145,31 @@ class StockTransferTests(unittest.TestCase):
         history = self.owner.json("GET", f"/api/projects/{self.source_id}/stock-transfers")[1]["transfers"]
         row = next(t for t in history if t["id"] == result["id"])
         self.assertEqual([x["event"] for x in row["history"]], ["dispatched", "received"])
+
+    def test_unknown_cost_is_preserved_across_inter_site_transfer(self):
+        receipt_status, receipt = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "in", "qty": "2",
+                "request_id": "transfer-unknown-in-01",
+            })
+        self.assertEqual(receipt_status, 201, receipt)
+        status, transfer = self.dispatch("2", "transfer-unknown-out-01")
+        self.assertEqual(status, 201, transfer)
+        self.assertEqual(transfer["total_cost_kop"], 0)
+        received = self.owner.json("POST", f"/api/stock-transfers/{transfer['id']}/receive")
+        self.assertEqual(received[0], 200, received)
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            outgoing = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "FROM stock_cost_events WHERE source_id=? AND event_type='transfer_out'",
+                (transfer["id"],)).fetchone()
+            incoming = db.execute(
+                "SELECT qty_delta_milli, unknown_qty_delta_milli, cost_delta_kop "
+                "FROM stock_cost_events WHERE source_id=? AND event_type='transfer_in'",
+                (transfer["id"],)).fetchone()
+        self.assertEqual(tuple(outgoing), (-2000, -2000, 0))
+        self.assertEqual(tuple(incoming), (2000, 2000, 0))
 
     def test_issue_cost_is_frozen_and_partial_returns_restore_exact_original_cost(self):
         with sqlite3.connect(self.db) as db:
