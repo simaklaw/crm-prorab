@@ -2734,6 +2734,17 @@ async function openInventoryAdjustmentModal(data, mat) {
   `);
   m.querySelector("#inventory-adjustment-cancel").onclick = closeModal;
   const form = m.querySelector("#inventory-adjustment-form");
+  const countInput = form.elements.counted_qty;
+  const unitCostInput = form.elements.unit_cost;
+  const updateUnitCostAvailability = () => {
+    const actual = Number(String(countInput.value || "").replace(",", "."));
+    const book = Number(mat.balance_milli) / 1000;
+    const surplus = Number.isFinite(actual) && actual > book;
+    unitCostInput.disabled = !surplus;
+    if (!surplus) unitCostInput.value = "";
+  };
+  countInput.addEventListener("input", updateUnitCostAvailability);
+  updateUnitCostAvailability();
   form.onsubmit = async e => {
     e.preventDefault();
     const btn = form.querySelector('button[type="submit"]');
@@ -2778,7 +2789,17 @@ async function openStockCostLedgerModal(data, mat) {
     inventory_adjustment: "Инвентаризация",
     reversal: "Сторно",
   };
-  const quantity = value => (Number(value) > 0 ? "+" : "−") + qty(Math.abs(Number(value || 0)));
+  const sourceLabels = {
+    material_opening: "начальный остаток",
+    stock_move: "складское движение",
+    stock_transfer: "межобъектное перемещение",
+    purchase_delivery_allocation: "распределение доставки",
+    stock_inventory_adjustment: "инвентаризация",
+  };
+  const quantity = value => {
+    const n = Number(value || 0);
+    return n === 0 ? "0" : (n > 0 ? "+" : "−") + qty(Math.abs(n));
+  };
   const cost = value => value == null ? "неизвестна" :
     (Number(value) > 0 ? "+" : Number(value) < 0 ? "−" : "") + money(Math.abs(Number(value)));
   const m = openModal(`
@@ -2788,7 +2809,7 @@ async function openStockCostLedgerModal(data, mat) {
       <div class="stock-cost-ledger-kpi"><span>Количество в регистре</span><b>${qty(ledger.ledger_balance_milli)} ${esc(mat.unit)}</b></div>
       <div class="stock-cost-ledger-kpi"><span>Известный остаток</span><b>${qty(ledger.known_qty_milli)} ${esc(mat.unit)}</b></div>
       <div class="stock-cost-ledger-kpi"><span>Стоимость известной части</span><b>${money(ledger.known_cost_kop)}</b></div>
-      <div class="stock-cost-ledger-kpi"><span>Неизвестная стоимость</span><b>${qty(ledger.unknown_qty_milli)} ${esc(mat.unit)}</b></div>
+      <div class="stock-cost-ledger-kpi"><span>Неоценённое количество</span><b>${qty(ledger.unknown_qty_milli)} ${esc(mat.unit)}</b></div>
       <div class="stock-cost-ledger-kpi"><span>Средняя цена известной части</span><b>${ledger.known_average_price_kop == null ? "—" : money(ledger.known_average_price_kop) + " / ед."}</b></div>
     </div>
     <div class="banner ${ledger.is_reconciled ? "banner-ok" : "banner-warn"}">
@@ -2798,7 +2819,7 @@ async function openStockCostLedgerModal(data, mat) {
     </div>
     ${ledger.unknown_qty_milli > 0
       ? '<p class="muted small">Стоимость показана только для известной части остатка. Неизвестное количество не оценено и не включено в сумму.</p>'
-      : '<p class="muted small">Все количество в регистре имеет известную cost basis. Это оценка по текущей событийной модели, а не рыночная стоимость.</p>'}
+      : '<p class="muted small">Для всего остатка определена себестоимость по событийной модели; это не рыночная стоимость.</p>'}
     <h3>Последние события</h3>
     ${ledger.events.length ? `<div class="stock-cost-ledger-events">
       ${ledger.events.map(event => `<div class="stock-cost-event-row">
