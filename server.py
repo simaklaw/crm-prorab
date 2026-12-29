@@ -1426,6 +1426,25 @@ def project_totals(conn, project_id):
     return estimate_kop, inv, accepted_kop, unbilled_kop, paid_kop, billing_variance_kop
 
 
+def project_advance_totals(conn, project_id):
+    """Денежный оборот по авансам отдельно от оплаты счетов и признания выручки."""
+    received = conn.execute(
+        "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advances WHERE project_id=?",
+        (int(project_id),)).fetchone()["s"]
+    allocated = conn.execute(
+        "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advance_allocations WHERE project_id=?",
+        (int(project_id),)).fetchone()["s"]
+    refunded = conn.execute(
+        "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advance_refunds WHERE project_id=?",
+        (int(project_id),)).fetchone()["s"]
+    return {
+        "customer_advance_received_kop": int(received),
+        "customer_advance_allocated_kop": int(allocated),
+        "customer_advance_refunded_kop": int(refunded),
+        "customer_advance_available_kop": int(received) - int(allocated) - int(refunded),
+    }
+
+
 @route("GET", r"/api/overview")
 def overview(h, conn):
     user = h.require_user(conn, "owner")
@@ -1438,6 +1457,7 @@ def overview(h, conn):
     archived_out = []
     for p in [*projects, *archived_projects]:
         est_kop, inv_kop, acc_kop, unb_kop, paid_kop, variance_kop = project_totals(conn, p["id"])
+        advance_totals = project_advance_totals(conn, p["id"])
         cnt = conn.execute(
             "SELECT (SELECT COUNT(*) FROM estimate_items WHERE project_id=?) items,"
             " (SELECT COUNT(*) FROM tasks WHERE project_id=?) tasks,"
@@ -1447,6 +1467,7 @@ def overview(h, conn):
         row = {**dict(p), "estimate_total_kop": est_kop, "invoiced_total_kop": inv_kop,
                 "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
                 "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
+                **advance_totals,
                 "billing_variance_kop": variance_kop,
                 "items_count": cnt["items"], "tasks_count": cnt["tasks"],
                 "pending_reports": cnt["pending"],
@@ -1464,6 +1485,7 @@ def project_detail(h, conn, pid):
     if not p:
         raise ApiError(404, "Объект не найден")
     est_kop, inv_kop, acc_kop, unb_kop, paid_kop, variance_kop = project_totals(conn, pid)
+    advance_totals = project_advance_totals(conn, pid)
     items = []
     for r in conn.execute("SELECT * FROM estimate_items WHERE project_id=? ORDER BY id", (pid,)):
         planned = conn.execute(
@@ -1546,7 +1568,8 @@ def project_detail(h, conn, pid):
                  "accepted_total_kop": acc_kop, "unbilled_kop": unb_kop,
                  "billing_variance_kop": variance_kop,
                  "paid_kop": paid_kop, "debt_kop": inv_kop - paid_kop,
-                  "work_progress_pct": project_work_progress(conn, pid)})
+                 **advance_totals,
+                 "work_progress_pct": project_work_progress(conn, pid)})
 
 
 
