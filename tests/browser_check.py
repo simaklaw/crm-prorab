@@ -390,6 +390,13 @@ def main():
                    "прораб видит журнал резерва своего объекта без управляющих кнопок")
             expect(foreman.locator("details.foreman-stock-summary button").count() == 0,
                    "прорабу не показываются действия управления резервами")
+            foreman.wait_for_selector("details.foreman-transfer-summary")
+            foreman.locator("details.foreman-transfer-summary summary").click()
+            transfer_text = foreman.locator("details.foreman-transfer-summary").inner_text()
+            expect("Кабель для E2E" in transfer_text and "получено" in transfer_text,
+                   "прораб видит статус и маршрут межобъектного перемещения")
+            expect(foreman.locator("details.foreman-transfer-summary button").count() == 0,
+                   "прораб не может управлять межобъектными перемещениями")
 
             # Прораб собирает две позиции в одну заявку из мобильного интерфейса.
             foreman.wait_for_selector("button[data-foreman-purchase-request]")
