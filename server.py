@@ -5875,16 +5875,18 @@ def _stock_issue_open_rows(conn, company_id, project_id, material_id, foreman_id
         "ORDER BY sm.id",
         (company_id, project_id, material_id))]
     linked_returns = {
-        int(row["return_of_move_id"]): int(row["qty"])
+        int(row["return_of_move_id"]): dict(row)
         for row in conn.execute(
-            "SELECT return_of_move_id, COALESCE(SUM(qty_milli),0) qty "
+            "SELECT return_of_move_id, COALESCE(SUM(qty_milli),0) qty, "
+            "COALESCE(SUM(cost_total_kop),0) cost, "
+            "COALESCE(SUM(CASE WHEN cost_total_kop IS NULL THEN 1 ELSE 0 END),0) unknown_count "
             "FROM stock_moves WHERE company_id=? AND project_id=? AND material_id=? "
             "AND move_type='return' AND return_of_move_id IS NOT NULL "
             "GROUP BY return_of_move_id",
             (company_id, project_id, material_id))
     }
     remaining = {
-        int(issue["id"]): max(0, int(issue["qty_milli"]) - linked_returns.get(int(issue["id"]), 0))
+        int(issue["id"]): max(0, int(issue["qty_milli"]) - int(linked_returns.get(int(issue["id"]), {}).get("qty", 0)))
         for issue in issues
     }
     legacy_returns = conn.execute(
@@ -5930,6 +5932,19 @@ def _stock_issue_open_rows(conn, company_id, project_id, material_id, foreman_id
             "issued_at": issue["created_at"],
             "comment": issue["comment"],
             "reservation_id": issue["reservation_id"],
+            "cost_total_kop": (int(issue["cost_total_kop"])
+                               if issue["cost_total_kop"] is not None else None),
+            "returned_cost_kop": (
+                int(linked_returns.get(issue_id, {}).get("cost", 0))
+                if issue["cost_total_kop"] is not None
+                and int(linked_returns.get(issue_id, {}).get("unknown_count", 0)) == 0
+                else None),
+            "outstanding_cost_kop": (
+                int(issue["cost_total_kop"]) -
+                int(linked_returns.get(issue_id, {}).get("cost", 0))
+                if issue["cost_total_kop"] is not None
+                and int(linked_returns.get(issue_id, {}).get("unknown_count", 0)) == 0
+                else None),
         })
     return result
 
