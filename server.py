@@ -5969,7 +5969,10 @@ def _material_balance(conn, material_id):
     received = conn.execute(
         "SELECT COALESCE(SUM(qty_milli),0) q FROM stock_transfers "
         "WHERE destination_material_id=? AND status='received'", (material_id,)).fetchone()["q"]
-    return int(row["b"]) - int(sent) + int(received)
+    adjustments = conn.execute(
+        "SELECT COALESCE(SUM(qty_delta_milli),0) q FROM stock_inventory_adjustments "
+        "WHERE material_id=?", (material_id,)).fetchone()["q"]
+    return int(row["b"]) - int(sent) + int(received) + int(adjustments)
 
 
 def _material_reserved(conn, material_id):
@@ -6458,6 +6461,124 @@ def list_stock_moves(h, conn, pid, mid):
         foreman_id=user["id"] if user["role"] == "foreman" else None)
     h.send_json({"moves": rows, "open_issues": open_issues, "material": _material_row(conn, m)})
 
+
+
+@route("POST", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/inventory-adjustments")
+def create_stock_inventory_adjustment(h, conn, pid, mid):
+    user = h.require_user(conn, "owner")
+    body = h.json_body()
+    counted_qty = qty_to_milli(body.get("counted_qty"), "Фактический остаток")
+    if counted_qty > MAX_QTY_MILLI:
+        raise ApiError(400, "Фактический остаток слишком большой")
+    reason = str(body.get("reason") or "").strip()[:300]
+    if len(reason) < 3:
+        raise ApiError(400, "Укажите причину инвентаризационной корректировки")
+    comment = str(body.get("comment") or "").strip()[:500]
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    unit_cost_kop = None
+    if body.get("unit_cost") not in (None, ""):
+        unit_cost_kop = price_to_kop(body["unit_cost"], "Оценка единицы")
+    fingerprint = hashlib.sha256(json.dumps({
+        "project_id": int(pid), "material_id": int(mid),
+        "counted_qty_milli": counted_qty, "reason": reason,
+        "comment": comment, "unit_cost_kop": unit_cost_kop,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    with write_transaction(conn):
+        project = conn.execute(
+            "SELECT * FROM projects WHERE id=? AND company_id=?",
+            (int(pid), user["company_id"])).fetchone()
+        material = conn.execute(
+            "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+            (int(mid), int(pid), user["company_id"])).fetchone()
+        if not project or not material:
+            raise ApiError(404, "Объект или материал не найден")
+        if project["archived_at"]:
+            raise ApiError(409, "Нельзя корректировать склад архивного объекта")
+        existing = conn.execute(
+            "SELECT * FROM stock_inventory_adjustments WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if existing:
+            if existing["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другой инвентаризации")
+            h.send_json({
+                "id": existing["id"], "balance_milli": int(existing["counted_qty_milli"]),
+                "qty_delta_milli": int(existing["qty_delta_milli"]), "idempotent": True,
+            })
+            return
+        balance_before = _material_balance(conn, material["id"])
+        reserved = _material_reserved(conn, material["id"])
+        delta = counted_qty - balance_before
+        if delta == 0:
+            raise ApiError(409, "Фактический остаток совпадает с учётным; корректировка не требуется")
+        if counted_qty < reserved:
+            raise ApiError(409, "Фактический остаток меньше уже зарезервированного количества")
+        if delta > 0 and unit_cost_kop is None:
+            # Surplus without source documents remains physically present but has unknown cost.
+            unknown_delta = delta
+            cost_delta = None
+        elif delta > 0:
+            unknown_delta = 0
+            cost_delta = line_amount_kop(delta, unit_cost_kop)
+        else:
+            if unit_cost_kop is not None:
+                raise ApiError(400, "Для уменьшения остатка оценка единицы не указывается: стоимость берётся из регистра")
+            _ensure_stock_cost_opening(conn, user, project["id"], material["id"], now_iso())
+            state = _stock_cost_state(conn, user["company_id"], material["id"])
+            if int(state["total_qty_milli"]) != balance_before:
+                raise ApiError(409, "Стоимостной регистр не совпадает с физическим остатком; сначала выполните сверку")
+            try:
+                allocation = issue_cost_split(
+                    state["known_qty_milli"], state["known_cost_kop"],
+                    state["unknown_qty_milli"], -delta)
+            except ValueError as exc:
+                raise ApiError(409, "Нельзя скорректировать остаток по стоимостному регистру: " + str(exc)) from exc
+            unknown_delta = -int(allocation["unknown_qty_milli"])
+            cost_delta = (-int(allocation["cost_total_kop"])
+                          if allocation["known_qty_milli"] > 0 else None)
+        cur = conn.execute(
+            "INSERT INTO stock_inventory_adjustments "
+            "(company_id, project_id, material_id, balance_before_milli, counted_qty_milli, "
+            "qty_delta_milli, known_cost_delta_kop, unknown_qty_delta_milli, reason, comment, "
+            "request_id, request_fingerprint, actor_id, actor_name_snapshot, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], material["id"], balance_before,
+             counted_qty, delta, cost_delta, unknown_delta, reason, comment,
+             request_id, fingerprint, user["id"], str(user.get("name") or ""), now_iso()))
+        _append_stock_cost_event(
+            conn, user, project["id"], material["id"], "inventory_adjustment",
+            delta, unknown_delta, cost_delta, "stock_inventory_adjustment",
+            cur.lastrowid, now_iso(), reason + (": " + comment if comment else ""))
+        log_audit(
+            conn, user, "stock_inventory_adjusted", "material", material["id"],
+            f"{material['name']}: {fmt_qty(balance_before)} → {fmt_qty(counted_qty)} "
+            f"{material['unit']}; причина: {reason}",
+            project_id=project["id"])
+    h.send_json({
+        "id": cur.lastrowid, "balance_before_milli": balance_before,
+        "counted_qty_milli": counted_qty, "qty_delta_milli": delta,
+        "known_cost_delta_kop": cost_delta, "unknown_qty_delta_milli": unknown_delta,
+        "balance_milli": _material_balance(conn, material["id"]),
+    }, status=201)
+
+
+@route("GET", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/inventory-adjustments")
+def list_stock_inventory_adjustments(h, conn, pid, mid):
+    user = h.require_user(conn)
+    project = _project_member(conn, user, pid)
+    material = conn.execute(
+        "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
+        (int(mid), project["id"], user["company_id"])).fetchone()
+    if not material:
+        raise ApiError(404, "Материал не найден на этом объекте")
+    rows = conn.execute(
+        "SELECT a.*, COALESCE(a.actor_name_snapshot, '') actor_name "
+        "FROM stock_inventory_adjustments a WHERE a.company_id=? AND a.project_id=? "
+        "AND a.material_id=? ORDER BY a.id DESC LIMIT 200",
+        (user["company_id"], project["id"], material["id"])).fetchall()
+    h.send_json({"adjustments": [dict(row) for row in rows],
+                 "balance_milli": _material_balance(conn, material["id"])})
 
 
 # ---------- межобъектные перемещения материалов ----------
