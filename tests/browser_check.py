@@ -488,16 +488,16 @@ def main():
             expect("Кабель для E2E" in analytics_text and "Крепёж для E2E" in analytics_text,
                    "аналитика закупок сравнивает фактические цены двух материалов")
 
-            received_stock = owner.evaluate("""async () => {
-                const d = await (await fetch('/api/projects/1/materials')).json();
+            received_stock = owner.evaluate("""async pid => {
+                const d = await (await fetch('/api/projects/' + pid + '/materials')).json();
                 return Object.fromEntries(d.materials.map(m => [m.name, {
                     balance: m.balance_milli, purchased: m.purchased_kop, transport: m.transport_kop
                 }]));
-            }""")
-            expect(received_stock["Кабель для E2E"]["balance"] == 9000
+            }""", current_project_id)
+            expect(received_stock["Кабель для E2E"]["balance"] == 7000
                    and received_stock["Кабель для E2E"]["purchased"] == 20444
                    and received_stock["Кабель для E2E"]["transport"] == 444,
-                   "себестоимость кабеля включает его долю общей доставки до копейки")
+                   "себестоимость кабеля включает его долю общей доставки до копейки; складской баланс учитывает межобъектную отправку")
             expect(received_stock["Крепёж для E2E"]["balance"] == 5000
                    and received_stock["Крепёж для E2E"]["purchased"] == 25556
                    and received_stock["Крепёж для E2E"]["transport"] == 556,
