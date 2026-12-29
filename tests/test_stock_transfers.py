@@ -567,6 +567,32 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(destination["transferred_in_kop"], 19995)
         self.assertEqual(destination["purchased_kop"], 0)
 
+        # Получатель может стать отправителем: исходная полная себестоимость
+        # должна сохраниться и при следующем перемещении.
+        status, third_project = self.owner.json("POST", "/api/projects", {
+            "name": "Третий объект для цепочки перемещений",
+        })
+        self.assertIn(status, (200, 201), third_project)
+        status, chained = self.owner.json(
+            "POST", f"/api/projects/{self.destination_id}/stock-transfers", {
+                "destination_project_id": third_project["id"],
+                "material_id": destination["id"], "qty": "0.333",
+                "request_id": "weighted-chain-transfer-01",
+                "comment": "Проверка сохранения себестоимости в цепочке",
+            })
+        self.assertEqual(status, 201, chained)
+        self.assertEqual(chained["unit_cost_kop"], 15000)
+        self.assertEqual(chained["total_cost_kop"], 4995)
+        status, chained_receipt = self.owner.json(
+            "POST", f"/api/stock-transfers/{chained[\"id\"]}/receive")
+        self.assertEqual(status, 200, chained_receipt)
+        third_material = next(
+            row for row in self.materials(third_project["id"])
+            if row["name"] == "Цемент М500")
+        self.assertEqual(third_material["balance_milli"], 333)
+        self.assertEqual(third_material["transferred_in_kop"], 4995)
+        self.assertEqual(third_material["purchased_kop"], 0)
+
 
 
 
