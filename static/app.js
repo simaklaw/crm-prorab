@@ -1849,6 +1849,7 @@ function renderExecutiveDocumentsTab(body, data) {
     try {
       const result = await api(`/api/projects/${data.project.id}/executive-documents`);
       const docs = result.documents || [];
+      window.__executiveDocuments = docs;
       list.innerHTML = docs.length ? docs.map(d => `
         <article class="card document-card">
           <div class="document-main">
@@ -1876,7 +1877,8 @@ function renderExecutiveDocumentsTab(body, data) {
             </div>
           </div>
           <div class="actions doc-actions">
-            ${state.me?.role === "owner" && d.status === "draft" ? `<button class="btn btn-ghost btn-sm" type="button" data-aosr-attachment="${d.id}">Добавить приложение</button>` : ""}
+            ${state.me?.role === "owner" && d.status === "draft" ? `<button class="btn btn-ghost btn-sm" type="button" data-aosr-edit="${d.id}">Редактировать</button><button class="btn btn-ghost btn-sm" type="button" data-aosr-attachment="${d.id}">Добавить приложение</button>` : ""}
+            ${state.me?.role === "owner" ? `<button class="btn btn-ghost btn-sm" type="button" data-aosr-history="${d.id}">История редакций</button>` : ""}
             ${state.me?.role === "owner" && d.doc_type === "AOSR" ? `<a class="btn btn-ghost btn-sm" href="/api/executive-documents/${d.id}/aosr.docx">Скачать проект DOCX</a>` : ""}
           </div>
         </article>`).join("") : '<div class="card empty"><h3>Исполнительных документов пока нет</h3><p>Создайте черновик АОСР после подготовки исходных реквизитов и материалов.</p></div>';
@@ -1887,8 +1889,17 @@ function renderExecutiveDocumentsTab(body, data) {
   // Реестр загружается асинхронно: делегируем обработчик контейнеру,
   // иначе кнопки приложений ещё не существуют в момент первичной привязки.
   list.addEventListener("click", event => {
-    const button = event.target.closest("[data-aosr-attachment]");
-    if (button) openAosrAttachmentModal(data, button.dataset.aosrAttachment, load);
+    const attachmentButton = event.target.closest("[data-aosr-attachment]");
+    if (attachmentButton) return openAosrAttachmentModal(data, attachmentButton.dataset.aosrAttachment, load);
+    const editButton = event.target.closest("[data-aosr-edit]");
+    if (editButton) {
+      const doc = (window.__executiveDocuments || []).find(item => String(item.id) === editButton.dataset.aosrEdit);
+      if (doc) openAosrEditModal(data, doc, load);
+      else load();
+      return;
+    }
+    const historyButton = event.target.closest("[data-aosr-history]");
+    if (historyButton) openAosrVersionHistory(historyButton.dataset.aosrHistory);
   });
   load();
   const create = body.querySelector("#create-aosr");
@@ -1949,6 +1960,96 @@ function openAosrDraftModal(data, onSuccess) {
       toast(error.message, "error");
     }
   };
+}
+
+
+function openAosrEditModal(data, doc, onSuccess) {
+  const participantText = (doc.participants || []).map(p =>
+    [p.name, p.role, p.organization, p.authority].join(" | ")).join("\\n");
+  const m = openModal(`
+    <h2>Редактирование черновика АОСР</h2>
+    <p class="muted small">Текущая редакция: v${Number(doc.version || 1)}. После сохранения предыдущая редакция останется в истории.</p>
+    <form id="aosr-edit-form" class="form-grid">
+      <label>Номер акта<input name="doc_number" maxlength="100" value="${esc(doc.doc_number || "")}"></label>
+      <label>Дата составления<input name="document_date" type="date" value="${esc(doc.document_date || "")}"></label>
+      <label>Дата освидетельствования<input name="inspection_date" type="date" value="${esc(doc.inspection_date || "")}"></label>
+      <label class="full">Наименование скрытых работ<input name="work_name" required maxlength="4000" value="${esc(doc.work_name || "")}"></label>
+      <label class="full">Место выполнения работ<input name="work_location" required maxlength="4000" value="${esc(doc.work_location || "")}"></label>
+      <label class="full">Проектная/рабочая документация<input name="project_document" required maxlength="4000" value="${esc(doc.project_document || "")}"></label>
+      <label class="full">Применённые материалы и изделия<textarea name="materials_description" rows="2" maxlength="4000">${esc(doc.materials_description || "")}</textarea></label>
+      <label class="full">Документы качества<textarea name="quality_documents" rows="2" maxlength="4000">${esc(doc.quality_documents || "")}</textarea></label>
+      <label class="full">Участники комиссии<textarea name="participants" rows="3">${esc(participantText)}</textarea><span class="muted small">Каждая строка: ФИО | роль | организация | основание полномочий</span></label>
+      <label class="full">Результат осмотра<textarea name="inspection_result" rows="2" maxlength="4000">${esc(doc.inspection_result || "")}</textarea></label>
+      <label class="full">Последующие работы<textarea name="subsequent_work" rows="2" maxlength="4000">${esc(doc.subsequent_work || "")}</textarea></label>
+      <label class="full">Причина изменения<input name="change_summary" maxlength="500" placeholder="Например, уточнены оси и номер листа РД"></label>
+      <div class="form-actions full">
+        <button class="btn btn-ghost" type="button" id="aosr-edit-cancel">Отмена</button>
+        <button class="btn btn-primary" type="submit">Сохранить новую редакцию</button>
+      </div>
+    </form>`);
+  m.querySelector("#aosr-edit-cancel").onclick = closeModal;
+  const form = m.querySelector("#aosr-edit-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const f = form.elements;
+    const participants = f.participants.value.split("\\n").map(line => line.trim()).filter(Boolean).map(line => {
+      const [name = "", role = "", organization = "", authority = ""] = line.split("|").map(x => x.trim());
+      return { name, role, organization, authority };
+    });
+    const button = form.querySelector('[type="submit"]');
+    busy(button, true);
+    try {
+      await api(`/api/executive-documents/${Number(doc.id)}`, {
+        method: "PUT",
+        body: {
+          expected_version: Number(doc.version || 1),
+          request_id: "aosr-edit-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)),
+          change_summary: f.change_summary.value,
+          doc_number: f.doc_number.value, document_date: f.document_date.value,
+          inspection_date: f.inspection_date.value, work_name: f.work_name.value,
+          work_location: f.work_location.value, project_document: f.project_document.value,
+          materials_description: f.materials_description.value,
+          quality_documents: f.quality_documents.value, participants,
+          inspection_result: f.inspection_result.value, subsequent_work: f.subsequent_work.value
+        }
+      });
+      closeModal();
+      toast("Новая редакция сохранена");
+      await onSuccess();
+    } catch (error) {
+      busy(button, false);
+      toast(error.message, "error");
+    }
+  };
+}
+
+
+async function openAosrVersionHistory(documentId) {
+  try {
+    const result = await api(`/api/executive-documents/${Number(documentId)}/versions`);
+    const versions = result.versions || [];
+    const m = openModal(`
+      <h2>История редакций АОСР</h2>
+      <div class="version-history-list">
+        ${versions.map(v => `
+          <article class="card">
+            <b>Редакция v${Number(v.version)}</b>
+            <div class="muted small">${fmtDate(v.created_at)} · ${esc(v.actor_name || "Пользователь")}</div>
+            <p>${esc(v.change_summary || "Без описания")}</p>
+            <details><summary>Содержимое редакции</summary>
+              <p><b>${esc(v.snapshot.work_name || "")}</b></p>
+              <p>${esc(v.snapshot.work_location || "")}</p>
+              <p class="muted small">РД: ${esc(v.snapshot.project_document || "")}</p>
+              <p class="muted small">Материалы: ${esc(v.snapshot.materials_description || "не указаны")}</p>
+              <p class="muted small">Документы качества: ${esc(v.snapshot.quality_documents || "не указаны")}</p>
+              <p class="muted small">Участников: ${(JSON.parse(v.snapshot.participants_json || "[]")).length}</p>
+            </details>
+          </article>`).join("") || '<p class="muted">История отсутствует.</p>'}
+      </div>`);
+    return m;
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 
