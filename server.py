@@ -4713,6 +4713,8 @@ def update_supplier(h, conn, sid):
     allowed = {"name", "inn", "contact_name", "phone", "email", "note", "is_active"}
     if not body or not set(body).issubset(allowed):
         raise ApiError(400, "Переданы недопустимые или пустые поля поставщика")
+    if "is_active" in body and not isinstance(body["is_active"], bool):
+        raise ApiError(400, "Поле is_active должно быть логическим значением true или false")
     with write_transaction(conn):
         row = conn.execute("SELECT * FROM suppliers WHERE id=? AND company_id=?",
                            (int(sid), user["company_id"])).fetchone()
