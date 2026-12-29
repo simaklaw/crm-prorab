@@ -238,6 +238,43 @@ class StockTransferTests(unittest.TestCase):
         self.assertFalse(after["low_stock"])
         self.assertTrue(after["available_low_stock"])
 
+    def test_reservation_can_be_partially_consumed_idempotently(self):
+        path = f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations"
+        status, reservation = self.owner.json("POST", path, {
+            "qty": "6", "request_id": "reserve-consume-01",
+            "comment": "Под задачу",
+        })
+        self.assertEqual(status, 201, reservation)
+        consume_path = f"/api/stock-reservations/{reservation['id']}/consume"
+        body = {"qty": "2", "issued_to_user_id": 1,
+                "request_id": "consume-stock-0001", "comment": "Первая выдача"}
+        first = self.owner.json("POST", consume_path, body)
+        self.assertEqual(first[0], 201, first)
+        self.assertEqual(first[1]["consumed_milli"], 2000)
+        self.assertEqual(first[1]["remaining_milli"], 4000)
+        duplicate = self.owner.json("POST", consume_path, body)
+        self.assertEqual(duplicate[0], 200, duplicate)
+        self.assertTrue(duplicate[1]["duplicate"])
+        material = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(material["balance_milli"], 8000)
+        self.assertEqual(material["reserved_milli"], 4000)
+        self.assertEqual(material["available_milli"], 4000)
+        too_much = self.owner.json("POST", consume_path, {
+            "qty": "4.001", "issued_to_user_id": 1,
+            "request_id": "consume-stock-0002",
+        })
+        self.assertEqual(too_much[0], 400, too_much)
+        final = self.owner.json("POST", consume_path, {
+            "qty": "4", "issued_to_user_id": 1,
+            "request_id": "consume-stock-0003",
+        })
+        self.assertEqual(final[0], 201, final)
+        self.assertEqual(final[1]["remaining_milli"], 0)
+        self.assertEqual(final[1]["status"], "consumed")
+        material = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(material["reserved_milli"], 0)
+        self.assertEqual(material["balance_milli"], 4000)
+
     def test_reservation_is_idempotent_and_cannot_overreserve(self):
         path = f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations"
         body = {"qty": "7", "request_id": "reserve-stock-0002", "comment": "Заказ"}
