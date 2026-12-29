@@ -224,6 +224,20 @@ class ChangeOrderTests(unittest.TestCase):
         self.assertEqual(owner_rows[0], 200)
         self.assertEqual(foreman_rows[0], 200)
         self.assertIn(oid, [row["id"] for row in foreman_rows[1]["change_orders"]])
+        owner_order = next(row for row in owner_rows[1]["change_orders"] if row["id"] == oid)
+        self.assertEqual(owner_order["history"][0]["actor_name"], "Иван Петров")
+        conn = sqlite3.connect(self.db)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE change_order_history SET details='подмена' WHERE change_order_id=?", (oid,))
+                conn.commit()
+            conn.rollback()
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("DELETE FROM change_order_history WHERE change_order_id=?", (oid,))
+                conn.commit()
+            conn.rollback()
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
