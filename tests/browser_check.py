@@ -123,7 +123,7 @@ def main():
 
             owner.click(".project-card")
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
-            current_project_id = owner.evaluate("state.project.project.id")
+            current_project_id = int(owner.url.split("#/project/")[1].split("/")[0])
             destination_project = owner.evaluate("""async () => {
                 const response = await fetch('/api/projects', { method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
