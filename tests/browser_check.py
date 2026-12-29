@@ -274,6 +274,7 @@ def main():
                     .find(el => el.innerText.includes('Кабель для E2E'));
                 return card && card.innerText.includes('резерв: 2') && card.innerText.includes('свободно: 8');
             }""")
+            owner.locator(".stock-reservations summary").click()
             owner.once("dialog", lambda dialog: dialog.accept())
             owner.locator(f'button[data-reservation-release]').first.click()
             owner.wait_for_function("""() => {
