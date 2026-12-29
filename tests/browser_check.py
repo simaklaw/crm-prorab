@@ -187,6 +187,21 @@ def main():
             }""", current_project_id)
             expect(expense_finance == {"direct": 0, "status": "voided", "reason": "Ошибка тестовой записи"},
                    "аннулирование сохраняет запись в истории и исключает её из активной суммы")
+
+            # --- отдельный регистр авансов заказчика ---
+            owner.click('[data-tab="advances"]')
+            owner.wait_for_selector("#customer-advance-add")
+            owner.click("#customer-advance-add")
+            owner.wait_for_selector("#customer-advance-form")
+            owner.fill('#customer-advance-form input[name="receipt_date"]', "2026-12-29")
+            owner.fill('#customer-advance-form input[name="amount"]', "1000")
+            owner.select_option('#customer-advance-form select[name="method"]', "bank")
+            owner.fill('#customer-advance-form textarea[name="comment"]', "Аванс по договору E2E")
+            owner.click('#customer-advance-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Аванс по договору E2E')")
+            expect("1 000,00 ₽" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+                   "поступивший аванс отражён отдельно от оплаты счетов")
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
 
@@ -852,6 +867,42 @@ def main():
             }""")
             expect(restored_price == 200, "текущая цена сметы восстановлена после проверки")
             shot(owner, "12-documents-list")
+
+            # --- зачёт части аванса в выставленный счёт и возврат остатка ---
+            owner.click('[data-tab="advances"]')
+            owner.wait_for_selector('[data-advance-allocate]')
+            owner.click('[data-advance-allocate]')
+            owner.wait_for_selector("#customer-advance-form")
+            owner.fill('#customer-advance-form input[name="amount"]', "500")
+            owner.fill('#customer-advance-form input[name="allocated_date"]', "2026-12-29")
+            owner.click('#customer-advance-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('500,00 ₽')")
+            expect("500,00 ₽" in owner.locator("#tab-body").inner_text().replace("\u00a0", " "),
+                   "часть аванса зачтена в конкретный счёт")
+            owner.wait_for_selector('[data-advance-refund]')
+            owner.click('[data-advance-refund]')
+            owner.wait_for_selector("#customer-advance-form")
+            owner.fill('#customer-advance-form input[name="refund_date"]', "2026-12-29")
+            owner.fill('#customer-advance-form input[name="amount"]', "500")
+            owner.select_option('#customer-advance-form select[name="method"]', "bank")
+            owner.fill('#customer-advance-form input[name="comment"]', "Возврат остатка E2E")
+            owner.click('#customer-advance-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Возврат остатка E2E')")
+            advance_reconcile = owner.evaluate("""async () => {
+                const ledger = await (await fetch('/api/projects/1/customer-advances')).json();
+                const project = await (await fetch('/api/projects/1')).json();
+                const invoice = project.documents.find(d => d.kind === 'invoice');
+                return { received: ledger.received_total_kop, allocated: ledger.allocated_total_kop,
+                    refunded: ledger.refunded_total_kop, available: ledger.available_total_kop,
+                    paid: invoice.paid_kop, debt: invoice.debt_kop };
+            }""")
+            expect(advance_reconcile == {"received": 100000, "allocated": 50000, "refunded": 50000,
+                                         "available": 0, "paid": 50000, "debt": 4990000},
+                   "аванс разделён на зачёт и возврат, счёт погашен ровно на сумму зачёта")
+            owner.click('[data-tab="docs"]')
+            owner.wait_for_selector(".doc-row")
 
             # --- печать каждого документа отдельно ---
             hrefs = owner.eval_on_selector_all(".doc-row a[href*='/print']", "els => els.map(e => e.getAttribute('href'))")
