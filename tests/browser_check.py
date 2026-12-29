@@ -841,8 +841,6 @@ def main():
             foreman.click('#foreman-co-form button[type="submit"]')
             foreman.wait_for_selector(".overlay", state="detached")
             foreman.wait_for_function("() => document.querySelector('main')?.innerText.includes('Дополнительная герметизация E2E')")
-            owner.goto(BASE + "/#/project/1")
-            owner.wait_for_selector("h1:has-text('Дом')")
             owner.click('[data-tab="change-orders"]')
             owner.wait_for_selector("button[data-co-review]")
             owner.click("button[data-co-review]")
