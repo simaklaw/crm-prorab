@@ -1752,7 +1752,7 @@ async function renderStockTab(body, data) {
       const reservationData = reservationsByMaterial[m.id] || { reservations: [] };
       const reservations = reservationData.reservations || [];
       return `
-      <div class="card doc-row"><div>
+      <div class="card doc-row stock-material-row"><div class="stock-material-main">
         <b>${esc(m.name)}</b>
         ${m.low_stock ? badge("физический остаток низкий", "b-part") : ""}
         ${m.available_low_stock && !m.low_stock ? badge("свободный остаток низкий", "b-part") : ""}
@@ -1785,7 +1785,7 @@ async function renderStockTab(body, data) {
             </span>` : ""}</div>`;
           }).join("")}
         </details>` : '<p class="muted small">Активных резервов и истории нет.</p>'}
-      </div><div class="actions">
+      </div><div class="actions stock-material-actions">
         ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button><button class="btn btn-ghost btn-sm" data-reserve="${m.id}">Резервировать</button>` : ""}
         <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
@@ -1846,7 +1846,7 @@ async function renderStockTab(body, data) {
     </details>` : ""}
     <h3>Заявки и закупки</h3>
     ${requests.length ? requests.map(r => `
-      <div class="card" style="margin-bottom:10px">
+      <div class="card procurement-request-card">
         <div class="row-between">
           <b>Заявка №${r.id}</b><span class="badge">${esc(statusLabels[r.status] || r.status)}</span>
         </div>
