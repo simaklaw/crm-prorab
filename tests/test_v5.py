@@ -336,8 +336,9 @@ class V5Test(unittest.TestCase):
             freight_events = db.execute(
                 "SELECT cost_delta_kop FROM stock_cost_events "
                 "WHERE event_type='freight_adjustment' AND source_type='purchase_delivery_allocation' "
-                "ORDER BY id").fetchall()
-        self.assertEqual([row[0] for row in freight_events[-3:]], [334, 333, 333])
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
+                "ORDER BY id", (delivery["id"],)).fetchall()
+        self.assertEqual([row[0] for row in freight_events], [334, 333, 333])
 
         st, repeated = self.owner.json("POST", f"/api/purchase-deliveries/{delivery['id']}/allocate", {
             "transport_cost": "10.00"})
