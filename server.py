@@ -5173,7 +5173,7 @@ def _material_landed_average_price(conn, material):
     return (total_cost * 1000 + total_qty // 2) // total_qty
 
 
-@route("GET", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/reservations")
+@route("GET", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/reservations")
 def list_stock_reservations(h, conn, pid, mid):
     user = h.require_user(conn)
     project = _project_member(conn, user, pid)
@@ -5195,7 +5195,7 @@ def list_stock_reservations(h, conn, pid, mid):
                                          _material_reserved(conn, material["id"]))})
 
 
-@route("POST", r"/api/projects/(?P<pid>\\d+)/materials/(?P<mid>\\d+)/reservations")
+@route("POST", r"/api/projects/(?P<pid>\d+)/materials/(?P<mid>\d+)/reservations")
 def create_stock_reservation(h, conn, pid, mid):
     user = h.require_user(conn, "owner")
     body = h.json_body()
@@ -5249,7 +5249,7 @@ def create_stock_reservation(h, conn, pid, mid):
                                          _material_reserved(conn, material["id"]))}, status=201)
 
 
-@route("POST", r"/api/stock-reservations/(?P<rid>\\d+)/release")
+@route("POST", r"/api/stock-reservations/(?P<rid>\d+)/release")
 def release_stock_reservation(h, conn, rid):
     user = h.require_user(conn, "owner")
     with write_transaction(conn):
