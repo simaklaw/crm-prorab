@@ -262,6 +262,26 @@ def main():
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector('button[data-move^="out:"]')
 
+            # Резерв создаётся из интерфейса, отражается в свободном остатке и освобождается.
+            owner.click(f'button[data-reserve="{material_id}"]')
+            owner.wait_for_selector("#reserve-form")
+            owner.fill('#reserve-form input[name="qty"]', "2")
+            owner.fill('#reserve-form input[name="comment"]', "Для E2E-бригады")
+            owner.click('#reserve-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("""() => {
+                const card = [...document.querySelectorAll('#tab-body .doc-row')]
+                    .find(el => el.innerText.includes('Кабель для E2E'));
+                return card && card.innerText.includes('резерв: 2') && card.innerText.includes('свободно: 8');
+            }""")
+            owner.locator(f'button[data-reservation-release]').first.click()
+            owner.once("dialog", lambda dialog: dialog.accept())
+            owner.wait_for_function("""() => {
+                const card = [...document.querySelectorAll('#tab-body .doc-row')]
+                    .find(el => el.innerText.includes('Кабель для E2E'));
+                return card && card.innerText.includes('резерв: 0') && card.innerText.includes('свободно: 10');
+            }""")
+
             owner.click(f'button[data-move="out:{material_id}"]')
             owner.wait_for_selector("#move-form")
             role_label = owner.locator(".who-meta small").inner_text()
