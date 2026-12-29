@@ -144,6 +144,10 @@ class V5Test(unittest.TestCase):
         document = created["document"]
         self.assertEqual(document["status"], "draft")
         self.assertEqual(document["participants"][0]["name"], "Иванов Иван Иванович")
+        self.assertEqual(document["completeness"]["total"], 9)
+        self.assertIn("Файлы приложений", document["completeness"]["missing"])
+        self.assertTrue(any(item["code"] == "participants" and item["complete"]
+                            for item in document["completeness"]["items"]))
 
         st, duplicate = self.owner.json(
             "POST", "/api/projects/1/executive-documents", payload)
@@ -215,6 +219,8 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, listing)
         listed = next(x for x in listing["documents"] if x["id"] == document["id"])
         self.assertEqual(listed["attachments"][0]["file_id"], attachment["file_id"])
+        self.assertEqual(listed["completeness"]["completed"], 9)
+        self.assertEqual(listed["completeness"]["missing"], [])
         st, raw, headers = self.foreman.raw("GET", f"/api/files/{attachment['file_id']}")
         self.assertEqual(st, 200)
         self.assertEqual(raw, b"%PDF-1.4\nAOSR evidence")
