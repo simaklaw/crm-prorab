@@ -597,6 +597,10 @@ def main():
             owner.wait_for_selector(".stock-material-row")
             expect("Кабель для E2E" in owner.locator(".stock-material-row").first.inner_text(),
                    "остатки материалов доступны при недоступности общей аналитики закупок")
+            owner.wait_for_function("""() => {
+                const body = document.querySelector("#tab-body");
+                return body && body.innerText.includes("сравнение закупочных цен");
+            }""")
             expect("сравнение закупочных цен" in owner.locator("#tab-body").inner_text(),
                    "интерфейс сообщает о недоступности необязательной аналитики")
             owner.unroute("**/api/procurement/analytics**")
