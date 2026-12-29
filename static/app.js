@@ -1811,7 +1811,7 @@ async function renderStockTab(body, data) {
         </div>
         <div class="muted small">${x.months.reduce((n, m) => n + m.receipt_count, 0)} приёмок</div>
       </div>`).join("") : '<p class="muted small">История появится после первых приёмок закупок.</p>'}
-      ${priceTrends.series.length > 80 || priceTrends.truncated ? '<p class="muted small">Показана ограниченная выборка последних 2 000 приёмок.</p>' : ""}
+      ${priceTrends.series.length > 80 ? '<p class="muted small">Показаны первые 80 групп материалов и поставщиков; расчёт трендов учитывает всю историю приёмок.</p>' : ""}
       <p class="muted small">Сигнал: рост от 20% к предыдущему календарному месяцу при наличии не менее двух приёмок в каждом из сравниваемых месяцев. Это повод проверить документы и условия поставки, а не автоматическое заключение о завышении цены.</p>
     </details>` : ""}
     ${isOwner ? `<details class="card procurement-analytics">
