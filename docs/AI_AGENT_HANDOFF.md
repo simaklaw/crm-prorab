@@ -1,10 +1,10 @@
 # Передача разработки CRM другому ИИ-агенту
 
-Дата среза: 29.12.2026  
+Дата среза: 30.12.2026
 Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
 Ветка: `main`  
-Проверенный HEAD на момент передачи: `760b348` — `feat(estimates): add optional normative rate codes`  
-Последний полный CI run: [52556806546](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52556806546) — success (Python 3.11/3.12/3.13 + Browser E2E). Pages: https://simakmuslim-source.github.io/crm-prorab/ — HTTP 200.
+Последний проверенный кодовый коммит перед этим документационным обновлением: `937359e` — `docs: review external tooling and normative codes`.
+CI для него: [52557491275](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491275) — success; Pages workflow [52557491264](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491264), попытка 3 — success. Сайт https://simakmuslim-source.github.io/crm-prorab/ отвечает HTTP 200.
 
 Документ предназначен для передачи проекта следующему ИИ-разработчику. Это не просто описание продукта: ниже зафиксированы текущая архитектура, уже реализованные функции, проверенное состояние, финансовые и юридические ограничения, открытые задачи и рекомендуемый порядок продолжения.
 
@@ -33,16 +33,11 @@
 
 ## 2. Состояние репозитория и проверка
 
-Последний проверенный HEAD:
-`760b348` — `feat(estimates): add optional normative rate codes`.
+Последний проверенный кодовый коммит перед текущим документационным обновлением: `937359e` — `docs: review external tooling and normative codes`.
 
-Последний полный Actions run:
-- Python 3.11 — success;
-- Python 3.12 — success;
-- Python 3.13 — success;
-- Browser E2E — success.
+Полный CI для него: [52557491275](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491275) — success (Python 3.11/3.12/3.13 и Browser E2E). Кодовый коммит с миграцией 13 `760b348` отдельно проверен полным CI run [52556806546](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52556806546) — success.
 
-Ссылка: https://github.com/simakmuslim-source/crm-prorab/actions/runs/52556806546
+GitHub Pages был восстановлен без изменения workflow или содержимого сайта. В run [52557491264](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52557491264) первая попытка упала при получении метаданных artifact; первый rerun создал в том же run два одноимённых `github-pages`, из-за чего deploy-pages отказал с `Multiple artifacts named "github-pages"`. Удалены только эти два пересоздаваемых artifact данного run; попытка 3 создала один свежий artifact и deploy завершился success. Сейчас в run один artifact `github-pages`; URL https://simakmuslim-source.github.io/crm-prorab/ возвращает HTTP 200 и отдаёт HTML страницы.
 
 Локально перед коммитами 4d01658, 12b0105, 5c8ef0a, b0cbadf и 760b348: полный unittest — 209 tests OK (2 skipped); browser_check — 180 проверок PASS; `node --check static/app.js` — OK. В sandbox зависимости для тестов ставятся в локальный каталог (`.testdeps`, не коммитится): `pip install --target .testdeps -r requirements-dev.txt`, запуск с `PYTHONPATH=.testdeps`. Без python-docx тесты экспорта DOCX падают с 500 — это окружение, а не код: в CI зависимости ставятся штатно.
 
@@ -212,7 +207,7 @@ UI:
 - интеграционный тест `test_construction_journal_working_registry_roles_idempotency_and_immutable_entries`;
 - Browser E2E: создание журнала и добавление/просмотр записи о выполнении работ;
 - миграция включена в тест схемы;
-- последний CI run 52556806546 прошёл полностью (коммит 760b348).
+- полный CI run 52556806546 прошёл полностью для коммита 760b348; CI для документационного коммита 937359e также прошёл полностью в run 52557491275.
 
 **Важно: общий журнал пока НЕ является полноценным электронным XML-журналом по приказу №1026/пр.** Нет XSD-валидируемого XML, УКЭП/УНЭП по применимым правилам, подтверждённой идентификации уполномоченных лиц, регистрационной записи органа надзора, полного lifecycle/архива, полной реализации разделов и титульных изменений. Не заявлять соответствие приказу или юридическую значимость электронной формы на основании текущего рабочего реестра.
 
@@ -265,8 +260,8 @@ https://minstroyrf.gov.ru/docs/314139/
 Рекомендуемый порядок — короткими завершёнными этапами.
 
 ### P0. Проверить и зафиксировать передачу
-- Проверить, что `main` всё ещё на SHA `760b348...` или новее.
-- Проверить latest Actions.
+- Проверить, что `main` всё ещё на SHA `937359e...` или новее.
+- Проверить latest Actions и публичный Pages URL; на 30.12.2026 последний Pages deploy run 52557491264 (attempt 3) прошёл успешно.
 - Прочитать этот handoff и три документа: `GENERAL_WORK_JOURNAL_SPEC.md`, `EXECUTIVE_DOCUMENTATION_SPEC.md`, `TOOLING_SELECTION_AND_ROADMAP.md`.
 
 ### P1. Получить официальный XSD и составить карту соответствия
