@@ -5199,9 +5199,24 @@ def list_stock_reservations(h, conn, pid, mid):
         "JOIN users u ON u.id=sr.created_by "
         "WHERE sr.company_id=? AND sr.project_id=? AND sr.material_id=? ORDER BY sr.id DESC",
         (user["company_id"], project["id"], material["id"])).fetchall()
-    if user["role"] == "foreman":
-        pass  # Project members may inspect the complete reservation ledger.
-    h.send_json({"reservations": [dict(row) for row in rows],
+    issue_rows = conn.execute(
+        "SELECT sm.id, sm.reservation_id, sm.qty_milli, sm.comment, sm.created_at, "
+        "recipient.name issued_to_user_name, actor.name created_by_name "
+        "FROM stock_moves sm "
+        "LEFT JOIN users recipient ON recipient.id=sm.issued_to_user_id "
+        "LEFT JOIN users actor ON actor.id=sm.created_by "
+        "WHERE sm.company_id=? AND sm.project_id=? AND sm.material_id=? "
+        "AND sm.reservation_id IS NOT NULL AND sm.move_type='out' ORDER BY sm.id",
+        (user["company_id"], project["id"], material["id"])).fetchall()
+    issues_by_reservation = {}
+    for issue in issue_rows:
+        issues_by_reservation.setdefault(int(issue["reservation_id"]), []).append(dict(issue))
+    reservations = []
+    for row in rows:
+        item = dict(row)
+        item["issues"] = issues_by_reservation.get(int(row["id"]), [])
+        reservations.append(item)
+    h.send_json({"reservations": reservations,
                  "reserved_milli": _material_reserved(conn, material["id"]),
                  "available_milli": max(0, _material_balance(conn, material["id"]) -
                                          _material_reserved(conn, material["id"]))})
@@ -5370,14 +5385,22 @@ def release_stock_reservation(h, conn, rid):
         if not row:
             raise ApiError(404, "Резервирование не найдено")
         if row["status"] == "released":
-            h.send_json({"id": row["id"], "status": "released", "idempotent": True})
+            h.send_json({"id": row["id"], "status": "released", "close_reason": row["close_reason"],
+                         "consumed_milli": row["consumed_milli"],
+                         "released_milli": max(0, row["qty_milli"] - row["consumed_milli"]),
+                         "idempotent": True})
             return
+        unused = max(0, int(row["qty_milli"]) - int(row["consumed_milli"]))
         conn.execute(
-            "UPDATE stock_reservations SET status='released', released_by=?, released_at=? "
-            "WHERE id=? AND status='active'", (user["id"], now_iso(), row["id"]))
+            "UPDATE stock_reservations SET status='released', close_reason='released', "
+            "released_by=?, released_at=? WHERE id=? AND status='active'",
+            (user["id"], now_iso(), row["id"]))
         log_audit(conn, user, "stock_reservation_released", "stock_reservation", row["id"],
-                  f"Освобождён резерв {fmt_qty(row['qty_milli'])}", project_id=row["project_id"])
-    h.send_json({"id": row["id"], "status": "released",
+                  f"Освобождён неиспользованный остаток {fmt_qty(unused)} из "
+                  f"{fmt_qty(row['qty_milli'])}; ранее выдано {fmt_qty(row['consumed_milli'])}",
+                  project_id=row["project_id"])
+    h.send_json({"id": row["id"], "status": "released", "close_reason": "released",
+                 "consumed_milli": int(row["consumed_milli"]), "released_milli": unused,
                  "available_milli": max(0, _material_balance(conn, row["material_id"]) -
                                          _material_reserved(conn, row["material_id"]))})
 
