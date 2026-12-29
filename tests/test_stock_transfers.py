@@ -354,5 +354,80 @@ class StockTransferTests(unittest.TestCase):
             f"/api/stock-transfers/{transfer['id']}/receive")[0], 403)
 
 
+    def test_reservation_task_is_project_scoped_and_issue_history_survives_partial_release(self):
+        item_status, item = self.owner.json("POST",
+            f"/api/projects/{self.source_id}/estimate/manual", {
+                "name": "Монтаж кабеля", "unit": "м", "qty": "10", "price": "1",
+            })
+        self.assertEqual(item_status, 201, item)
+        task_status, task = self.owner.json("POST", f"/api/projects/{self.source_id}/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": 2,
+            "due_date": "2030-01-01", "plan_qty": "5",
+        })
+        self.assertEqual(task_status, 200, task)
+
+        foreign_item_status, foreign_item = self.owner.json("POST",
+            f"/api/projects/{self.destination_id}/estimate/manual", {
+                "name": "Чужая задача", "unit": "м", "qty": "10", "price": "1",
+            })
+        self.assertEqual(foreign_item_status, 201, foreign_item)
+        foreign_task_status, foreign_task = self.owner.json("POST",
+            f"/api/projects/{self.destination_id}/tasks", {
+                "estimate_item_id": foreign_item["id"], "assignee_id": 2,
+                "due_date": "2030-01-01", "plan_qty": "5",
+            })
+        self.assertEqual(foreign_task_status, 200, foreign_task)
+
+        reservation_path = f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations"
+        invalid = self.owner.json("POST", reservation_path, {
+            "qty": "6", "task_id": foreign_task["id"],
+            "request_id": "reserve-foreign-task-01",
+        })
+        self.assertEqual(invalid[0], 400, invalid)
+
+        status, reservation = self.owner.json("POST", reservation_path, {
+            "qty": "6", "task_id": task["id"],
+            "request_id": "reserve-linked-task-01", "comment": "На монтаж кабеля",
+        })
+        self.assertEqual(status, 201, reservation)
+        listed_status, listed = self.owner.json("GET",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations")
+        self.assertEqual(listed_status, 200, listed)
+        saved = next(row for row in listed["reservations"] if row["id"] == reservation["id"])
+        self.assertEqual(saved["task_id"], task["id"])
+        self.assertEqual(saved["issues"], [])
+
+        consume_path = f"/api/stock-reservations/{reservation['id']}/consume"
+        body = {
+            "qty": "2", "issued_to_user_id": 2,
+            "request_id": "consume-linked-task-01", "comment": "Первая частичная выдача",
+        }
+        consumed_status, consumed = self.owner.json("POST", consume_path, body)
+        self.assertEqual(consumed_status, 201, consumed)
+        self.assertEqual(consumed["remaining_milli"], 4000)
+        conflict = self.owner.json("POST", consume_path, {**body, "qty": "1"})
+        self.assertEqual(conflict[0], 409, conflict)
+
+        released_status, released = self.owner.json("POST",
+            f"/api/stock-reservations/{reservation['id']}/release", {})
+        self.assertEqual(released_status, 200, released)
+        self.assertEqual(released["close_reason"], "released")
+        self.assertEqual(released["consumed_milli"], 2000)
+        self.assertEqual(released["released_milli"], 4000)
+        self.assertEqual(released["available_milli"], 8000)
+
+        listed_status, listed = self.owner.json("GET",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations")
+        self.assertEqual(listed_status, 200, listed)
+        saved = next(row for row in listed["reservations"] if row["id"] == reservation["id"])
+        self.assertEqual(saved["status"], "released")
+        self.assertEqual(saved["consumed_milli"], 2000)
+        self.assertEqual(saved["close_reason"], "released")
+        self.assertEqual(len(saved["issues"]), 1)
+        self.assertEqual(saved["issues"][0]["qty_milli"], 2000)
+        self.assertEqual(saved["issues"][0]["issued_to_user_name"], "Иван Петров")
+
+
+
 if __name__ == "__main__":
     unittest.main()
