@@ -183,7 +183,7 @@ function shell(content, opts = {}) {
   <div class="app-shell">
     <aside class="app-sidebar">
       <a class="brand" href="${u.role === "owner" ? "#/overview" : "#/my"}" aria-label="CRM Прораб — главная">
-        <span class="logo">П</span><span class="brand-copy">Прораб<span>УПРАВЛЕНИЕ СТРОЙКОЙ</span></span>
+        <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 4l9 6.5M5 9.5V20h14V9.5M9 20v-6h6v6"/></svg></span><span class="brand-copy">Прораб<span>УПРАВЛЕНИЕ СТРОЙКОЙ</span></span>
       </a>
       <div class="sidebar-section-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
       <nav class="topnav" aria-label="Основная навигация">${nav}</nav>
@@ -319,7 +319,7 @@ function renderLogin(errMsg, keep) {
   app.innerHTML = `
   <main class="login-wrap">
     <div class="card login-card">
-      <div class="brand big"><span class="logo">П</span> CRM Прораб</div>
+      <div class="brand big"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 4l9 6.5M5 9.5V20h14V9.5M9 20v-6h6v6"/></svg></span> CRM Прораб</div>
       <p class="muted">Учёт работ бригады: план → сдано → принято → счёт. Учебная компания создаётся автоматически.</p>
       <div id="login-err">${errMsg ? banner(errMsg) : ""}</div>
       <form id="login-form">
