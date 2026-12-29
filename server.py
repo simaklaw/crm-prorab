@@ -3169,12 +3169,16 @@ def create_executive_document(h, conn, pid):
             raise ApiError(400, "Некорректная запись участника комиссии")
         participant = {
             "name": str(item.get("name") or "").strip()[:200],
-            "role": str(item.get("role") or "").strip()[:200],
+            "role": str(item.get("role") or item.get("category") or "").strip()[:200],
+            "category": str(item.get("category") or "").strip()[:40],
+            "position": str(item.get("position") or "").strip()[:200],
             "organization": str(item.get("organization") or "").strip()[:200],
             "authority": str(item.get("authority") or "").strip()[:500],
         }
         if not participant["name"] or not participant["role"]:
             raise ApiError(400, "Для каждого участника укажите ФИО и роль")
+        if doc_type == "AOOK" and participant["category"] not in ("developer", "builder", "builder_control", "designer", "subcontractor"):
+            raise ApiError(400, "Для участника АООК выберите категорию полномочий")
         clean_participants.append(participant)
     if any(len(fields[k]) > 0 for k in ("document_date", "inspection_date")):
         for key in ("document_date", "inspection_date"):
@@ -3231,7 +3235,7 @@ def create_executive_document(h, conn, pid):
              str(user.get("name") or ""), now_iso()))
         conn.execute(
             "INSERT INTO executive_document_events (company_id, project_id, document_id, event, "
-            "details, actor_id, actor_name, created_at) VALUES (?,?,?,'created','Черновик АОСР создан',?,?,?)",
+            "details, actor_id, actor_name, created_at) VALUES (?,?,?,'created','Черновик исполнительного документа создан',?,?,?)",
             (user["company_id"], project["id"], did, user["id"],
              str(user.get("name") or ""), now_iso()))
         log_audit(conn, user, "executive_document_created", "executive_document", did,
@@ -3296,11 +3300,15 @@ def update_executive_document(h, conn, did):
             if not isinstance(item, dict):
                 raise ApiError(400, "Некорректная запись участника комиссии")
             person = {"name": str(item.get("name") or "").strip()[:200],
-                      "role": str(item.get("role") or "").strip()[:200],
+                      "role": str(item.get("role") or item.get("category") or "").strip()[:200],
+            "category": str(item.get("category") or "").strip()[:40],
+            "position": str(item.get("position") or "").strip()[:200],
                       "organization": str(item.get("organization") or "").strip()[:200],
                       "authority": str(item.get("authority") or "").strip()[:500]}
             if not person["name"] or not person["role"]:
                 raise ApiError(400, "Для каждого участника укажите ФИО и роль")
+            if row["doc_type"] == "AOOK" and person["category"] not in ("developer", "builder", "builder_control", "designer", "subcontractor"):
+                raise ApiError(400, "Для участника АООК выберите категорию полномочий")
             clean_participants.append(person)
     aook_data = (_clean_aook_data(body.get("aook_data", json.loads(row["aook_data_json"] or "{}")))
                  if row["doc_type"] == "AOOK" else {})
