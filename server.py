@@ -2515,7 +2515,12 @@ def my_tasks(h, conn):
             "FROM reports WHERE task_id=?",
             (t["id"],)).fetchone()
         _pct, _ov = task_progress(t["plan_milli"], sums["accepted"], t["due_date"])
-        tasks.append({**dict(t), "submitted_milli": sums["submitted"],
+        material_norms = [dict(row) for row in conn.execute(
+            "SELECT n.material_id, m.name material_name, m.unit material_unit, n.qty_per_unit_milli "
+            "FROM work_material_norms n JOIN materials m ON m.id=n.material_id "
+            "WHERE n.company_id=? AND n.project_id=? AND n.estimate_item_id=? ORDER BY m.name",
+            (user["company_id"], t["project_id"], t["estimate_item_id"]))]
+        tasks.append({**dict(t), "material_norms": material_norms, "submitted_milli": sums["submitted"],
                       "pending_milli": sums["pending"], "returned_milli": sums["returned"],
                       "accepted_milli": sums["accepted"],
                       "remaining_milli": max(0, t["plan_milli"] - sums["accepted"]),
