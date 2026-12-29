@@ -566,6 +566,8 @@ async function renderProject(pid) {
       <div class="stat card"><span class="muted">Выставлено по счетам</span><b>${money(data.invoiced_total_kop)}</b></div>
       <div class="stat card"><span class="muted">Принято, но не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b></div>
+      <div class="stat card"><span class="muted">Незачтённый аванс</span><b>${money(data.customer_advance_available_kop || 0)}</b>
+        <span class="muted small">Не уменьшает долг до зачёта в счёт</span></div>
       <div class="stat card"><span class="muted">Долг по счетам</span><b>${money(data.debt_kop || 0)}</b></div>
       <div class="stat card"><span class="muted">Прямые расходы</span><b>${money(data.project_expenses_total_kop || 0)}</b>
         <span class="muted small">Отдельно от закупок, склада и оплат счетов</span></div>
