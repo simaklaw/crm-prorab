@@ -967,7 +967,7 @@ def main():
             expect("Прямые платежи" in history_text, "история выделяет раздел прямых платежей")
             expect("1 250 ₽" in history_text, "история показывает сумму прямого платежа в формате денежных значений CRM")
             expect("Платёж E2E" in history_text, "история показывает комментарий прямого платежа")
-            expect("Зачёты авансов" in history_text and "500,00" in history_text
+            expect("Зачёты авансов" in history_text and "500 ₽" in history_text
                    and "Аванс №1" in history_text, "история отдельно показывает зачёт аванса и его источник")
             expect("Погашено всего" in history_text and "Остаток долга" in history_text,
                    "история показывает сверку общей оплаты и остатка долга")
