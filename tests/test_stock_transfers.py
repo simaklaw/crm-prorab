@@ -519,6 +519,11 @@ class StockTransferTests(unittest.TestCase):
                 "name": "Чужой материал", "unit": "шт",
             })
         self.assertEqual(foreign_material_status, 201, foreign_material)
+        foreign_receipt = self.owner.json("POST",
+            f"/api/projects/{self.destination_id}/materials/{foreign_material['id']}/moves", {
+                "move_type": "in", "qty": "2", "request_id": "foreign-return-stock-01",
+            })
+        self.assertEqual(foreign_receipt[0], 201, foreign_receipt)
         foreign_issue_status, foreign_issue = self.owner.json("POST",
             f"/api/projects/{self.destination_id}/materials/{foreign_material['id']}/moves", {
                 "move_type": "out", "qty": "1", "issued_to_user_id": 2,
