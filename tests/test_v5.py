@@ -1038,7 +1038,7 @@ class V5Test(unittest.TestCase):
                               (5, "session_token_hash"), (6, "stock_cost_events"),
                               (7, "stock_inventory_adjustments"),
                               (8, "executive_documents"), (9, "executive_document_versions"),
-                              (10, "aook_structured_payload")])
+                              (10, "aook_structured_payload"), (11, "construction_journals")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
