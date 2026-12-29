@@ -3075,8 +3075,13 @@ def _project_payment_ledger_payload(conn, company_id, project_id):
 def project_payment_ledger(h, conn, pid):
     user = h.require_user(conn, "owner")
     project = _customer_advance_project(conn, user, pid, allow_archived=True)
-    payload = _project_payment_ledger_payload(
-        conn, int(user["company_id"]), int(project["id"]))
+    try:
+        payload = _project_payment_ledger_payload(
+            conn, int(user["company_id"]), int(project["id"]))
+    except Exception as exc:
+        if os.environ.get("CI"):
+            raise ApiError(500, "payment ledger diagnostic: " + type(exc).__name__ + ": " + str(exc))
+        raise
     h.send_json(payload)
 
 
