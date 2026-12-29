@@ -578,19 +578,43 @@ async function renderProject(pid) {
     <div class="section-heading project-finance-heading">
       <div><h2>Финансы объекта</h2><p class="section-subtitle">Смета, принятые работы, выставление и оплата</p></div>
     </div>
-    <div class="stats">
-      <div class="stat card"><span class="muted">Стоимость сметы</span><b>${money(data.estimate_total_kop)}</b></div>
-      <div class="stat card"><span class="muted">Принято работ</span><b>${money(data.accepted_total_kop || 0)}</b></div>
-      <div class="stat card"><span class="muted">Выставлено по счетам</span><b>${money(data.invoiced_total_kop)}</b></div>
-      <div class="stat card"><span class="muted">Принято, но не выставлено</span><b>${money(data.unbilled_kop || 0)}</b></div>
-      <div class="stat card"><span class="muted">Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b></div>
-      <div class="stat card"><span class="muted">Незачтённый аванс</span><b>${money(data.customer_advance_available_kop || 0)}</b>
-        <span class="muted small">Не уменьшает долг до зачёта в счёт</span></div>
-      <div class="stat card"><span class="muted">Долг по счетам</span><b>${money(data.debt_kop || 0)}</b></div>
-      <div class="stat card"><span class="muted">Прямые расходы</span><b>${money(data.project_expenses_total_kop || 0)}</b>
-        <span class="muted small">Отдельно от закупок, склада и оплат счетов</span></div>
-      <div class="stat card"><span class="muted">Отклонение ставок к приёмке</span><b>${money(data.billing_variance_kop || 0)}</b>
-        <span class="muted small">По действующим счетам; плюс — выше ставки приёмки, минус — ниже</span></div>
+    <div class="finance-overview-grid" aria-label="Финансовая сводка объекта">
+      <section class="finance-group" aria-labelledby="finance-work-title">
+        <div class="finance-group-heading"><span class="finance-group-index">01</span><h3 id="finance-work-title">Работы и смета</h3></div>
+        <button class="finance-metric" type="button" data-finance-tab="estimate">
+          <span>Стоимость сметы</span><b>${money(data.estimate_total_kop)}</b><small>Утверждённый объём работ</small>
+        </button>
+        <button class="finance-metric" type="button" data-finance-tab="reports">
+          <span>Принято работ</span><b>${money(data.accepted_total_kop || 0)}</b><small>По результатам приёмки</small>
+        </button>
+        <button class="finance-metric" type="button" data-finance-tab="docs">
+          <span>Принято, но не выставлено</span><b>${money(data.unbilled_kop || 0)}</b><small>Можно включить в акт и счёт</small>
+        </button>
+      </section>
+      <section class="finance-group" aria-labelledby="finance-billing-title">
+        <div class="finance-group-heading"><span class="finance-group-index">02</span><h3 id="finance-billing-title">Счета и оплаты</h3></div>
+        <button class="finance-metric" type="button" data-finance-tab="docs">
+          <span>Выставлено по счетам</span><b>${money(data.invoiced_total_kop)}</b><small>Сумма действующих счетов</small>
+        </button>
+        <button class="finance-metric" type="button" data-finance-tab="docs">
+          <span>Оплачено по счетам</span><b>${money(data.paid_kop || 0)}</b><small>Прямые оплаты и чистые зачёты</small>
+        </button>
+        <button class="finance-metric" type="button" data-finance-tab="docs">
+          <span>Долг по счетам</span><b class="${Number(data.debt_kop || 0) > 0 ? "finance-debt" : ""}">${money(data.debt_kop || 0)}</b><small>Не включает свободный аванс</small>
+        </button>
+      </section>
+      <section class="finance-group" aria-labelledby="finance-other-title">
+        <div class="finance-group-heading"><span class="finance-group-index">03</span><h3 id="finance-other-title">Прочие операции</h3></div>
+        <button class="finance-metric" type="button" data-finance-tab="advances">
+          <span>Незачтённый аванс</span><b>${money(data.customer_advance_available_kop || 0)}</b><small>Не уменьшает долг до зачёта в счёт</small>
+        </button>
+        <button class="finance-metric" type="button" data-finance-tab="expenses">
+          <span>Прямые расходы</span><b>${money(data.project_expenses_total_kop || 0)}</b><small>Отдельно от закупок и оплат счетов</small>
+        </button>
+        <button class="finance-metric" type="button" data-finance-tab="docs">
+          <span>Отклонение ставок к приёмке</span><b>${money(data.billing_variance_kop || 0)}</b><small>Плюс — выше ставки приёмки; минус — ниже</small>
+        </button>
+      </section>
     </div>
     <div class="section-heading project-tabs-heading">
       <div><h2>Рабочие разделы</h2><p class="section-subtitle">Управление процессами на объекте</p></div>
