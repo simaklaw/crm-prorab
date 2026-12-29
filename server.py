@@ -3604,6 +3604,15 @@ def archive_project(h, conn, pid):
                 "SELECT COUNT(*) n FROM stock_reservations WHERE company_id=? "
                 "AND project_id=? AND status='active'",
                 (user["company_id"], project["id"])).fetchone()["n"]
+            advance_balance = conn.execute(
+                "SELECT COALESCE((SELECT SUM(amount_kop) FROM customer_advances "
+                "WHERE company_id=? AND project_id=?),0) - "
+                "COALESCE((SELECT SUM(amount_kop) FROM customer_advance_allocations "
+                "WHERE company_id=? AND project_id=?),0) - "
+                "COALESCE((SELECT SUM(amount_kop) FROM customer_advance_refunds "
+                "WHERE company_id=? AND project_id=?),0) balance",
+                (user["company_id"], project["id"], user["company_id"], project["id"],
+                 user["company_id"], project["id"])).fetchone()["balance"]
             blockers = []
             if pending: blockers.append({"code":"pending_reports","count":int(pending),"label":"Отчёты ожидают приёмки"})
             if unbilled: blockers.append({"code":"unbilled_accepted","count":int(unbilled),"label":"Принятые объёмы ещё не выставлены"})
@@ -3612,6 +3621,9 @@ def archive_project(h, conn, pid):
             if open_purchases: blockers.append({"code":"open_purchase_requests","count":int(open_purchases),"label":"Есть незавершённые заявки и поставки"})
             if in_transit_transfers: blockers.append({"code":"in_transit_transfers","count":int(in_transit_transfers),"label":"Есть незавершённые межобъектные перемещения"})
             if active_reservations: blockers.append({"code":"active_stock_reservations","count":int(active_reservations),"label":"Есть активные резервы материалов"})
+            if advance_balance > 0:
+                blockers.append({"code":"unallocated_customer_advance","count":1,
+                                 "label":f"Незачтённый аванс заказчика: {fmt_money(int(advance_balance))}"})
             if blockers:
                 raise ApiError(409, "Нельзя архивировать объект: сначала завершите перечисленные операции.",
                                blockers=blockers)
