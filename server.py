@@ -610,9 +610,111 @@ def _migration_002_project_expenses(conn):
     """)
 
 
+def _migration_003_customer_advance_ledger(conn):
+    """Отдельный неизменяемый регистр поступивших авансов, зачётов и возвратов."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS customer_advances (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            receipt_date TEXT NOT NULL,
+            amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
+            method TEXT NOT NULL DEFAULT 'bank' CHECK (method IN ('bank','cash','card','other')),
+            comment TEXT NOT NULL DEFAULT '',
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            UNIQUE (company_id, request_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS customer_advance_allocations (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            advance_id INTEGER NOT NULL REFERENCES customer_advances(id),
+            invoice_document_id INTEGER NOT NULL REFERENCES documents(id),
+            amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
+            allocated_date TEXT NOT NULL,
+            comment TEXT NOT NULL DEFAULT '',
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            UNIQUE (company_id, request_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS customer_advance_refunds (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            advance_id INTEGER NOT NULL REFERENCES customer_advances(id),
+            refund_date TEXT NOT NULL,
+            amount_kop INTEGER NOT NULL CHECK (amount_kop > 0),
+            method TEXT NOT NULL DEFAULT 'bank' CHECK (method IN ('bank','cash','card','other')),
+            comment TEXT NOT NULL DEFAULT '',
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            UNIQUE (company_id, request_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_customer_advances_project ON customer_advances(company_id, project_id, receipt_date, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_customer_advance_allocations_invoice ON customer_advance_allocations(company_id, invoice_document_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_customer_advance_allocations_advance ON customer_advance_allocations(company_id, advance_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_customer_advance_refunds_advance ON customer_advance_refunds(company_id, advance_id, id)")
+    for table, label in (
+        ("customer_advances", "CUSTOMER_ADVANCE_IMMUTABLE"),
+        ("customer_advance_allocations", "CUSTOMER_ADVANCE_ALLOCATION_IMMUTABLE"),
+        ("customer_advance_refunds", "CUSTOMER_ADVANCE_REFUND_IMMUTABLE"),
+    ):
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS trg_{table}_no_update "
+            f"BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, '{label}'); END")
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS trg_{table}_no_delete "
+            f"BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, '{label}'); END")
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_customer_advance_allocation_validate
+        BEFORE INSERT ON customer_advance_allocations
+        WHEN NOT EXISTS (
+            SELECT 1 FROM customer_advances a
+            JOIN documents d ON d.id=NEW.invoice_document_id
+            JOIN projects p ON p.id=NEW.project_id
+            WHERE a.id=NEW.advance_id
+              AND a.company_id=NEW.company_id AND a.project_id=NEW.project_id
+              AND d.company_id=NEW.company_id AND d.project_id=NEW.project_id
+              AND d.kind='invoice' AND d.status='issued'
+              AND p.archived_at IS NULL
+        )
+        BEGIN SELECT RAISE(ABORT, 'CUSTOMER_ADVANCE_ALLOCATION_SCOPE'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_customer_advance_receipt_archived
+        BEFORE INSERT ON customer_advances
+        WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id
+                     AND company_id=NEW.company_id AND archived_at IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_customer_advance_refund_archived
+        BEFORE INSERT ON customer_advance_refunds
+        WHEN EXISTS (SELECT 1 FROM projects WHERE id=NEW.project_id
+                     AND company_id=NEW.company_id AND archived_at IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT, 'PROJECT_ARCHIVED'); END
+    """)
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
+    (3, "customer_advance_ledger", _migration_003_customer_advance_ledger),
 ]
 
 
@@ -1298,9 +1400,13 @@ def project_totals(conn, project_id):
     unbilled_kop = sum(line_amount_kop((r["accepted_milli"] or 0) - r["invoiced_milli"], r["price_kop"])
                        for r in acc_rows if (r["accepted_milli"] or 0) > r["invoiced_milli"])
     paid_kop = conn.execute(
-        "SELECT COALESCE(SUM(p.amount_kop),0) s FROM invoice_payments p "
-        "JOIN documents d ON d.id=p.document_id "
-        "WHERE d.project_id=? AND d.kind='invoice' AND d.status='issued'", (project_id,)).fetchone()["s"]
+        "SELECT COALESCE((SELECT SUM(p.amount_kop) FROM invoice_payments p "
+        "JOIN documents d ON d.id=p.document_id WHERE d.project_id=? AND d.kind='invoice' "
+        "AND d.status='issued'),0) + "
+        "COALESCE((SELECT SUM(a.amount_kop) FROM customer_advance_allocations a "
+        "JOIN documents d ON d.id=a.invoice_document_id WHERE d.project_id=? "
+        "AND d.kind='invoice' AND d.status='issued'),0) s",
+        (project_id, project_id)).fetchone()["s"]
     # Сравниваем действующие строки счетов с теми же объёмами по ставкам,
     # зафиксированным при приёмке. Сторнированные строки не участвуют.
     billed_lines = conn.execute(
@@ -1413,8 +1519,7 @@ def project_detail(h, conn, pid):
     docs = []
     for r in conn.execute("SELECT * FROM documents WHERE project_id=? ORDER BY id", (pid,)):
         d = dict(r)
-        paid = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
-                            (d["id"],)).fetchone()["s"]
+        paid = _invoice_paid_kop(conn, d["id"])
         d["paid_kop"] = int(paid)
         d["debt_kop"] = int(d["total_kop"] - paid) if d["kind"] == "invoice" and d.get("status", "issued") == "issued" else 0
         d["payment_status"] = ("voided" if d.get("status") == "voided" else
@@ -2566,6 +2671,17 @@ def _document_owner_row(conn, user, did):
     return d
 
 
+def _invoice_paid_kop(conn, document_id):
+    """Сумма погашения счёта: реальные платежи плюс зачтённые авансы."""
+    direct = conn.execute(
+        "SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
+        (int(document_id),)).fetchone()["s"]
+    allocated = conn.execute(
+        "SELECT COALESCE(SUM(amount_kop),0) s FROM customer_advance_allocations "
+        "WHERE invoice_document_id=?", (int(document_id),)).fetchone()["s"]
+    return int(direct) + int(allocated)
+
+
 def _payment_status(d, paid_kop):
     if ("status" in d.keys() if hasattr(d, "keys") else d.get("status")) == "voided":
         return "voided"
@@ -2582,11 +2698,19 @@ def list_payments(h, conn, did):
     d = _document_owner_row(conn, user, did)
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM invoice_payments WHERE document_id=? ORDER BY paid_date, id", (d["id"],))]
-    paid = sum(r["amount_kop"] for r in rows)
+    direct_paid = sum(r["amount_kop"] for r in rows)
+    advance_allocations = [dict(r) for r in conn.execute(
+        "SELECT a.*, ca.receipt_date FROM customer_advance_allocations a "
+        "JOIN customer_advances ca ON ca.id=a.advance_id "
+        "WHERE a.invoice_document_id=? ORDER BY a.allocated_date, a.id", (d["id"],))]
+    advance_paid = sum(r["amount_kop"] for r in advance_allocations)
+    paid = direct_paid + advance_paid
     debt = (int(d["total_kop"] - paid)
             if d["kind"] == "invoice" and ("status" not in d.keys() or d["status"] != "voided")
             else 0)
-    h.send_json({"payments": rows, "paid_kop": paid, "debt_kop": debt,
+    h.send_json({"payments": rows, "advance_allocations": advance_allocations,
+                 "direct_paid_kop": direct_paid, "advance_allocated_kop": advance_paid,
+                 "paid_kop": paid, "debt_kop": debt,
                  "payment_status": _payment_status(d, paid)})
 
 
@@ -2639,9 +2763,7 @@ def add_payment(h, conn, did):
                 )
                 if not same_request:
                     raise ApiError(409, "Этот request_id уже использован для другой оплаты")
-                paid_total = conn.execute(
-                    "SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
-                    (d["id"],)).fetchone()["s"]
+                paid_total = _invoice_paid_kop(conn, d["id"])
                 conn.execute("ROLLBACK")
                 h.send_json({"id": existing["id"], "paid_kop": int(paid_total),
                              "debt_kop": int(d["total_kop"] - paid_total),
@@ -2651,8 +2773,7 @@ def add_payment(h, conn, did):
             cur_d = conn.execute("SELECT status, total_kop FROM documents WHERE id=?", (d["id"],)).fetchone()
             if cur_d["status"] == "voided":
                 raise ApiError(409, "Счёт аннулирован: оплаты не принимаются")
-            already = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
-                                   (d["id"],)).fetchone()["s"]
+            already = _invoice_paid_kop(conn, d["id"])
             if already + amount_kop > cur_d["total_kop"]:
                 raise ApiError(400, "Сумма оплат превышает сумму счёта")
             cur = conn.execute(
@@ -2669,8 +2790,7 @@ def add_payment(h, conn, did):
             except sqlite3.Error:
                 pass
             raise
-    paid_total = conn.execute("SELECT COALESCE(SUM(amount_kop),0) s FROM invoice_payments WHERE document_id=?",
-                              (d["id"],)).fetchone()["s"]
+    paid_total = _invoice_paid_kop(conn, d["id"])
     h.send_json({"id": cur.lastrowid, "paid_kop": int(paid_total),
                  "debt_kop": int(d["total_kop"] - paid_total),
                  "payment_status": _payment_status(d, int(paid_total))}, status=201)
@@ -2700,10 +2820,13 @@ def void_document(h, conn, did):
             # Аннулирование затрагивает всю партию (акт и счёт), поэтому проверяем
             # оплаты по всем счетам партии независимо от выбранного пользователем документа.
             paid_invoice = conn.execute(
-                "SELECT COALESCE(SUM(ip.amount_kop),0) s "
-                "FROM invoice_payments ip JOIN documents invoice ON invoice.id=ip.document_id "
-                "WHERE invoice.batch_id=? AND invoice.kind='invoice'",
-                (cur_d["batch_id"],)).fetchone()["s"]
+                "SELECT COALESCE((SELECT SUM(ip.amount_kop) FROM invoice_payments ip "
+                "JOIN documents invoice ON invoice.id=ip.document_id WHERE invoice.batch_id=? "
+                "AND invoice.kind='invoice'),0) + "
+                "COALESCE((SELECT SUM(aa.amount_kop) FROM customer_advance_allocations aa "
+                "JOIN documents invoice ON invoice.id=aa.invoice_document_id "
+                "WHERE invoice.batch_id=? AND invoice.kind='invoice'),0) s",
+                (cur_d["batch_id"], cur_d["batch_id"])).fetchone()["s"]
             if paid_invoice > 0:
                 raise ApiError(409, "Нельзя аннулировать партию документов: по парному счёту уже внесены оплаты")
             conn.execute("UPDATE documents SET status='voided', void_reason=?, voided_at=?, voided_by=? WHERE id=?",
