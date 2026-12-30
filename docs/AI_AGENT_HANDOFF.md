@@ -3,7 +3,7 @@
 Дата среза: 30.12.2026
 Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
 Ветка: `main`  
-Последний функциональный инкремент C13.4: `dbdf809679fab6c791ef06da88060cd1b752c4c4` — `feat(journal): add stable internal UUID for executive docs`. GitHub CI [52720866284](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52720866284) — success: Python 3.11/3.12/3.13 и Browser E2E; Pages deploy [52720866093](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52720866093) — success. Локально: 218 тестов OK (2 ожидаемо пропущены), Browser E2E — 186 PASS; Python compile, `node --check static/app.js` и `git diff --check` — PASS. В CI осталось только предупреждение о переводе `actions/checkout@v4` и `actions/setup-python@v5` с Node.js 20 на Node.js 24; все jobs зелёные.
+Последний функциональный инкремент C13.4: `54d3c0cd11e99681d8c7bdb40c073120b2c0912b` — `feat: capture declared signer identities in OJR section 5`. GitHub CI [52728463705](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463705) — success: Python 3.11/3.12/3.13 и Browser E2E; Pages deploy [52728463660](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463660) — success. Локально: 218 тестов OK (2 ожидаемо пропущены), Browser E2E — 190 PASS; Python compile, `node --check static/app.js` и `git diff --check` — PASS. В CI осталось только предупреждение о переводе `actions/checkout@v4` и `actions/setup-python@v5` с Node.js 20 на Node.js 24; все jobs зелёные.
 
 В предыдущем инкременте `b9715c48a471bdfc7d58bd495d479bf1ee5704df` завершена необязательная связь раздела 3 с карточкой представителя. CI [52713450764](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450764) и Pages [52713450691](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450691) прошли успешно. Более ранний коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` добавил миграцию 16 и также проходил CI/Pages. В предыдущих запусках встречались не блокирующие предупреждения о переводе actions с Node.js 20 на Node.js 24.
 
@@ -34,9 +34,9 @@
 
 ## 2. Состояние репозитория и проверка
 
-Последняя проверенная функциональная база на `main` — `dbdf809679fab6c791ef06da88060cd1b752c4c4`. Она добавляет миграцию 17 с постоянным внутренним UUIDv4 карточки АОСР/АООК и сохраняет этот UUID snapshot в новых записях раздела 5; документационная синхронизация handoff/roadmap следует отдельным коммитом.
+Последняя проверенная функциональная база на `main` — `54d3c0cd11e99681d8c7bdb40c073120b2c0912b`. Она включает миграцию 17 с постоянным внутренним UUIDv4 карточки АОСР/АООК и первый ограниченный срез Section 5: отдельные заявленные внешние GUID участников с источником/статусом и неизменяемый per-signer snapshot новых записей. Дополнительная схема БД не требуется; поля хранятся в существующем `participants_json`.
 
-CI для `dbdf809`: [52720866284](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52720866284) — success по четырём jobs: Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52720866093](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52720866093) — success. Локальные проверки: полный unittest — 218 OK (2 skipped), Browser E2E — 186 PASS, Python compile, `node --check static/app.js` и `git diff --check` — PASS.
+CI для `54d3c0c`: [52728463705](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463705) — success по четырём jobs: Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52728463660](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463660) — success. Локальные проверки: полный unittest — 218 OK (2 skipped), Browser E2E — 190 PASS, Python compile, `node --check static/app.js` и `git diff --check` — PASS. Неблокирующее предупреждение Actions: `actions/checkout@v4` и `actions/setup-python@v5` переводятся с Node.js 20 на 24.
 
 В предыдущих коммитах были промежуточные CI failures. Они исправлены последующими изменениями. Ориентироваться на HEAD и актуальный run, а не объявлять старые ошибки текущими.
 
@@ -217,6 +217,14 @@ UI:
 - Browser E2E: создание журнала и добавление/просмотр записи о выполнении работ;
 - миграция включена в тест схемы;
 - полный CI run 52556806546 прошёл полностью для коммита 760b348; CI для документационного коммита 937359e также прошёл полностью в run 52557491275.
+
+#### Ограниченный срез Section 5 — заявленная внешняя идентичность участника (commit `54d3c0c`)
+
+- Карточки АОСР/АООК отдельно хранят `external_person_id`, `external_person_id_source` и серверный `external_person_id_status`. GUID приводится к lowercase и проверяется по `bt:GUID`; при GUID обязателен текстовый источник до 500 символов, источник без GUID запрещён. Допустимы только `declared_not_verified` и `not_provided`; клиентский `verified` отклоняется.
+- Новые Section 5 записи получают `executive_document_signers_identity_snapshot` с ФИО, должностью, организацией, заявленным GUID, источником и статусом каждого участника. Он не выводится из общей строки `signers`, не меняется при последующей редакции карточки и не backfill-ит исторические payload.
+- Формы АОСР/АООК, интерфейс списка и печатная форма показывают структурированные значения и непроверенное состояние; JSON-объект не должен отображаться как `[object Object]`.
+- `signatureIsPresent` не добавлен и не выводится из `confirmed_signed`, файла оригинала, `signers` или статуса карточки. Срез не подтверждает личность, источник, полномочия или факт подписи; XML-модель/генерация и XML-соответствие не реализованы.
+- Тест `test_construction_journal_working_registry_roles_idempotency_and_immutable_entries` покрывает валидацию, canonicalization, неизменяемость snapshot и печатный HTML; `tests/browser_check.py` проверяет round-trip GUID/source в формах АОСР/АООК и Section 5 UI. Финальные прогоны/CI перечислены в начале этого handoff и в roadmap.
 
 **Важно: общий журнал пока НЕ является полноценным электронным XML-журналом по приказу №1026/пр.** Официальные XSD C13.4 версии 4.0 получены, зафиксированы контрольными суммами и компилируются офлайн. Пока нет XSD-валидируемой генерации конкретного журнала, реализации подписания УКЭП/УНЭП по применимым правилам, подтверждённой идентификации уполномоченных лиц, регистрационной записи органа надзора, полного lifecycle/архива и полной реализации разделов. Не заявлять соответствие приказу или юридическую значимость электронной формы на основании текущего рабочего реестра.
 
