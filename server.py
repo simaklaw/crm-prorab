@@ -30,6 +30,8 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+import urllib.error
+import urllib.request
 
 from db import connect as _connect_db
 from stock_cost import issue_cost_split, allocate_return_cost, replay_cost_events
@@ -1935,6 +1937,29 @@ def pdfjs_static_file(h, conn, name):
         ".wasm": "application/wasm", ".ttf": "font/ttf",
         ".pfb": "application/octet-stream", ".bcmap": "application/octet-stream",
         ".txt": "text/plain",
+    }
+    data = path.read_bytes()
+    h.send_response(200)
+    h.send_header("Content-Type", content_types.get(path.suffix, "application/octet-stream"))
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
+
+
+@route("GET", r"/static/ocr/(?P<name>[A-Za-z0-9_.\-/]+)")
+def ocr_static_file(h, conn, name):
+    root = (STATIC_DIR / "ocr").resolve()
+    path = (root / name).resolve()
+    if not path.is_file() or not path.is_relative_to(root):
+        raise ApiError(404, "Файл не найден")
+    content_types = {
+        ".js": "text/javascript; charset=utf-8",
+        ".wasm": "application/wasm",
+        ".gz": "application/gzip",
+        ".txt": "text/plain; charset=utf-8",
+        ".md": "text/markdown; charset=utf-8",
     }
     data = path.read_bytes()
     h.send_response(200)
@@ -7500,6 +7525,81 @@ def edit_company(h, conn):
                   f"Компания «{name}», ИНН {inn or '—'}, заказчик {customer or '—'}")
     h.send_json({"ok": True, "company": {"id": current["id"], "name": name, "inn": inn,
                                           "customer_name": customer}})
+
+
+_DADATA_PARTY_URL = "https://suggestions.dadata.ru/suggestions/api/4_1/rs/suggest/party"
+
+
+@route("GET", r"/api/integrations/dadata/status")
+def dadata_status(h, conn):
+    h.require_user(conn, "owner")
+    h.send_json({"configured": bool(os.environ.get("DADATA_API_TOKEN", "").strip())})
+
+
+@route("POST", r"/api/integrations/dadata/party-suggest")
+def dadata_suggest_party(h, conn):
+    h.require_user(conn, "owner")
+    token = os.environ.get("DADATA_API_TOKEN", "").strip()
+    if not token:
+        raise ApiError(503, "Поиск DaData не настроен на сервере (DADATA_API_TOKEN отсутствует)")
+    body = h.json_body()
+    if not isinstance(body, dict):
+        raise ApiError(400, "Ожидается JSON-объект с поисковой строкой")
+    raw_query = body.get("query")
+    if not isinstance(raw_query, str):
+        raise ApiError(400, "Укажите поисковую строку")
+    query = raw_query.strip()
+    if len(query) < 2 or len(query) > 300 or any(ord(char) < 32 for char in query):
+        raise ApiError(400, "Поисковая строка должна содержать 2–300 символов без управляющих знаков")
+
+    payload = json.dumps({"query": query, "count": 5}, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        _DADATA_PARTY_URL,
+        data=payload,
+        headers={
+            "Authorization": f"Token {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            raw_response = response.read(262145)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            raise ApiError(429, "DaData ограничила частоту запросов. Повторите позже") from exc
+        if exc.code in (401, 403):
+            raise ApiError(502, "DaData отклонила ключ или доступ. Проверьте DADATA_API_TOKEN") from exc
+        raise ApiError(502, f"DaData вернула ошибку HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise ApiError(502, "Не удалось связаться с DaData. Проверьте сеть и повторите позже") from exc
+
+    if len(raw_response) > 262144:
+        raise ApiError(502, "Ответ DaData превысил допустимый размер")
+    try:
+        upstream = json.loads(raw_response.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ApiError(502, "DaData вернула некорректный ответ") from exc
+    records = upstream.get("suggestions") if isinstance(upstream, dict) else None
+    if not isinstance(records, list):
+        raise ApiError(502, "DaData вернула неожиданный формат ответа")
+
+    suggestions = []
+    for record in records[:5]:
+        if not isinstance(record, dict):
+            continue
+        data = record.get("data")
+        data = data if isinstance(data, dict) else {}
+        names = data.get("name")
+        names = names if isinstance(names, dict) else {}
+        value = str(record.get("value") or "").strip()[:1000]
+        company_name = str(names.get("short_with_opf") or names.get("full_with_opf") or value).strip()[:500]
+        raw_inn = str(data.get("inn") or "").strip()
+        inn = raw_inn if raw_inn.isdigit() and len(raw_inn) in (10, 12) else ""
+        if value or company_name or inn:
+            suggestions.append({"value": value, "name": company_name, "inn": inn})
+    h.send_json({"suggestions": suggestions})
 
 
 @route("GET", r"/api/audit")

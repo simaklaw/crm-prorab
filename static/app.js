@@ -1,4 +1,4 @@
-/* СтройCRM — клиент. Внешние ресурсы не загружаются; PDF.js хранится локально. */
+/* СтройCRM — клиент. PDF.js и OCR локальны; DaData вызывается только по явному запросу владельца. */
 "use strict";
 
 const state = {
@@ -12,6 +12,7 @@ const app = document.getElementById("app");
 const modalRoot = document.getElementById("modal-root");
 let modalReturnFocus = null;
 let pdfViewerCleanup = null;
+let ocrWorkerCleanup = null;
 
 /* ---------- утилиты ---------- */
 
@@ -124,6 +125,11 @@ function closeModal() {
   if (pdfViewerCleanup) {
     const cleanup = pdfViewerCleanup;
     pdfViewerCleanup = null;
+    cleanup();
+  }
+  if (ocrWorkerCleanup) {
+    const cleanup = ocrWorkerCleanup;
+    ocrWorkerCleanup = null;
     cleanup();
   }
   modalRoot.innerHTML = "";
@@ -4389,9 +4395,13 @@ function setupVoice(form) {
 /* ---------- владелец: компания и команда ---------- */
 
 async function renderCompany() {
-  const [meData, teamData] = await Promise.all([api("/api/me"), api("/api/team")]);
+  const [meData, teamData, dadataData] = await Promise.all([
+    api("/api/me"), api("/api/team"),
+    api("/api/integrations/dadata/status").catch(() => ({ configured: false })),
+  ]);
   const c = meData.company || {};
   const users = teamData.users || [];
+  const dadataConfigured = Boolean(dadataData.configured);
   const userRow = u => `
     <div class="card doc-row">
       <div>
@@ -4419,6 +4429,19 @@ async function renderCompany() {
         <div class="actions"><button class="btn btn-primary" type="submit">Сохранить реквизиты</button></div>
       </form>
     </div>
+    <div class="card dadata-card" id="dadata-lookup-card">
+      <h2 style="margin-top:0">Подсказка реквизитов из DaData</h2>
+      <p class="muted small">Поиск выполняется только после нажатия. В DaData уйдёт ровно строка из поля ниже — ничего не отправляется при вводе. Выбранное название и ИНН попадут в форму выше, но сохранятся только после ручного нажатия «Сохранить реквизиты».</p>
+      <label>Название организации или ИНН
+        <input id="dadata-query" maxlength="300" autocomplete="off" value="${esc(c.inn || c.name || "")}" ${dadataConfigured ? "" : "disabled"}>
+      </label>
+      <p id="dadata-query-preview" class="small muted" aria-live="polite"></p>
+      <div class="actions"><button class="btn btn-ghost" type="button" id="dadata-search" ${dadataConfigured ? "" : "disabled"}>Найти варианты в DaData</button></div>
+      <p id="dadata-status" class="small ${dadataConfigured ? "muted" : "warn-text"}" role="status" aria-live="polite">${dadataConfigured
+        ? "Интеграция настроена. Запрос уйдёт только при явном нажатии на кнопку поиска."
+        : "Поиск недоступен: на сервере не настроен DADATA_API_TOKEN. Внешние запросы не выполняются."}</p>
+      <div id="dadata-results" aria-live="polite"></div>
+    </div>
     <div class="toolbar-row"><h2 style="margin:0">Команда</h2>
       <button class="btn btn-primary btn-sm" id="new-user">+ Добавить сотрудника</button></div>
     <div class="card">
@@ -4441,6 +4464,62 @@ async function renderCompany() {
     } catch (err) {
       busy(btn, false);
       setBanner(document.getElementById("comp-err").parentElement, err.message + " Введённые поля сохранены.");
+    }
+  };
+  const dadataQuery = document.getElementById("dadata-query");
+  const dadataSearch = document.getElementById("dadata-search");
+  const dadataPreview = document.getElementById("dadata-query-preview");
+  const dadataStatus = document.getElementById("dadata-status");
+  const dadataResults = document.getElementById("dadata-results");
+  const updateDadataPreview = () => {
+    const query = dadataQuery.value.trim();
+    dadataPreview.textContent = query
+      ? `При нажатии в DaData будет отправлено только: «${query}»`
+      : "Введите название или ИНН; до нажатия запрос не отправляется.";
+    dadataSearch.disabled = !dadataConfigured || query.length < 2 || query.length > 300;
+    dadataResults.innerHTML = "";
+  };
+  updateDadataPreview();
+  dadataQuery.addEventListener("input", updateDadataPreview);
+  dadataSearch.onclick = async () => {
+    const query = dadataQuery.value.trim();
+    if (!dadataConfigured || query.length < 2 || query.length > 300) return;
+    dadataQuery.disabled = true;
+    busy(dadataSearch, true, "Ищем…");
+    dadataStatus.textContent = `Отправляем в DaData только запрос: «${query}»`;
+    dadataResults.innerHTML = "";
+    try {
+      const result = await api("/api/integrations/dadata/party-suggest", {
+        method: "POST", body: { query },
+      });
+      const suggestions = result.suggestions || [];
+      if (!suggestions.length) {
+        dadataStatus.textContent = "Подсказок не найдено. Проверьте запрос или введите реквизиты вручную.";
+        return;
+      }
+      dadataStatus.textContent = `Найдено вариантов: ${suggestions.length}. Выберите подходящий — данные не будут сохранены автоматически.`;
+      dadataResults.innerHTML = `<div class="dadata-results">${suggestions.map((item, index) => `
+        <div class="dadata-result">
+          <div><b>${esc(item.name || item.value || "Организация")}</b>
+            <div class="muted small">ИНН: ${esc(item.inn || "не указан")}</div></div>
+          <button class="btn btn-ghost btn-sm" type="button" data-dadata-choice="${index}">Подставить в форму</button>
+        </div>`).join("")}</div>`;
+      dadataResults.querySelectorAll("[data-dadata-choice]").forEach(button => {
+        button.onclick = () => {
+          const item = suggestions[Number(button.dataset.dadataChoice)];
+          if (!item) return;
+          cf.elements.name.value = item.name || item.value || "";
+          if (item.inn) cf.elements.inn.value = item.inn;
+          toast("Подсказка подставлена. Проверьте реквизиты и сохраните форму вручную.");
+          cf.elements.name.focus();
+        };
+      });
+    } catch (err) {
+      dadataStatus.textContent = `${err.message} Можно ввести реквизиты вручную.`;
+    } finally {
+      busy(dadataSearch, false);
+      dadataQuery.disabled = !dadataConfigured;
+      dadataSearch.disabled = !dadataConfigured || dadataQuery.value.trim().length < 2;
     }
   };
   document.getElementById("new-user").onclick = openNewUserModal;
@@ -4625,6 +4704,8 @@ async function renderPlansTab(body, data) {
         ${f.name.toLowerCase().endsWith(".pdf")
           ? `<button class="btn btn-ghost btn-sm" type="button" data-pdf-preview="${f.id}">Просмотр PDF</button>`
           : `<a class="btn btn-ghost btn-sm" href="/api/files/${f.id}" target="_blank" rel="noopener">Открыть</a>`}
+        ${/\.(pdf|png|jpe?g|webp)$/i.test(f.name)
+          ? `<button class="btn btn-ghost btn-sm" type="button" data-ocr-id="${f.id}">Извлечь текст (OCR)</button>` : ""}
         ${state.me?.role === "owner" ? `<button class="btn btn-bad btn-sm" data-del-file="${f.id}">Удалить</button>` : ""}
       </div>
     </div>`;
@@ -4656,6 +4737,10 @@ async function renderPlansTab(body, data) {
   body.querySelectorAll("[data-pdf-preview]").forEach(b => b.onclick = () => {
     const file = docs.find(f => f.id === Number(b.dataset.pdfPreview));
     if (file) openPdfViewer(file);
+  });
+  body.querySelectorAll("[data-ocr-id]").forEach(b => b.onclick = () => {
+    const file = files.find(f => f.id === Number(b.dataset.ocrId));
+    if (file) openOcrDraft(file);
   });
   body.querySelectorAll("a[href^='/api/files/']").forEach(a => {
     const f = files.find(x => `/api/files/${x.id}` === a.getAttribute("href"));
@@ -4776,6 +4861,217 @@ async function openPdfViewer(file) {
     errorBox.textContent = `Не удалось открыть PDF: ${err?.message || "ошибка чтения файла"}`;
     errorBox.classList.remove("hidden");
   }
+}
+
+async function openOcrDraft(file) {
+  const dialog = openModal(`
+    <h2 id="ocr-title">Черновое распознавание текста</h2>
+    <p class="muted small">Файл обрабатывается локально в этом браузере. Для PDF распознаются первые 10 страниц, последовательно; изображения уменьшаются до 2200 px по длинной стороне. Результат может содержать ошибки: проверьте и исправьте его вручную. OCR ничего не меняет в реквизитах, смете, финансах или документах.</p>
+    <p id="ocr-status" class="small" role="status" aria-live="polite">Подготавливаем локальный OCR…</p>
+    <progress id="ocr-progress" class="ocr-progress" max="100" value="0" aria-label="Ход распознавания"></progress>
+    <div id="ocr-warning" class="banner banner-warn hidden" role="status"></div>
+    <label>Текстовый черновик — проверьте и исправьте вручную
+      <textarea id="ocr-text-output" rows="12" spellcheck="true" disabled></textarea>
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="ocr-copy" disabled>Скопировать текст</button>
+      <button type="button" class="btn btn-primary" id="ocr-close">Закрыть</button>
+    </div>`);
+  dialog.classList.add("ocr-modal");
+  const status = dialog.querySelector("#ocr-status");
+  const progress = dialog.querySelector("#ocr-progress");
+  const warning = dialog.querySelector("#ocr-warning");
+  const output = dialog.querySelector("#ocr-text-output");
+  const copyButton = dialog.querySelector("#ocr-copy");
+  dialog.querySelector("#ocr-title").textContent = `OCR — ${file.name}`;
+  dialog.querySelector("#ocr-close").onclick = closeModal;
+
+  let disposed = false;
+  let worker = null;
+  let pdfLoadingTask = null;
+  let pdfDocument = null;
+  let renderTask = null;
+  let pageCount = 1;
+  let currentPage = 1;
+  const terminateWorker = () => {
+    if (worker) {
+      const activeWorker = worker;
+      worker = null;
+      Promise.resolve(activeWorker.terminate()).catch(() => {});
+    }
+  };
+  ocrWorkerCleanup = () => {
+    disposed = true;
+    if (renderTask) {
+      try { renderTask.cancel(); } catch { /* render завершился одновременно с закрытием */ }
+    }
+    if (pdfLoadingTask) {
+      const task = pdfLoadingTask;
+      pdfLoadingTask = null;
+      Promise.resolve(task.destroy()).catch(() => {});
+    } else if (pdfDocument) {
+      const document = pdfDocument;
+      pdfDocument = null;
+      Promise.resolve(document.destroy()).catch(() => {});
+    }
+    terminateWorker();
+  };
+
+  const setStatus = text => { if (!disposed) status.textContent = text; };
+  const drawImageCanvas = async (bytes, mime) => {
+    const blob = new Blob([bytes], { type: mime || "image/jpeg" });
+    let image, closeImage = () => {};
+    if (typeof createImageBitmap === "function") {
+      image = await createImageBitmap(blob);
+      closeImage = () => image.close();
+    } else {
+      const url = URL.createObjectURL(blob);
+      image = new Image();
+      try {
+        await new Promise((resolve, reject) => {
+          image.onload = resolve;
+          image.onerror = () => reject(new Error("Не удалось прочитать изображение"));
+          image.src = url;
+        });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    const scale = Math.min(1, 2200 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.getContext("2d", { alpha: false }).drawImage(image, 0, 0, canvas.width, canvas.height);
+    closeImage();
+    return canvas;
+  };
+
+  try {
+    setStatus("Загружаем файл и локальный движок OCR…");
+    const response = await fetch(`/api/files/${Number(file.id)}`);
+    if (!response.ok) throw new Error("Не удалось прочитать файл объекта");
+    const fileBuffer = await response.arrayBuffer();
+    if (disposed) return;
+    if (!fileBuffer.byteLength || fileBuffer.byteLength > 25 * 1024 * 1024) {
+      throw new Error("Размер файла превышает допустимый предел 25 МБ");
+    }
+    const isPdf = file.name.toLowerCase().endsWith(".pdf");
+    if (isPdf) {
+      const pdfjs = await import("/static/pdfjs/pdf.min.mjs");
+      if (disposed) return;
+      pdfjs.GlobalWorkerOptions.workerSrc = "/static/pdfjs/pdf.worker.min.mjs";
+      pdfLoadingTask = pdfjs.getDocument({
+        data: new Uint8Array(fileBuffer), cMapUrl: "/static/pdfjs/cmaps/", cMapPacked: true,
+        standardFontDataUrl: "/static/pdfjs/standard_fonts/", wasmUrl: "/static/pdfjs/wasm/",
+        isEvalSupported: false,
+      });
+      pdfDocument = await pdfLoadingTask.promise;
+      if (disposed) return;
+      pageCount = Math.min(pdfDocument.numPages, 10);
+      if (pdfDocument.numPages > pageCount) {
+        warning.textContent = `В документе ${pdfDocument.numPages} страниц. Для экономии памяти будут обработаны только первые ${pageCount}.`;
+        warning.classList.remove("hidden");
+      }
+    }
+    if (disposed) return;
+    const module = await import("/static/ocr/tesseract.esm.min.js");
+    const tesseract = module.default || module;
+    worker = await tesseract.createWorker("rus", 1, {
+      workerPath: "/static/ocr/worker.min.js",
+      corePath: "/static/ocr/core",
+      langPath: "/static/ocr/lang",
+      gzip: true,
+      workerBlobURL: false,
+      logger: message => {
+        if (disposed) return;
+        const phase = Number(message.progress) || 0;
+        const percent = Math.round(((currentPage - 1 + phase) / pageCount) * 100);
+        progress.value = Math.max(0, Math.min(100, percent));
+        setStatus(`${message.status || "Обработка"}${pageCount > 1 ? ` · страница ${currentPage} из ${pageCount}` : ""}`);
+      },
+    });
+    if (disposed) { terminateWorker(); return; }
+    const recognized = [];
+    const recognizeCanvas = async (canvas, pageNumber) => {
+      currentPage = pageNumber;
+      setStatus(`Распознаём ${isPdf ? `страницу ${currentPage} из ${pageCount}` : "изображение"}…`);
+      let result;
+      try {
+        result = await worker.recognize(canvas);
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      const text = String(result?.data?.text || "").trim();
+      recognized.push(isPdf ? `Страница ${pageNumber}\n${text}` : text);
+      output.value = recognized.filter(Boolean).join("\n\n");
+      progress.value = Math.round((pageNumber / pageCount) * 100);
+    };
+    if (isPdf) {
+      for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+        if (disposed) return;
+        setStatus(`Подготавливаем страницу ${pageNumber} из ${pageCount}…`);
+        const page = await pdfDocument.getPage(pageNumber);
+        const base = page.getViewport({ scale: 1 });
+        const scale = Math.min(2.5, 2200 / Math.max(base.width, base.height));
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.ceil(viewport.width));
+        canvas.height = Math.max(1, Math.ceil(viewport.height));
+        try {
+          renderTask = page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport });
+          await renderTask.promise;
+          renderTask = null;
+          if (!disposed) await recognizeCanvas(canvas, pageNumber);
+        } finally {
+          renderTask = null;
+          canvas.width = 0;
+          canvas.height = 0;
+          page.cleanup();
+        }
+      }
+    } else {
+      const canvas = await drawImageCanvas(fileBuffer, response.headers.get("Content-Type"));
+      if (disposed) return;
+      await recognizeCanvas(canvas, 1);
+    }
+    if (disposed) return;
+    output.disabled = false;
+    copyButton.disabled = !output.value.trim();
+    status.textContent = output.value.trim()
+      ? "Черновик готов. Проверьте распознанные буквы, цифры, ИНН и суммы вручную."
+      : "Текст не распознан. Проверьте качество изображения или введите текст вручную.";
+    progress.value = 100;
+    if (pdfLoadingTask) {
+      const task = pdfLoadingTask;
+      pdfLoadingTask = null;
+      Promise.resolve(task.destroy()).catch(() => {});
+      pdfDocument = null;
+    }
+  } catch (err) {
+    if (!disposed) {
+      status.textContent = `Не удалось выполнить OCR: ${err?.message || "ошибка обработки"}`;
+      warning.textContent = "Файл не отправлялся стороннему OCR-сервису. Можно открыть его обычным способом и ввести данные вручную.";
+      warning.classList.remove("hidden");
+      output.disabled = false;
+    }
+  } finally {
+    terminateWorker();
+    if (!disposed) ocrWorkerCleanup = null;
+  }
+
+  output.addEventListener("input", () => { copyButton.disabled = !output.value.trim(); });
+  copyButton.onclick = async () => {
+    if (!output.value.trim()) return;
+    try {
+      await navigator.clipboard.writeText(output.value);
+      toast("Исправленный текст скопирован");
+    } catch {
+      output.focus();
+      output.select();
+      status.textContent = "Выделите текст и выберите «Копировать» в меню устройства.";
+    }
+  };
 }
 
 async function renderSnagsArea(area, data, plans) {

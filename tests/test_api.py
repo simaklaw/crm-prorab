@@ -114,6 +114,8 @@ class ScenarioTest(ServerTest):
             ("POST", "/api/reports/1/decision", {"action": "accept"}),
             ("POST", "/api/projects/1/documents", {"request_id": "x" * 12, "lines": []}),
             ("PATCH", "/api/estimate-items/1", {"price": "1"}),
+            ("GET", "/api/integrations/dadata/status", None),
+            ("POST", "/api/integrations/dadata/party-suggest", {"query": "7701234567"}),
         ]
         for method, path, body in cases:
             status, data, _ = self.req(method, path, body, cookie=f)

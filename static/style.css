@@ -1410,3 +1410,19 @@ tr:hover td { background: #fcfaf5; }
   .payment-ledger-filters { grid-template-columns: 1fr; }
   .payment-ledger-filters label:last-child { grid-column: auto; }
 }
+
+
+/* Локальный OCR и явный выбор подсказок DaData */
+.ocr-modal { max-width: 760px; }
+.ocr-progress { display: block; width: 100%; height: 12px; margin: 8px 0 14px; accent-color: var(--ok); }
+#ocr-text-output { min-height: 250px; resize: vertical; font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.dadata-card { border-left: 4px solid var(--sage); }
+.dadata-card .warn-text { color: var(--warn); }
+.dadata-results { display: grid; gap: 8px; margin-top: 12px; }
+.dadata-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-muted); }
+.dadata-result > div { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  #ocr-text-output { min-height: 200px; }
+  .dadata-result { align-items: stretch; flex-direction: column; }
+  .dadata-result .btn { width: 100%; min-height: 44px; }
+}

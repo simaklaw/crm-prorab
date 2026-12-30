@@ -1,0 +1,4 @@
+tesseract.js: 7.0.0 (npm, Apache-2.0)
+tesseract.js-core: 7.0.0 (npm, Apache-2.0; local LSTM wasm builds: relaxed SIMD, SIMD, scalar fallback)
+Russian OCR model: tessdata_fast rus.traineddata at commit 88169441a5a6de8aa40939d709b3db1ab4270774 (Apache-2.0), gzip-compressed locally
+All OCR runtime, WASM core variants, and language data are served by the CRM origin. Do not replace with CDN URLs.

@@ -44,11 +44,11 @@ def tiny_pdf():
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 140] "
         b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
-    stream = b"0 0 0 rg 20 20 80 25 re f\nBT /F1 14 Tf 20 65 Td (PDF viewer test) Tj ET\n"
+    stream = b"0 0 0 rg 20 20 80 25 re f\nBT /F1 48 Tf 120 35 Td (PDF 12345) Tj ET\n"
     objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"endstream")
     output = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = [0]
@@ -1355,6 +1355,17 @@ def main():
             expect("Гараж" in owner.locator("h1").inner_text(), "новый объект создан из интерфейса")
             shot(owner, "16-new-project")
 
+            dadata_sent = []
+            def mock_dadata_status(route):
+                route.fulfill(status=200, content_type="application/json", body='{"configured":true}')
+            def mock_dadata_suggest(route):
+                dadata_sent.append(route.request.post_data_json)
+                route.fulfill(status=200, content_type="application/json", body=(
+                    '{"suggestions":[{"value":"ООО «Выбранная»",'
+                    '"name":"ООО «Выбранная»","inn":"7709876543"}]}'
+                ))
+            owner.route("**/api/integrations/dadata/status", mock_dadata_status)
+            owner.route("**/api/integrations/dadata/party-suggest", mock_dadata_suggest)
             owner.goto(BASE + "/#/company")
             owner.wait_for_selector("#comp-form")
             expect("owner" in owner.locator("#comp-form").inner_text() or True, "экран компании открылся")
@@ -1365,6 +1376,30 @@ def main():
             owner.wait_for_selector(".toast")
             owner.wait_for_selector("#comp-form input[name=name][value*='ТестСтрой']")
             ok("реквизиты компании сохранены")
+            expect("Интеграция настроена" in owner.locator("#dadata-status").inner_text()
+                   and "7701234567" in owner.locator("#dadata-query-preview").inner_text(),
+                   "DaData показывает статус и точную строку поиска до отправки")
+            owner.fill("#dadata-query", "ООО Поиск Тест")
+            expect("ООО Поиск Тест" in owner.locator("#dadata-query-preview").inner_text()
+                   and not dadata_sent, "ввод строки не вызывает DaData автоматически")
+            owner.click("#dadata-search")
+            owner.wait_for_selector("[data-dadata-choice='0']")
+            expect(dadata_sent == [{"query": "ООО Поиск Тест"}],
+                   "по явному клику в DaData передана только видимая поисковая строка")
+            owner.click("[data-dadata-choice='0']")
+            expect(owner.locator('#comp-form input[name="name"]').input_value() == "ООО «Выбранная»"
+                   and owner.locator('#comp-form input[name="inn"]').input_value() == "7709876543",
+                   "только выбранная подсказка подставляет название и ИНН в форму")
+            saved_company = owner.evaluate("""async () => {
+                const response = await fetch('/api/me');
+                return (await response.json()).company;
+            }""")
+            expect(saved_company["name"] == "ООО «ТестСтрой»" and saved_company["inn"] == "7701234567",
+                   "выбор подсказки не сохраняет реквизиты автоматически")
+            owner.fill('#comp-form input[name="name"]', "ООО «ТестСтрой»")
+            owner.fill('#comp-form input[name="inn"]', "7701234567")
+            owner.unroute("**/api/integrations/dadata/status")
+            owner.unroute("**/api/integrations/dadata/party-suggest")
             owner.click("#new-user")
             owner.fill("#nu-form input[name=name]", "Пётр Сидоров")
             owner.fill("#nu-form input[name=username]", "petr")
@@ -1420,6 +1455,72 @@ def main():
             expect(owner.locator(".snag-pin").count() == 1, "пин дефекта виден на плане")
             shot(owner, "21-plan-snag")
 
+            # --- OCR: локальные assets, обработка изображения, редактируемый черновик ---
+            for path, content_type in (
+                ("/static/ocr/tesseract.esm.min.js", "javascript"),
+                ("/static/ocr/worker.min.js", "javascript"),
+                ("/static/ocr/core/tesseract-core-lstm.wasm.js", "javascript"),
+                ("/static/ocr/lang/rus.traineddata.gz", "gzip"),
+            ):
+                asset = owner.request.get(BASE + path)
+                expect(asset.status == 200 and content_type in asset.headers.get("content-type", ""),
+                       f"OCR asset доступен локально: {path.rsplit('/', 1)[-1]}")
+            png_data_url = owner.evaluate("""() => {
+                const canvas = document.createElement('canvas');
+                canvas.width = 1400; canvas.height = 240;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#000'; ctx.font = 'bold 92px sans-serif';
+                ctx.textBaseline = 'middle'; ctx.fillText('ДОМ 12345', 60, 120);
+                return canvas.toDataURL('image/png');
+            }""")
+            ocr_png = base64.b64decode(png_data_url.split(",", 1)[1])
+            owner.click("#upload-file-btn")
+            owner.wait_for_selector("#up-file")
+            owner.set_input_files("#up-file", {
+                "name": "ocr-sample.png", "mimeType": "image/png", "buffer": ocr_png
+            })
+            owner.click("#up-send")
+            owner.wait_for_selector(".toast")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('ocr-sample.png')")
+            ocr_row = owner.locator(".doc-row").filter(has_text="ocr-sample.png")
+            ocr_button = ocr_row.locator("[data-ocr-id]")
+            expect(ocr_button.count() == 1, "у изображения есть явное действие OCR")
+            ocr_file_id = int(ocr_button.get_attribute("data-ocr-id"))
+            external_ocr_requests = []
+            def capture_external_ocr_request(request):
+                if request.url.startswith(("http://", "https://")) and not request.url.startswith(BASE):
+                    external_ocr_requests.append(request.url)
+            owner.on("request", capture_external_ocr_request)
+            ocr_button.click()
+            owner.wait_for_selector(".ocr-modal #ocr-text-output")
+            owner.wait_for_function(
+                "() => document.querySelector('#ocr-progress')?.value === 100 "
+                "&& !document.querySelector('#ocr-text-output')?.disabled",
+                timeout=120000,
+            )
+            ocr_text = owner.locator("#ocr-text-output").input_value()
+            normalized_ocr = "".join(char for char in ocr_text.upper() if char.isalnum())
+            expect("12345" in normalized_ocr,
+                   "локальный OCR распознал тестовые цифры из изображения")
+            owner.fill("#ocr-text-output", ocr_text + "\nпроверено вручную")
+            expect("проверено вручную" in owner.locator("#ocr-text-output").input_value(),
+                   "OCR-результат можно вручную исправить до копирования")
+            owner.click("#ocr-close")
+            owner.wait_for_selector(".ocr-modal", state="detached")
+            owner.remove_listener("request", capture_external_ocr_request)
+            expect(not external_ocr_requests,
+                   "OCR использует только same-origin ресурсы и не отправляет файл внешнему сервису")
+            removed = owner.evaluate("""async fileId => {
+                const response = await fetch(`/api/files/${fileId}`, {method: 'DELETE'});
+                return response.status;
+            }""", ocr_file_id)
+            expect(removed == 200, "временный OCR E2E-файл очищен после проверки")
+            owner.goto(BASE + "/#/project/1")
+            owner.wait_for_selector("[data-tab='plans']")
+            owner.click("[data-tab='plans']")
+            owner.wait_for_selector("#upload-file-btn")
+
             # --- PDF.js: локальные assets и встроенный мобильный viewer ---
             pdf_asset = owner.request.get(BASE + "/static/pdfjs/pdf.min.mjs")
             expect(pdf_asset.status == 200 and "javascript" in pdf_asset.headers.get("content-type", ""),
@@ -1435,6 +1536,28 @@ def main():
             owner.click("#up-send")
             owner.wait_for_selector(".toast")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('viewer-test.pdf')")
+            pdf_ocr_row = owner.locator(".doc-row").filter(has_text="viewer-test.pdf")
+            pdf_ocr_button = pdf_ocr_row.locator("[data-ocr-id]")
+            expect(pdf_ocr_button.count() == 1, "у PDF есть явное действие OCR")
+            owner.on("request", capture_external_ocr_request)
+            pdf_ocr_button.click()
+            owner.wait_for_selector(".ocr-modal #ocr-text-output")
+            owner.wait_for_function(
+                "() => document.querySelector('#ocr-progress')?.value === 100 "
+                "&& !document.querySelector('#ocr-text-output')?.disabled",
+                timeout=120000,
+            )
+            pdf_ocr_text = owner.locator("#ocr-text-output").input_value()
+            normalized_pdf_ocr = "".join(char for char in pdf_ocr_text.upper() if char.isalnum())
+            pdf_ocr_check = "локальный OCR распознал тестовые цифры из отрендеренной страницы PDF"
+            if "12345" not in normalized_pdf_ocr:
+                raise AssertionError(f"FAIL: {pdf_ocr_check}; распознанный текст: {pdf_ocr_text!r}")
+            ok(pdf_ocr_check)
+            owner.click("#ocr-close")
+            owner.wait_for_selector(".ocr-modal", state="detached")
+            owner.remove_listener("request", capture_external_ocr_request)
+            expect(not external_ocr_requests,
+                   "OCR страницы PDF использует только локальные ресурсы и не отправляет документ наружу")
             owner.set_viewport_size({"width": 390, "height": 844})
             pdf_open = owner.locator(".doc-row").filter(has_text="viewer-test.pdf").locator("[data-pdf-preview]")
             expect(pdf_open.count() == 1, "список документов содержит загруженный viewer-test.pdf")
