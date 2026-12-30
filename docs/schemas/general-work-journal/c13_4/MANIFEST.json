@@ -1,0 +1,86 @@
+{
+  "schema_id": "C13.4",
+  "schema_version": "4.0",
+  "files": [
+    {
+      "path": "gsn/gsn35.xsd",
+      "sha256": "a499f2da9269ecf18ec5d7f917e558f0189c834690d99adfd608cb33a801bd38",
+      "bytes": 13869
+    },
+    {
+      "path": "idCommon/BuildingInfo.xsd",
+      "sha256": "6ceb7290dd65ec5a134e7de4613b091be7c4f5ed5fa2f5c67d4993ccb4a8c2fe",
+      "bytes": 7457
+    },
+    {
+      "path": "idJournals/GeneralWorkJournal.xsd",
+      "sha256": "eaf385b514de47ef2cd745fd506094b02fb1b489d12266be47e7e2f7e80d4cf8",
+      "bytes": 66043
+    },
+    {
+      "path": "idJournals/WorkInfo.xsd",
+      "sha256": "70d1dd41131ddcf3ffc110a4b1963e5fa8d8688a99d25345cd71a9ad8bb1c19b",
+      "bytes": 15760
+    },
+    {
+      "path": "idJournals/generalWorkJournalTitlePage.xsd",
+      "sha256": "51ce3fc5a23e2424ec66b48ae057d75a389b3974fabe9976ad48a9040ce3e530",
+      "bytes": 39843
+    },
+    {
+      "path": "participants/BuildingParticipants.xsd",
+      "sha256": "0b8942820b13933b2206f99a129c694503fbeed25dd3ecda05e8c3c13c71b6d9",
+      "bytes": 21827
+    },
+    {
+      "path": "participants/Participants.xsd",
+      "sha256": "9dbbc3469e4f4ec10de2718e3db0abdbe5b45a19da8ddd2c20f1316ac4c893bc",
+      "bytes": 8996
+    },
+    {
+      "path": "participants/idConstructionControlRepresentative.xsd",
+      "sha256": "f68a5d930c0389711b4ff90bb3621ab24d9877a44026f535f5f3ea97f260af43",
+      "bytes": 6317
+    },
+    {
+      "path": "participants/idDesignerSupervisionRepresentative.xsd",
+      "sha256": "e2d2e3a0874b69478729cc77211fc0498f73658b58ba312190257ef27f18d835",
+      "bytes": 5418
+    },
+    {
+      "path": "references/Описание XML-схемы ОЖР.docx",
+      "sha256": "45a0b495e06a2669f2d6f88ee327bf0e810e968eec2625fe88ff3e20f9ad87a2",
+      "bytes": 282782
+    },
+    {
+      "path": "references/Реестр С (23.12.2026).xlsx",
+      "sha256": "652a7e6bee187b4a3b29171b453ed90e4f5c2954268f6cf3cf18fd9a94e47c15",
+      "bytes": 36197
+    },
+    {
+      "path": "sk/sk5111.xsd",
+      "sha256": "098eb170cc547da54152f2fe03d041191f982d7ef8507a61280c30e56ab6e361",
+      "bytes": 23327
+    },
+    {
+      "path": "types/BaseDocument.xsd",
+      "sha256": "860a23bb549ce63c3dc9c1f972882c5ebb289a68e1337fe8ea2567a3c5124fa8",
+      "bytes": 1556
+    },
+    {
+      "path": "types/BaseTypes.xsd",
+      "sha256": "a7c35ca08d7073191ea6c2729d7ceadc93cfaf91b8c4afef90b8bd2cb554162e",
+      "bytes": 10741
+    },
+    {
+      "path": "types/CommonTypes.xsd",
+      "sha256": "a31f0c84ddce507de405a585ac8be8eda87fb36aaa3a1f90241bb12872e28a40",
+      "bytes": 538898
+    },
+    {
+      "path": "types/Xmldsig.xsd",
+      "sha256": "3d59a54213074c67e671a2390935d011fefac614b8ff99b2466c9464b6678fd5",
+      "bytes": 10269
+    }
+  ]
+}
