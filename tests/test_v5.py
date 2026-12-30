@@ -752,6 +752,89 @@ class V5Test(unittest.TestCase):
         self.assertEqual(participant["authority_file"]["verification"], "user_provided_not_verified")
         self.assertEqual(participant["party_role_label"], "Лицо, осуществляющее строительство")
 
+        work_payload = {
+            "conditions": "Работа в дневную смену", "work_name": "Армирование плиты",
+            "work_location": "Оси 1–2, отметка -3.200", "method": "По ППР",
+            "contractor_representative": "Иванов Иван Иванович",
+            "contractor_position": "Начальник участка",
+            "contractor_participant_id": participant["id"],
+        }
+        st, linked_work = self.owner.json("POST",
+            f"/api/construction-journals/{journal_id}/entries", {
+                "section_no": 3, "entry_date": "2026-12-02",
+                "request_id": "participant-work-" + suffix, "payload": work_payload,
+            })
+        self.assertEqual(st, 201, linked_work)
+        entry_payload = linked_work["entry"]["payload"]
+        snapshot = entry_payload["contractor_participant_snapshot"]
+        self.assertEqual(entry_payload["contractor_representative"], "Иванов Иван Иванович")
+        self.assertEqual(entry_payload["contractor_position"], "Начальник участка")
+        self.assertEqual(snapshot["id"], participant["id"])
+        self.assertEqual(snapshot["c13_4_participant_uuid"], participant["c13_4_participant_uuid"])
+        self.assertEqual(snapshot["party_role"], "construction_organization")
+        self.assertEqual(snapshot["organization_name"], body["organization_name"])
+        self.assertEqual(snapshot["name"], "Иванов Иван Иванович")
+        self.assertEqual(snapshot["authority_document"], participant["authority_document"])
+        self.assertEqual(snapshot["authority_file"]["sha256"], participant["authority_file"]["sha256"])
+        self.assertEqual(snapshot["authority_status"], "declared_not_verified")
+
+        st, free_text_work = self.owner.json("POST",
+            f"/api/construction-journals/{journal_id}/entries", {
+                "section_no": 3, "entry_date": "2026-12-02",
+                "request_id": "participant-work-free-" + suffix,
+                "payload": {**work_payload, "contractor_participant_id": None},
+            })
+        self.assertEqual(st, 201, free_text_work)
+        self.assertNotIn("contractor_participant_snapshot", free_text_work["entry"]["payload"])
+
+        for field, value, request_key in (
+            ("contractor_representative", "Петров П.П.", "participant-work-name-"),
+            ("contractor_position", "Директор", "participant-work-position-"),
+        ):
+            st, mismatch = self.owner.json("POST",
+                f"/api/construction-journals/{journal_id}/entries", {
+                    "section_no": 3, "entry_date": "2026-12-02",
+                    "request_id": request_key + suffix,
+                    "payload": {**work_payload, field: value},
+                })
+            self.assertEqual(st, 400, mismatch)
+
+        other_journal_body = {
+            "journal_number": "ОЖР-ЧУЖОЙ-" + suffix,
+            "construction_type": "construction", "start_date": "2026-12-01",
+            "request_id": "other-journal-" + suffix,
+        }
+        st, other_journal = self.owner.json(
+            "POST", "/api/projects/1/construction-journals", other_journal_body)
+        self.assertEqual(st, 201, other_journal)
+        st, other_participant = self.owner.json("POST",
+            f"/api/construction-journals/{other_journal['journal']['id']}/participants",
+            {**body, "authority_file_id": None, "request_id": "other-participant-" + suffix})
+        self.assertEqual(st, 201, other_participant)
+        st, foreign_journal_error = self.owner.json("POST",
+            f"/api/construction-journals/{journal_id}/entries", {
+                "section_no": 3, "entry_date": "2026-12-02",
+                "request_id": "foreign-participant-" + suffix,
+                "payload": {**work_payload,
+                            "contractor_participant_id": other_participant["participant"]["id"]},
+            })
+        self.assertEqual(st, 400, foreign_journal_error)
+
+        st, wrong_role = self.owner.json("POST",
+            f"/api/construction-journals/{journal_id}/participants", {
+                **body, "party_role": "developer", "authority_file_id": None,
+                "request_id": "participant-wrong-role-" + suffix,
+            })
+        self.assertEqual(st, 201, wrong_role)
+        st, wrong_role_error = self.owner.json("POST",
+            f"/api/construction-journals/{journal_id}/entries", {
+                "section_no": 3, "entry_date": "2026-12-02",
+                "request_id": "wrong-role-entry-" + suffix,
+                "payload": {**work_payload,
+                            "contractor_participant_id": wrong_role["participant"]["id"]},
+            })
+        self.assertEqual(st, 400, wrong_role_error)
+
         st, duplicate = self.owner.json(
             "POST", f"/api/construction-journals/{journal_id}/participants", body)
         self.assertEqual(st, 200, duplicate)
@@ -799,8 +882,10 @@ class V5Test(unittest.TestCase):
         st, listed = self.owner.json("GET", "/api/projects/1/construction-journals")
         self.assertEqual(st, 200, listed)
         stored = next(item for item in listed["journals"] if item["id"] == journal_id)
-        self.assertEqual(len(stored["participants"]), 1)
-        self.assertEqual(stored["participants"][0]["last_name"], "Иванов")
+        self.assertEqual(len(stored["participants"]), 2)
+        self.assertTrue(any(item["last_name"] == "Иванов" and
+                            item["party_role"] == "construction_organization"
+                            for item in stored["participants"]))
         self.assertIn("свободный текст титула",
                       stored["parties"]["construction_organization"]["authority"])
 
@@ -812,6 +897,9 @@ class V5Test(unittest.TestCase):
         self.assertIn(hashlib.sha256(proof_bytes).hexdigest(), printed)
         self.assertIn("не подтверждают подлинность", printed)
         self.assertIn(participant["c13_4_participant_uuid"], printed)
+        self.assertIn("Карточка заявленного представителя", printed)
+        self.assertIn("Статус полномочий: заявлено, CRM не проверяет", printed)
+        self.assertNotIn("[object Object]", printed)
         self.assertIn("не открывает разделы 4 и 6", printed)
 
         st, closed = self.owner.json("POST", f"/api/construction-journals/{journal_id}/close", {

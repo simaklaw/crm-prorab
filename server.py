@@ -3472,6 +3472,27 @@ def _participant_public(row):
     return item
 
 
+def _journal_participant_snapshot(row):
+    item = _participant_public(row)
+    return {
+        "id": int(item["id"]),
+        "c13_4_participant_uuid": str(item["c13_4_participant_uuid"]),
+        "party_role": str(item["party_role"]),
+        "party_role_label": str(item["party_role_label"]),
+        "organization_name": str(item["organization_name"]),
+        "name": " ".join(part for part in (
+            item.get("last_name"), item.get("first_name"), item.get("middle_name")) if part),
+        "position": str(item["position"]),
+        "inn": str(item.get("inn") or ""),
+        "ogrn": str(item.get("ogrn") or ""),
+        "authority_document": item["authority_document"],
+        "nrs_number": str(item.get("nrs_number") or ""),
+        "authority_file": item["authority_file"],
+        "authority_status": _JOURNAL_PARTICIPANT_AUTHORITY_STATUS,
+        "verification": _JOURNAL_PARTICIPANT_AUTHORITY_STATUS,
+    }
+
+
 def _clean_journal_participant(body):
     if not isinstance(body, dict):
         raise ApiError(400, "Сведения о представителе должны быть объектом")
@@ -3713,6 +3734,23 @@ def _render_construction_journal_print(data, project, title_versions):
                 continue
             details = []
             for key, value in (entry.get("payload") or {}).items():
+                if key == "contractor_participant_snapshot" and isinstance(value, dict):
+                    document = value.get("authority_document") or {}
+                    proof = value.get("authority_file") or {}
+                    participant_details = (
+                        "Карточка заявленного представителя: {} · {} · {}; UUID CRM: {}. "
+                        "Документ: {} № {} от {}. Статус полномочий: заявлено, CRM не проверяет."
+                    ).format(value.get("name") or "", value.get("organization_name") or "",
+                             value.get("position") or "", value.get("c13_4_participant_uuid") or "",
+                             document.get("name") or "", document.get("number") or "",
+                             document.get("date") or "")
+                    if proof:
+                        participant_details += " Файл: {} · SHA-256 {} (не проверен).".format(
+                            proof.get("name") or "", proof.get("sha256") or "")
+                    else:
+                        participant_details += " Файл-основание не прикреплён."
+                    details.append(f"<div><b>Связь с карточкой представителя:</b> {e(participant_details)}</div>")
+                    continue
                 text = fmt_value(value).strip()
                 if text:
                     details.append(f"<div><b>{e(field_labels.get(key, key))}:</b> {e(text)}</div>")
@@ -4293,8 +4331,8 @@ def create_construction_journal_entry(h, conn, jid):
         3: (("conditions","Условия производства работ",1500,True),("work_name","Наименование и описание работ",4000,True),
             ("work_location","Место работ: оси, отметки, этаж/участок",1500,True),("method","Методы выполнения",1500,True),
             ("materials","Материалы, изделия и конструкции",2000,False),("tests","Испытания и опробования",2000,False),
-            ("contractor_representative","ФИО представителя подрядчика",200,True),
-            ("contractor_position","Должность представителя подрядчика",200,True)),
+            ("contractor_representative","ФИО представителя подрядчика",200,False),
+            ("contractor_position","Должность представителя подрядчика",200,False)),
         5: (("document_name","Наименование исполнительного документа",300,True),("document_number","Номер документа",120,True),
             ("document_date","Дата подписания",10,True),("work_type","Вид работ",500,True),
             ("work_location","Место расположения конструкции/участка",1500,True),("signers","Должности и ФИО подписантов",1500,True)),
@@ -4303,6 +4341,39 @@ def create_construction_journal_entry(h, conn, jid):
         clean[key] = _journal_text(payload, key, label, limit, required)
         if key in ("start_date","end_date","issued_date","handover_date","document_date") and clean[key]:
             clean[key] = valid_date_str(clean[key], label)
+    if section_no == 3:
+        raw_participant_id = payload.get("contractor_participant_id")
+        if raw_participant_id in (None, ""):
+            clean["contractor_representative"] = _journal_text(
+                payload, "contractor_representative", "ФИО представителя подрядчика", 200, True)
+            clean["contractor_position"] = _journal_text(
+                payload, "contractor_position", "Должность представителя подрядчика", 200, True)
+        else:
+            if isinstance(raw_participant_id, bool):
+                raise ApiError(400, "Некорректная карточка представителя подрядчика")
+            if type(raw_participant_id) is int and raw_participant_id > 0:
+                participant_id = raw_participant_id
+            elif isinstance(raw_participant_id, str) and re.fullmatch(r"[1-9][0-9]*", raw_participant_id.strip()):
+                participant_id = int(raw_participant_id.strip())
+            else:
+                raise ApiError(400, "Некорректная карточка представителя подрядчика")
+            participant = conn.execute(
+                "SELECT * FROM construction_journal_participants WHERE id=? AND company_id=? "
+                "AND project_id=? AND journal_id=?",
+                (participant_id, user["company_id"], project["id"], journal["id"])).fetchone()
+            if not participant or participant["party_role"] != "construction_organization":
+                raise ApiError(400, "Выберите заявленного представителя лица, осуществляющего строительство, из этого журнала")
+            participant_name = " ".join(part for part in (
+                participant["last_name"], participant["first_name"], participant["middle_name"]) if part)
+            participant_position = str(participant["position"] or "").strip()
+            if (clean["contractor_representative"]
+                    and clean["contractor_representative"] != participant_name):
+                raise ApiError(400, "ФИО должно совпадать с выбранной карточкой заявленного представителя")
+            if clean["contractor_position"] and clean["contractor_position"] != participant_position:
+                raise ApiError(400, "Должность должна совпадать с выбранной карточкой заявленного представителя")
+            clean["contractor_representative"] = participant_name
+            clean["contractor_position"] = participant_position
+            clean["contractor_participant_snapshot"] = _journal_participant_snapshot(participant)
     if section_no == 2 and clean["handover_date"] < clean["issued_date"]:
         raise ApiError(400, "Дата передачи специального журнала не может быть раньше даты его выдачи")
     if section_no == 5:

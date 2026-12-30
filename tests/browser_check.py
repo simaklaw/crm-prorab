@@ -293,6 +293,44 @@ def main():
                    hashlib.sha256(authority_bytes).hexdigest() in journal_card.inner_text(),
                    "карточка представителя показывает пользовательский файл и его SHA-256")
 
+            participant_id = owner.evaluate("""async ({projectId, journalNumber}) => {
+                const response = await fetch(`/api/projects/${projectId}/construction-journals`);
+                const result = await response.json();
+                const journal = (result.journals || []).find(item => item.journal_number === journalNumber);
+                const participant = journal?.participants?.find(item =>
+                    item.party_role === 'construction_organization');
+                if (!participant) throw new Error('Карточка представителя подрядчика не найдена');
+                return participant.id;
+            }""", {"projectId": current_project_id, "journalNumber": "ОЖР-E2E-01"})
+            journal_card.locator('[data-journal-entry="3"]').click()
+            owner.wait_for_selector("#construction-journal-entry-form")
+            owner.fill('#construction-journal-entry-form input[name="entry_date"]', "2026-12-21")
+            owner.select_option('#construction-journal-entry-form select[name="contractor_participant_id"]',
+                                str(participant_id))
+            expect(owner.input_value('#construction-journal-entry-form textarea[name="contractor_representative"]')
+                   == "Иванов Иван",
+                   "выбор карточки представителя автоматически подставляет ФИО")
+            expect(owner.input_value('#construction-journal-entry-form textarea[name="contractor_position"]')
+                   == "Начальник участка" and
+                   owner.locator('#construction-journal-entry-form textarea[name="contractor_position"]')
+                   .get_attribute("readonly") is not None,
+                   "должность переносится из карточки и защищена от расхождения")
+            owner.fill('#construction-journal-entry-form textarea[name="conditions"]', "Дневная смена")
+            owner.fill('#construction-journal-entry-form textarea[name="work_name"]', "Устройство армирования E2E")
+            owner.fill('#construction-journal-entry-form textarea[name="work_location"]', "Оси 1–2")
+            owner.fill('#construction-journal-entry-form textarea[name="method"]', "По ППР")
+            owner.click('#construction-journal-entry-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('2 записей')")
+            journal_card.locator("details summary").filter(has_text="Записи журнала").click()
+            expect("Устройство армирования E2E" in journal_card.inner_text()
+                   and "Карточка заявленного представителя" in journal_card.inner_text()
+                   and "authority-e2e.pdf" in journal_card.inner_text()
+                   and hashlib.sha256(authority_bytes).hexdigest() in journal_card.inner_text()
+                   and "заявлено, CRM не проверяет" in journal_card.inner_text()
+                   and "[object Object]" not in journal_card.inner_text(),
+                   "запись раздела 3 хранит и показывает читаемый snapshot карточки без подтверждения полномочий")
+
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
             destination_project = owner.evaluate("""async () => {

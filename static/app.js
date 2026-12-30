@@ -1835,6 +1835,16 @@ function renderDocsTab(body, data) {
   });
 }
 
+function constructionJournalParticipantSnapshotMarkup(snapshot) {
+  if (!snapshot) return "";
+  const doc = snapshot.authority_document || {};
+  const file = snapshot.authority_file;
+  const evidence = file
+    ? ` · файл <a href="/api/files/${Number(file.id)}" target="_blank" rel="noopener">${esc(file.name || "документ")}</a>, SHA-256 <code>${esc(file.sha256 || "")}</code> (не проверен)`
+    : " · файл-основание не прикреплён";
+  return `<br><span class="muted small">Карточка заявленного представителя: ${esc(snapshot.name || "")} · ${esc(snapshot.organization_name || "")} · ${esc(snapshot.position || "")} · UUID CRM <code>${esc(snapshot.c13_4_participant_uuid || "")}</code>. Документ: ${esc(doc.name || "")} № ${esc(doc.number || "")} от ${fmtDate(doc.date)}${evidence}. Статус полномочий: ${esc(snapshot.authority_status || "declared_not_verified")} — CRM не проверяет.</span>`;
+}
+
 function renderConstructionJournalWorkspace(body, data) {
   const canCreate = state.me?.role === "owner" && !data.project.archived_at;
   const root = body.querySelector("#construction-journal-workspace");
@@ -1880,7 +1890,7 @@ function renderConstructionJournalWorkspace(body, data) {
               return "<div class=\"document-meta\"><b>" + esc(p.party_role_label) + "</b> · " + esc(p.organization_name) + "<br>" + esc([p.last_name, p.first_name, p.middle_name].filter(Boolean).join(" ")) + " · " + esc(p.position) + "<br>Документ: " + esc(p.authority_document?.name || "") + " № " + esc(p.authority_document?.number || "") + " от " + fmtDate(p.authority_document?.date) + (evidence ? "<br>Файл основания (не проверен): <a href=\"/api/files/" + Number(evidence.id) + "\" target=\"_blank\" rel=\"noopener\">" + esc(evidence.name) + "</a> · SHA-256 <code>" + esc(evidence.sha256) + "</code>" : "") + "<br><span class=\"muted small\">GUID записи CRM: <code>" + esc(p.c13_4_participant_uuid) + "</code>" + (p.inn ? " · ИНН " + esc(p.inn) : "") + (p.ogrn ? " · ОГРН " + esc(p.ogrn) : "") + (p.nrs_number ? " · НРС " + esc(p.nrs_number) + " (не проверен)" : "") + " · " + esc(p.authority_status) + "</span></div>";
             }).join("") + "</details>" : ""}
             <details><summary>Записи журнала</summary>
-              ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id + (e.correction_of_uuid ? " (GUID " + esc(e.correction_of_uuid) + ")" : "") : ""}<br><span class="muted small">Стабильный GUID записи CRM: <code>${esc(e.c13_4_record_uuid || "не задан")}</code></span><br>${Object.entries(e.payload || {}).filter(([,v]) => v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",contractor_representative:"Представитель подрядчика",contractor_position:"Должность представителя подрядчика",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM",signed_original_file_id:"Подписанный оригинал, файл №",signed_original_name:"Подписанный оригинал",signed_original_sha256:"SHA-256 оригинала",signed_original_size_bytes:"Размер оригинала, байт",signed_original_uploaded_at:"Оригинал загружен"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
+              ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id + (e.correction_of_uuid ? " (GUID " + esc(e.correction_of_uuid) + ")" : "") : ""}<br><span class="muted small">Стабильный GUID записи CRM: <code>${esc(e.c13_4_record_uuid || "не задан")}</code></span><br>${Object.entries(e.payload || {}).filter(([k,v]) => k !== "contractor_participant_snapshot" && v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",contractor_representative:"Представитель подрядчика",contractor_position:"Должность представителя подрядчика",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM",signed_original_file_id:"Подписанный оригинал, файл №",signed_original_name:"Подписанный оригинал",signed_original_sha256:"SHA-256 оригинала",signed_original_size_bytes:"Размер оригинала, байт",signed_original_uploaded_at:"Оригинал загружен"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${constructionJournalParticipantSnapshotMarkup(e.payload?.contractor_participant_snapshot)}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
             </details>
           </div>
           <div class="actions doc-actions">
@@ -1893,7 +1903,11 @@ function renderConstructionJournalWorkspace(body, data) {
           </div>
         </article>`).join("") : '<div class="card empty"><h3>Общий журнал пока не создан</h3><p>Создайте рабочую карточку журнала и вносите подтверждённые записи по мере выполнения работ.</p></div>';
       list.querySelectorAll("[data-journal-entry]").forEach(button => {
-        button.onclick = () => openConstructionJournalEntryModal(data, button.dataset.journalId, Number(button.dataset.journalEntry), load);
+        button.onclick = () => {
+          const journal = journals.find(item => String(item.id) === String(button.dataset.journalId));
+          openConstructionJournalEntryModal(data, button.dataset.journalId,
+            Number(button.dataset.journalEntry), load, journal?.participants || []);
+        };
       });
       list.querySelectorAll("[data-journal-participant]").forEach(button => {
         button.onclick = () => openConstructionJournalParticipantModal(data, button.dataset.journalParticipant, load);
@@ -2048,7 +2062,8 @@ function openConstructionJournalModal(data, onSuccess) {
   };
 }
 
-function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess) {
+function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess, participants = []) {
+  const contractorParticipants = (participants || []).filter(p => p.party_role === "construction_organization");
   const schemas = {
     1: {title:"Раздел 1 · Инженерно-технический персонал", fields:[["organization","Организация",true],["person_name","ФИО специалиста",true],["position","Должность",true],["work_type","Вид выполняемых работ",true],["start_date","Дата начала работы на объекте","date"],["end_date","Дата окончания работы на объекте","date"]]},
     2: {title:"Раздел 2 · Специальные журналы", fields:[["journal_name","Наименование специального журнала",true],["issued_date","Дата выдачи","date",true],["organization","Организация, ведущая журнал",true],["representative","Представитель, ведущий журнал",true],["representative_position","Должность представителя, ведущего журнал",false],["handover_date","Дата передачи заказчику","date",true],["receiver_organization","Организация получателя",true],["receiver","Получатель",true],["receiver_position","Должность получателя",false],["handover_basis","Основание передачи / реквизиты выдачи",false],["link_or_file","Ссылка на электронный журнал или файл",false]]},
@@ -2062,12 +2077,27 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
     ${sectionNo === 5 ? '<p class="muted small">Запись можно внести только по существующему исполнительному документу из реестра этого объекта. Номер и дата подписания подставятся из его карточки и должны совпасть с подписанным документом. CRM сохраняет подтверждение пользователя и ссылку на файл, но не проверяет подлинность электронной подписи или полномочия подписантов.</p>' : ""}
     <form id="construction-journal-entry-form" class="form-grid">
       <label>Дата события<input name="entry_date" type="date" required></label>
+      ${sectionNo === 3 ? `<label class="full">Карточка заявленного представителя подрядчика<select name="contractor_participant_id"><option value="">Не связывать с карточкой</option>${contractorParticipants.map(p => `<option value="${Number(p.id)}">${esc([p.last_name, p.first_name, p.middle_name].filter(Boolean).join(" "))} · ${esc(p.organization_name)} · ${esc(p.position)} · полномочия не проверены</option>`).join("")}</select><span class="muted small">Выбор переносит сведения и snapshot карточки в запись. Статус остаётся «заявлено, CRM не проверяет»; это не подтверждение полномочий.</span></label>` : ""}
       ${sectionNo === 5 ? '<label class="full">Исполнительный документ из реестра CRM<select name="executive_document_id" required><option value="">Загрузка документов…</option></select></label><label class="full">Подписанный оригинал документа (приложение из карточки документа)<select name="signed_original_file_id" required><option value="">Сначала выберите документ выше</option></select></label>' : ""}
       ${schema.fields.map(([name,label,type,required]) => `<label class="full">${label}${type === "date" ? `<input name="${name}" type="date" ${required ? "required" : ""}>` : type === "checkbox" ? `<input name="${name}" type="checkbox" ${required ? "required" : ""}>` : `<textarea name="${name}" rows="2" maxlength="4000" ${required ? "required" : ""}></textarea>`}</label>`).join("")}
       <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-entry-cancel">Отмена</button><button class="btn btn-primary" type="submit">Добавить запись</button></div>
     </form>`);
   m.querySelector("#journal-entry-cancel").onclick = closeModal;
   const form = m.querySelector("#construction-journal-entry-form");
+  if (sectionNo === 3) {
+    const participantSelect = form.elements.contractor_participant_id;
+    const representativeInput = form.elements.contractor_representative;
+    const positionInput = form.elements.contractor_position;
+    participantSelect.onchange = () => {
+      const participant = contractorParticipants.find(p => String(p.id) === String(participantSelect.value));
+      representativeInput.readOnly = Boolean(participant);
+      positionInput.readOnly = Boolean(participant);
+      if (participant) {
+        representativeInput.value = [participant.last_name, participant.first_name, participant.middle_name].filter(Boolean).join(" ");
+        positionInput.value = participant.position || "";
+      }
+    };
+  }
   if (sectionNo === 5) {
     const select = form.elements.executive_document_id;
     const originalSelect = form.elements.signed_original_file_id;
@@ -2103,6 +2133,7 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
   form.onsubmit = async event => {
     event.preventDefault(); const f = form.elements; const payload = {};
     for (const [name,,type] of schema.fields) payload[name] = type === "checkbox" ? f[name].checked : f[name].value;
+    if (sectionNo === 3) payload.contractor_participant_id = Number(f.contractor_participant_id.value || 0) || null;
     if (sectionNo === 5) {
       payload.executive_document_id = Number(f.executive_document_id.value || 0);
       payload.signed_original_file_id = Number(f.signed_original_file_id.value || 0);
