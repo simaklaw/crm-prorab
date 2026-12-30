@@ -758,6 +758,12 @@ def main():
 
             # --- прораб на телефоне 390px ---
             foreman.goto(BASE)
+            foreman.wait_for_selector("#login-form")
+            login_field_heights = foreman.locator("#login-form input").evaluate_all(
+                "elements => elements.map(el => el.getBoundingClientRect().height)"
+            )
+            expect(len(login_field_heights) == 2 and all(height >= 44 for height in login_field_heights),
+                   "поля логина и пароля имеют сенсорную высоту не менее 44px на телефоне")
             foreman.click("#demo-foreman")
             foreman.wait_for_selector("h1:has-text('Мои задачи')")
             foreman.wait_for_selector("details.foreman-stock-summary")

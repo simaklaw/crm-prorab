@@ -538,6 +538,12 @@ input:focus, select:focus, textarea:focus { outline: 3px solid rgba(233,109,77,.
     min-height: 44px;
   }
 
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    min-height: 44px;
+  }
+
   .btn-sm {
     min-height: 44px;
     padding-top: 9px;
