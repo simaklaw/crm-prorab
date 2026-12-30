@@ -126,6 +126,7 @@ class V5Test(unittest.TestCase):
         suffix = str(time.time_ns())[-10:]
         payload = {
             "doc_type": "AOSR", "request_id": "aosr-" + suffix,
+            "internal_uuid": "client-controlled-not-accepted",
             "doc_number": "АОСР-" + suffix,
             "document_date": "2026-12-29", "inspection_date": "2026-12-29",
             "work_name": "Гидроизоляция фундаментной плиты",
@@ -145,6 +146,10 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 201, created)
         document = created["document"]
         self.assertEqual(document["status"], "draft")
+        document_uuid = document["internal_uuid"]
+        self.assertEqual(str(uuid.UUID(document_uuid)), document_uuid)
+        self.assertEqual(uuid.UUID(document_uuid).version, 4)
+        self.assertNotEqual(document_uuid, payload["internal_uuid"])
         self.assertEqual(document["participants"][0]["name"], "Иванов Иван Иванович")
         self.assertEqual(document["completeness"]["total"], 9)
         self.assertIn("Файлы приложений", document["completeness"]["missing"])
@@ -155,6 +160,7 @@ class V5Test(unittest.TestCase):
             "POST", "/api/projects/1/executive-documents", payload)
         self.assertEqual(st, 200, duplicate)
         self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["document"]["internal_uuid"], document_uuid)
         changed = {**payload, "work_name": "Иное содержание"}
         st, error = self.owner.json(
             "POST", "/api/projects/1/executive-documents", changed)
@@ -167,7 +173,8 @@ class V5Test(unittest.TestCase):
 
         st, listing = self.owner.json("GET", "/api/projects/1/executive-documents")
         self.assertEqual(st, 200, listing)
-        self.assertTrue(any(x["id"] == document["id"] for x in listing["documents"]))
+        listed_document = next(x for x in listing["documents"] if x["id"] == document["id"])
+        self.assertEqual(listed_document["internal_uuid"], document_uuid)
 
         st, raw, headers = self.owner.raw(
             "GET", f"/api/executive-documents/{document['id']}/aosr.docx")
@@ -241,6 +248,7 @@ class V5Test(unittest.TestCase):
             "PUT", f"/api/executive-documents/{document['id']}", edit_payload)
         self.assertEqual(st, 200, edited)
         self.assertEqual(edited["document"]["version"], 2)
+        self.assertEqual(edited["document"]["internal_uuid"], document_uuid)
         self.assertEqual(edited["document"]["work_name"], edit_payload["work_name"])
         self.assertEqual(len(edited["document"]["attachments"]), 1)
         st, duplicate_edit = self.owner.json(
@@ -518,6 +526,8 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 201, signed_result)
         stored_payload = signed_result["entry"]["payload"]
         self.assertEqual(stored_payload["executive_document_id"], executive_document["id"])
+        self.assertEqual(stored_payload["executive_document_internal_uuid"],
+                         executive_document["internal_uuid"])
         self.assertEqual(stored_payload["executive_document_type"], "AOSR")
         self.assertEqual(stored_payload["executive_document_version"], 1)
         self.assertEqual(stored_payload["signers"], stored_payload["executive_document_signers_snapshot"])
@@ -526,6 +536,32 @@ class V5Test(unittest.TestCase):
         self.assertEqual(stored_payload["signed_original_name"], "АОСР-signed.pdf")
         self.assertEqual(stored_payload["signed_original_sha256"], signed_attachment["sha256"])
         self.assertEqual(stored_payload["signed_original_size_bytes"], len(signed_bytes))
+        st, repeated_entry = self.owner.json(
+            "POST", f"/api/construction-journals/{journal['id']}/entries", linked_entry)
+        self.assertEqual(st, 200, repeated_entry)
+        self.assertTrue(repeated_entry["idempotent"])
+        self.assertEqual(repeated_entry["entry"]["payload"], stored_payload)
+
+        # Позднее изменение карточки документа не переписывает снимок Section 5.
+        st, later_attachment = self.owner.json(
+            "POST", f"/api/executive-documents/{executive_document['id']}/attachments", {
+                "request_id": "laterattach-" + suffix,
+                "filename": "АОСР-дополнительное-приложение.pdf",
+                "content_b64": base64.b64encode(b"%PDF-1.4\nLater attachment").decode("ascii"),
+                "category": "other", "doc_number": executive_document["doc_number"],
+                "doc_date": "2026-12-04", "pages": 1})
+        self.assertEqual(st, 201, later_attachment)
+        st, journals_after_attachment = self.owner.json(
+            "GET", "/api/projects/1/construction-journals")
+        self.assertEqual(st, 200, journals_after_attachment)
+        refreshed_journal = next(x for x in journals_after_attachment["journals"]
+                                 if x["id"] == journal["id"])
+        refreshed_entry = next(x for x in refreshed_journal["entries"]
+                               if x["request_id"] == linked_entry["request_id"])
+        self.assertEqual(refreshed_entry["payload"]["executive_document_internal_uuid"],
+                         executive_document["internal_uuid"])
+        self.assertEqual(refreshed_entry["payload"]["executive_document_attachments_count"], 1)
+        self.assertEqual(refreshed_entry["payload"], stored_payload)
         foreign_file = {**linked_entry, "request_id": "execforeign-" + suffix,
                         "payload": {**linked_entry["payload"],
                                     "signed_original_file_id": signed_attachment["file_id"] + 999999}}
@@ -666,6 +702,8 @@ class V5Test(unittest.TestCase):
         printed = raw.decode("utf-8")
         self.assertIn("Рабочая форма CRM; не является электронным журналом XML", printed)
         self.assertIn("Пользователь подтвердил факт подписания; CRM не проверяла подписи и полномочия", printed)
+        self.assertIn("Внутренний UUID карточки CRM (не внешний ID C13.4)", printed)
+        self.assertIn(executive_document["internal_uuid"], printed)
         self.assertIn("Общий журнал работ № " + payload["journal_number"], printed)
         self.assertIn("Журнал сварочных работ", printed)
         self.assertIn("Армирование фундаментной плиты", printed)
@@ -1612,7 +1650,8 @@ class V5Test(unittest.TestCase):
                               (13, "normative_rate_codes"),
                               (14, "c13_4_stable_identifiers"),
                               (15, "construction_journal_participants"),
-                              (16, "journal_participant_authority_files")])
+                              (16, "journal_participant_authority_files"),
+                              (17, "executive_document_internal_uuid")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
@@ -1635,6 +1674,9 @@ class V5Test(unittest.TestCase):
                 "PRAGMA table_info(construction_journal_participants)")}
             self.assertIn("authority_file_id", participant_columns)
             self.assertIn("authority_file_snapshot_json", participant_columns)
+            executive_document_columns = {row["name"] for row in conn.execute(
+                "PRAGMA table_info(executive_documents)")}
+            self.assertIn("internal_uuid", executive_document_columns)
 
             # Стоимостной регистр пуст после миграции: историческая себестоимость
             # не реконструируется и не подставляется автоматически.
@@ -3016,6 +3058,55 @@ class V5Test(unittest.TestCase):
                     "SELECT c13_4_record_uuid FROM construction_journal_entries ORDER BY id")],
             )
             self.assertEqual(after, before)
+        finally:
+            conn.close()
+
+
+    def test_executive_document_internal_uuid_migration_backfills_stably(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.executescript("""
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+                CREATE TABLE executive_documents (
+                    id INTEGER PRIMARY KEY, doc_number TEXT NOT NULL, status TEXT NOT NULL);
+                INSERT INTO executive_documents (id, doc_number, status)
+                    VALUES (41, 'АОСР-legacy-41', 'draft'), (73, 'АООК-legacy-73', 'voided');
+            """)
+            for version in range(1, 17):
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?,?,?)",
+                    (version, f"legacy_{version}", "legacy"))
+            conn.commit()
+
+            server.apply_schema_migrations(conn)
+            rows = conn.execute(
+                "SELECT id, doc_number, status, internal_uuid FROM executive_documents ORDER BY id"
+            ).fetchall()
+            values = [row["internal_uuid"] for row in rows]
+            self.assertEqual([row["id"] for row in rows], [41, 73])
+            self.assertEqual([row["doc_number"] for row in rows], ["АОСР-legacy-41", "АООК-legacy-73"])
+            self.assertEqual([row["status"] for row in rows], ["draft", "voided"])
+            self.assertEqual(len(set(values)), 2)
+            for value in values:
+                self.assertEqual(str(uuid.UUID(value)), value)
+                self.assertEqual(uuid.UUID(value).version, 4)
+            self.assertEqual(conn.execute(
+                "SELECT name FROM schema_migrations WHERE version=17").fetchone()["name"],
+                "executive_document_internal_uuid")
+
+            server.apply_schema_migrations(conn)
+            stable_values = [row[0] for row in conn.execute(
+                "SELECT internal_uuid FROM executive_documents ORDER BY id")]
+            self.assertEqual(stable_values, values)
+            server._migration_017_executive_document_internal_uuid(conn)
+            self.assertEqual([row[0] for row in conn.execute(
+                "SELECT internal_uuid FROM executive_documents ORDER BY id")], values)
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO executive_documents (id, doc_number, status, internal_uuid) "
+                    "VALUES (99, 'duplicate', 'draft', ?)", (values[0],))
         finally:
             conn.close()
 

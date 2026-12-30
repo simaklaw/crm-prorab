@@ -1333,6 +1333,21 @@ def _migration_016_journal_participant_authority_files(conn):
                  "WHERE authority_file_id IS NOT NULL")
 
 
+def _migration_017_executive_document_internal_uuid(conn):
+    """Stable internal CRM identity; this is not an external C13.4 identifier."""
+    columns = {row["name"] for row in conn.execute(
+        "PRAGMA table_info(executive_documents)").fetchall()}
+    if "internal_uuid" not in columns:
+        conn.execute("ALTER TABLE executive_documents ADD COLUMN "
+                     "internal_uuid TEXT NOT NULL DEFAULT ''")
+    for row in conn.execute(
+            "SELECT id FROM executive_documents WHERE internal_uuid='' ").fetchall():
+        conn.execute("UPDATE executive_documents SET internal_uuid=? WHERE id=?",
+                     (str(uuid.uuid4()), row["id"]))
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_executive_documents_internal_uuid "
+                 "ON executive_documents(internal_uuid) WHERE internal_uuid<>''")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1350,6 +1365,7 @@ SCHEMA_MIGRATIONS = [
     (14, "c13_4_stable_identifiers", _migration_014_c13_4_stable_identifiers),
     (15, "construction_journal_participants", _migration_015_construction_journal_participants),
     (16, "journal_participant_authority_files", _migration_016_journal_participant_authority_files),
+    (17, "executive_document_internal_uuid", _migration_017_executive_document_internal_uuid),
 ]
 
 
@@ -3659,6 +3675,7 @@ def _render_construction_journal_print(data, project, title_versions):
         "signers": "Должности и ФИО подписантов",
         "confirmed_signed": "Пользователь подтвердил факт подписания; CRM не проверяла подписи и полномочия",
         "executive_document_id": "Документ в реестре CRM №",
+        "executive_document_internal_uuid": "Внутренний UUID карточки CRM (не внешний ID C13.4)",
         "executive_document_type": "Тип документа в реестре CRM",
         "executive_document_version": "Редакция документа в реестре CRM",
         "executive_document_signers_snapshot": "Подписанты из карточки документа CRM",
@@ -4415,6 +4432,7 @@ def create_construction_journal_entry(h, conn, jid):
         if clean["signers"] != expected_signers:
             raise ApiError(400, "Должности и ФИО подписантов должны совпадать с участниками карточки исполнительного документа")
         clean["executive_document_id"] = executive_document_id
+        clean["executive_document_internal_uuid"] = str(executive_document["internal_uuid"])
         clean["executive_document_type"] = str(executive_document["doc_type"])
         clean["executive_document_version"] = int(executive_document["version"] or 1)
         clean["signers"] = expected_signers
@@ -4587,13 +4605,14 @@ def create_executive_document(h, conn, pid):
                 raise ApiError(409, "Этот request_id уже использован для другого акта")
             h.send_json({"document": _executive_document_payload(existing), "idempotent": True})
             return
+        internal_uuid = str(uuid.uuid4())
         cur = conn.execute(
-            "INSERT INTO executive_documents (company_id, project_id, doc_type, doc_number, "
+            "INSERT INTO executive_documents (company_id, project_id, internal_uuid, doc_type, doc_number, "
             "document_date, inspection_date, work_name, work_location, project_document, "
             "materials_description, quality_documents, inspection_result, subsequent_work, "
             "participants_json, aook_data_json, request_id, request_fingerprint, created_by, created_by_name, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (user["company_id"], project["id"], doc_type, fields["doc_number"],
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], internal_uuid, doc_type, fields["doc_number"],
              fields["document_date"], fields["inspection_date"], fields["work_name"],
              fields["work_location"], fields["project_document"], fields["materials_description"],
              fields["quality_documents"], fields["inspection_result"], fields["subsequent_work"],
