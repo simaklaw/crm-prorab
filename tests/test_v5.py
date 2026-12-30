@@ -527,7 +527,8 @@ class V5Test(unittest.TestCase):
                 "document_date": executive_document["document_date"], "work_type": "Гидроизоляция",
                 "work_location": "Оси 1–2",
                 "signers": "ООО Заказчик — Директор — Петров П.П.; ООО Подрядчик — Начальник участка — Иванов И.И.",
-                "confirmed_signed": True, "executive_document_id": executive_document["id"],
+                "confirmed_signed": True, "signatureIsPresent": True,
+                "executive_document_id": executive_document["id"],
                 "confirmation_method": "otp_verified", "confirmation_actor_id": 999999,
                 "confirmation_actor_name": "Клиентская подмена",
                 "confirmation_recorded_at": "2000-01-01T00:00:00+00:00"}}
@@ -577,6 +578,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(stored_payload["confirmation_actor_name"], signed_result["entry"]["created_by_name"])
         self.assertEqual(stored_payload["confirmation_recorded_at"], signed_result["entry"]["created_at"])
         self.assertNotEqual(stored_payload["confirmation_actor_name"], "Клиентская подмена")
+        self.assertTrue(linked_entry["payload"]["signatureIsPresent"])
         self.assertNotIn("signatureIsPresent", json.dumps(stored_payload))
         st, print_html, _ = self.owner.raw(
             "GET", f"/api/construction-journals/{journal['id']}/print")
