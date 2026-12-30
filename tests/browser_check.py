@@ -346,6 +346,27 @@ def main():
             owner.fill('#construction-journal-entry-form input[name="entry_date"]', "2026-12-20")
             owner.select_option('#construction-journal-entry-form select[name="executive_document_id"]',
                                 str(aosr_document["document_id"]))
+            owner.wait_for_function("""() => {
+                const text = document.querySelector('#section5-participant-preview-content')?.innerText || '';
+                return text.includes('550e8400-e29b-41d4-a716-446655440000')
+                    && text.includes('Заявление E2E, не сверено')
+                    && text.includes('Заявлен; CRM не проверяет');
+            }""")
+            preview_text = owner.locator("#section5-participant-preview-content").inner_text()
+            expect("Иванов Иван Иванович" in preview_text
+                   and "CRM не подтверждает личность, источник или полномочия" in owner.locator(".section5-participant-preview").inner_text()
+                   and owner.locator("#section5-participant-preview-content input, #section5-participant-preview-content select, #section5-participant-preview-content textarea").count() == 0,
+                   "Section 5 показывает read-only данные выбранной карточки как заявленные и непроверенные")
+            owner.check('#construction-journal-entry-form input[name="confirmed_signed"]')
+            owner.select_option('#construction-journal-entry-form select[name="executive_document_id"]', "")
+            cleared_preview = owner.locator("#section5-participant-preview-content").inner_text()
+            expect("550e8400-e29b-41d4-a716-446655440000" not in cleared_preview
+                   and "Выберите исполнительный документ" in cleared_preview
+                   and not owner.locator('#construction-journal-entry-form input[name="confirmed_signed"]').is_checked(),
+                   "Section 5 очищает preview и ручную отметку при снятии выбора карточки")
+            owner.select_option('#construction-journal-entry-form select[name="executive_document_id"]',
+                                str(aosr_document["document_id"]))
+            owner.wait_for_function("() => document.querySelector('#section5-participant-preview-content')?.innerText.includes('Заявление E2E, не сверено')")
             owner.wait_for_function("() => [...document.querySelector('#construction-journal-entry-form select[name=\"signed_original_file_id\"]')?.options || []].some(option => option.value)")
             owner.select_option('#construction-journal-entry-form select[name="signed_original_file_id"]',
                                 str(aosr_document["file_id"]))

@@ -1417,6 +1417,28 @@ tr:hover td { background: #fcfaf5; }
   .payment-ledger-filters label:last-child { grid-column: auto; }
 }
 
+/* Заявленные участники выбранной карточки в форме Section 5 */
+.section5-participant-preview {
+  grid-column: 1 / -1; min-width: 0; margin: 6px 0; padding: 12px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-muted);
+}
+.section5-participant-preview h3 { margin: 0; color: var(--ink); font-size: 15px; }
+.section5-participant-preview > p { margin: 5px 0 9px; line-height: 1.45; }
+.section5-participant-preview-list { display: grid; gap: 8px; list-style: none; margin: 8px 0 0; padding: 0; }
+.section5-participant-preview-item {
+  min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card);
+}
+.section5-participant-preview-item h4 { margin: 0 0 7px; color: var(--ink); font-size: 14px; }
+.section5-participant-preview-item dl { display: grid; gap: 5px; margin: 0; }
+.section5-participant-preview-item dl > div { display: grid; grid-template-columns: minmax(105px, .35fr) minmax(0, 1fr); gap: 8px; }
+.section5-participant-preview-item dt { color: var(--muted); font-size: 12px; }
+.section5-participant-preview-item dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--ink); font-size: 13px; }
+.section5-participant-preview-item code { overflow-wrap: anywhere; word-break: break-all; }
+@media (max-width: 420px) {
+  .section5-participant-preview { padding: 10px; }
+  .section5-participant-preview-item dl > div { grid-template-columns: 1fr; gap: 1px; }
+}
+
 
 /* Локальный OCR и явный выбор подсказок DaData */
 .ocr-modal { max-width: 760px; }

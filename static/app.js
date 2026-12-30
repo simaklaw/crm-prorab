@@ -1904,6 +1904,39 @@ function constructionJournalSignerIdentityMarkup(signers) {
   }).join("");
 }
 
+function constructionJournalParticipantsPreviewMarkup(participants) {
+  if (!Array.isArray(participants) || !participants.length) {
+    return '<p class="muted small">В выбранной карточке участники не указаны.</p>';
+  }
+  const categoryLabels = {
+    developer: "Застройщик / технический заказчик",
+    builder: "Подрядчик",
+    builder_control: "Строительный контроль подрядчика",
+    designer: "Проектировщик",
+    subcontractor: "Фактический исполнитель"
+  };
+  return `<ul class="section5-participant-preview-list">${participants.map((person, index) => {
+    const category = categoryLabels[person.category] || person.role || person.category || "Не указана";
+    const guid = person.external_person_id
+      ? `<code>${esc(person.external_person_id)}</code>` : "Не предоставлен";
+    const source = person.external_person_id_source || "Не указан";
+    const status = person.external_person_id_status === "declared_not_verified"
+      ? "Заявлен; CRM не проверяет"
+      : person.external_person_id_status === "not_provided" ? "Не предоставлен" : "Неизвестен; не проверен";
+    return `<li class="section5-participant-preview-item">
+      <h4>${esc(person.name || `Участник ${index + 1}`)}</h4>
+      <dl>
+        <div><dt>Роль / категория</dt><dd>${esc(category)}</dd></div>
+        <div><dt>Должность</dt><dd>${esc(person.position || "Не указана")}</dd></div>
+        <div><dt>Организация</dt><dd>${esc(person.organization || "Не указана")}</dd></div>
+        <div><dt>Внешний GUID</dt><dd>${guid}</dd></div>
+        <div><dt>Заявленный источник</dt><dd>${esc(source)}</dd></div>
+        <div><dt>Состояние данных</dt><dd>${esc(status)}</dd></div>
+      </dl>
+    </li>`;
+  }).join("")}</ul>`;
+}
+
 function renderConstructionJournalWorkspace(body, data) {
   const canCreate = state.me?.role === "owner" && !data.project.archived_at;
   const root = body.querySelector("#construction-journal-workspace");
@@ -2137,7 +2170,7 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
     <form id="construction-journal-entry-form" class="form-grid">
       <label>Дата события<input name="entry_date" type="date" required></label>
       ${sectionNo === 3 ? `<label class="full">Карточка заявленного представителя подрядчика<select name="contractor_participant_id"><option value="">Не связывать с карточкой</option>${contractorParticipants.map(p => `<option value="${Number(p.id)}">${esc([p.last_name, p.first_name, p.middle_name].filter(Boolean).join(" "))} · ${esc(p.organization_name)} · ${esc(p.position)} · полномочия не проверены</option>`).join("")}</select><span class="muted small">Выбор переносит сведения и snapshot карточки в запись. Статус остаётся «заявлено, CRM не проверяет»; это не подтверждение полномочий.</span></label>` : ""}
-      ${sectionNo === 5 ? '<label class="full">Исполнительный документ из реестра CRM<select name="executive_document_id" required><option value="">Загрузка документов…</option></select></label><label class="full">Подписанный оригинал документа (приложение из карточки документа)<select name="signed_original_file_id" required><option value="">Сначала выберите документ выше</option></select></label>' : ""}
+      ${sectionNo === 5 ? `<label class="full">Исполнительный документ из реестра CRM<select name="executive_document_id" required><option value="">Загрузка документов…</option></select></label><section class="section5-participant-preview full" aria-labelledby="section5-participant-preview-title"><h3 id="section5-participant-preview-title">Участники выбранной карточки</h3><p class="muted small">Отображаются только данные выбранной карточки. CRM не подтверждает личность, источник или полномочия; факт подписания здесь не отображается.</p><div id="section5-participant-preview-content" role="status" aria-live="polite" aria-atomic="true">Выберите исполнительный документ для просмотра его участников.</div></section><label class="full">Подписанный оригинал документа (приложение из карточки документа)<select name="signed_original_file_id" required><option value="">Сначала выберите документ выше</option></select></label>` : ""}
       ${schema.fields.map(([name,label,type,required]) => `<label class="full">${label}${type === "date" ? `<input name="${name}" type="date" ${required ? "required" : ""}>` : type === "checkbox" ? `<input name="${name}" type="checkbox" ${required ? "required" : ""}>` : `<textarea name="${name}" rows="2" maxlength="4000" ${required ? "required" : ""}></textarea>`}</label>`).join("")}
       <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-entry-cancel">Отмена</button><button class="btn btn-primary" type="submit">Добавить запись</button></div>
     </form>`);
@@ -2163,6 +2196,8 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
     const numberInput = form.elements.document_number;
     const dateInput = form.elements.document_date;
     const signersInput = form.elements.signers;
+    const participantPreview = form.querySelector("#section5-participant-preview-content");
+    let selectedDocumentId = "";
     (async () => {
       try {
         const result = await api(`/api/projects/${data.project.id}/executive-documents`);
@@ -2172,13 +2207,28 @@ function openConstructionJournalEntryModal(data, journalId, sectionNo, onSuccess
           : '<option value="">Нет документов с заполненными номером и датой</option>';
         select.onchange = () => {
           const doc = docs.find(d => String(d.id) === String(select.value));
-          if (!doc) return;
+          if (!doc) {
+            form.elements.confirmed_signed.checked = false;
+            selectedDocumentId = "";
+            numberInput.value = "";
+            dateInput.value = "";
+            signersInput.value = "";
+            form.elements.document_name.value = "";
+            form.elements.work_type.value = "";
+            form.elements.work_location.value = "";
+            originalSelect.innerHTML = '<option value="">Сначала выберите документ выше</option>';
+            participantPreview.innerHTML = "Выберите исполнительный документ для просмотра его участников.";
+            return;
+          }
+          if (selectedDocumentId !== String(doc.id)) form.elements.confirmed_signed.checked = false;
+          selectedDocumentId = String(doc.id);
           numberInput.value = doc.doc_number || "";
           dateInput.value = doc.document_date || "";
           signersInput.value = (doc.participants || []).map(p => [p.organization, p.position, p.name].filter(Boolean).join(" — ")).join("; ");
           form.elements.document_name.value = doc.doc_type === "AOOK" ? "АООК" : "АОСР";
           form.elements.work_type.value = doc.work_name || "";
           form.elements.work_location.value = doc.work_location || "";
+          participantPreview.innerHTML = constructionJournalParticipantsPreviewMarkup(doc.participants || []);
           const attachments = doc.attachments || [];
           originalSelect.innerHTML = attachments.length
             ? '<option value="">Выберите подписанный оригинал…</option>' + attachments.map(a => `<option value="${a.file_id}">${esc(a.name)} · ${esc(a.category || "")}${a.doc_number ? " · " + esc(a.doc_number) : ""}</option>`).join("")
