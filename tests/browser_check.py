@@ -342,6 +342,37 @@ def main():
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('ОЖР-E2E-01')")
             journal_card = owner.locator("#construction-journal-list .document-card").filter(has_text="ОЖР-E2E-01")
+            partial_guid_url = f"**/api/projects/{current_project_id}/executive-documents"
+
+            def mock_partial_guid_response(route):
+                response = route.fetch()
+                result = response.json()
+                document = next(item for item in result["documents"]
+                                if item["doc_number"] == "АОСР-E2E-01")
+                participant = document["participants"][1]
+                participant.update({
+                    "external_person_id": "550e8400-e29b-41D4-A716",
+                    "external_person_id_source": "",
+                    "external_person_id_status": "invalid_or_incomplete",
+                })
+                route.fulfill(response=response, json=result)
+
+            owner.route(partial_guid_url, mock_partial_guid_response)
+            journal_card.locator('[data-journal-entry="5"]').click()
+            owner.wait_for_selector("#construction-journal-entry-form")
+            owner.fill('#construction-journal-entry-form input[name="entry_date"]', "2026-12-20")
+            owner.select_option('#construction-journal-entry-form select[name="executive_document_id"]',
+                                str(aosr_document["document_id"]))
+            owner.wait_for_function("""() => document.querySelector('#section5-participant-preview-content')?.innerText.includes('550e8400-e29b-41D4-A716')""")
+            partial_guid_preview = owner.locator(".section5-participant-preview-item").nth(1).inner_text()
+            expect("Внешний GUID" in partial_guid_preview
+                   and "550e8400-e29b-41D4-A716" in partial_guid_preview
+                   and "Заявленный источник" in partial_guid_preview and "Не указан" in partial_guid_preview
+                   and "Состояние данных" in partial_guid_preview and "Неизвестен; не проверен" in partial_guid_preview
+                   and "Заявлен; CRM не проверяет" not in partial_guid_preview,
+                   "Section 5 показывает усечённый GUID без источника как неизвестные, непроверенные данные")
+            owner.unroute(partial_guid_url, mock_partial_guid_response)
+            owner.keyboard.press("Escape")
             journal_card.locator('[data-journal-entry="5"]').click()
             owner.wait_for_selector("#construction-journal-entry-form")
             owner.fill('#construction-journal-entry-form input[name="entry_date"]', "2026-12-20")
@@ -352,6 +383,7 @@ def main():
                 return text.includes('550e8400-e29b-41d4-a716-446655440000')
                     && text.includes('Заявление E2E, не сверено')
                     && text.includes('Петров Пётр Петрович')
+                    && text.includes('Не предоставлен')
                     && text.includes('Заявлен; CRM не проверяет');
             }""")
             preview_text = owner.locator("#section5-participant-preview-content").inner_text()
