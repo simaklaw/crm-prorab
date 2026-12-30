@@ -1102,6 +1102,11 @@ class V5Test(unittest.TestCase):
             {"section_no": 4, "entry_date": "2026-12-02", "payload": {},
              "request_id": "section4-" + suffix})
         self.assertEqual(st, 403, error)
+        st, error = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/entries",
+            {"section_no": 6, "entry_date": "2026-12-02", "payload": {},
+             "request_id": "section6-" + suffix})
+        self.assertEqual(st, 403, error)
 
         st, listed = self.owner.json("GET", "/api/projects/1/construction-journals")
         self.assertEqual(st, 200, listed)
@@ -1829,7 +1834,8 @@ class V5Test(unittest.TestCase):
                               (14, "c13_4_stable_identifiers"),
                               (15, "construction_journal_participants"),
                               (16, "journal_participant_authority_files"),
-                              (17, "executive_document_internal_uuid")])
+                              (17, "executive_document_internal_uuid"),
+                              (18, "section6_import_storage")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
@@ -1838,7 +1844,8 @@ class V5Test(unittest.TestCase):
                           "stock_inventory_adjustments", "executive_documents",
                           "executive_document_events", "executive_document_versions",
                           "construction_object_identifier_versions",
-                          "construction_journal_participants"):
+                          "construction_journal_participants", "section6_imports",
+                          "section6_import_events"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())

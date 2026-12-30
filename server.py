@@ -1350,6 +1350,111 @@ def _migration_017_executive_document_internal_uuid(conn):
                  "ON executive_documents(internal_uuid) WHERE internal_uuid<>''")
 
 
+def _migration_018_section6_import_storage(conn):
+    """Create a disabled, scoped and append-only store for received GSN source files."""
+    statements = (
+        """CREATE TABLE IF NOT EXISTS section6_imports (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            journal_id INTEGER NOT NULL REFERENCES construction_journals(id),
+            request_id TEXT NOT NULL CHECK(length(request_id) BETWEEN 1 AND 200),
+            request_fingerprint TEXT NOT NULL
+                CHECK(length(request_fingerprint)=64 AND request_fingerprint NOT GLOB '*[^0-9a-f]*'),
+            source_filename TEXT NOT NULL CHECK(length(source_filename) BETWEEN 1 AND 200),
+            declared_mime TEXT NOT NULL DEFAULT '' CHECK(length(declared_mime)<=100),
+            detected_mime TEXT NOT NULL CHECK(length(detected_mime) BETWEEN 1 AND 100),
+            source_claim TEXT NOT NULL DEFAULT '' CHECK(length(source_claim)<=500),
+            channel_claim TEXT NOT NULL DEFAULT 'manual_upload' CHECK(channel_claim='manual_upload'),
+            size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 26214400),
+            sha256 TEXT NOT NULL
+                CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+            content BLOB NOT NULL CHECK(length(content)=size_bytes),
+            imported_by INTEGER NOT NULL REFERENCES users(id),
+            imported_by_name TEXT NOT NULL DEFAULT '' CHECK(length(imported_by_name)<=200),
+            received_at TEXT NOT NULL,
+            replacement_of_id INTEGER REFERENCES section6_imports(id),
+            UNIQUE(company_id, request_id),
+            UNIQUE(company_id, project_id, journal_id, sha256)
+        )""",
+        """CREATE TABLE IF NOT EXISTS section6_import_events (
+            id INTEGER PRIMARY KEY,
+            import_id INTEGER NOT NULL REFERENCES section6_imports(id),
+            company_id INTEGER NOT NULL REFERENCES companies(id),
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            journal_id INTEGER NOT NULL REFERENCES construction_journals(id),
+            event_type TEXT NOT NULL CHECK(event_type IN (
+                'received','duplicate_attempt','validation_result','source_review_result',
+                'signature_result','guid_link_result','replacement','retention_review')),
+            details TEXT NOT NULL DEFAULT '' CHECK(length(details)<=4000),
+            actor_id INTEGER REFERENCES users(id),
+            actor_name TEXT NOT NULL DEFAULT '' CHECK(length(actor_name)<=200),
+            created_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_section6_imports_scope "
+        "ON section6_imports(company_id, project_id, journal_id, id)",
+        "CREATE INDEX IF NOT EXISTS ix_section6_import_events_scope "
+        "ON section6_import_events(company_id, project_id, journal_id, import_id, id)",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_import_scope_insert
+            BEFORE INSERT ON section6_imports
+            WHEN NOT EXISTS (
+                SELECT 1 FROM construction_journals j
+                JOIN projects p ON p.id=j.project_id
+                WHERE j.id=NEW.journal_id AND j.company_id=NEW.company_id
+                  AND j.project_id=NEW.project_id AND j.status='active'
+                  AND p.company_id=NEW.company_id AND p.archived_at IS NULL
+            ) OR NOT EXISTS (
+                SELECT 1 FROM users u
+                WHERE u.id=NEW.imported_by AND u.company_id=NEW.company_id
+            ) OR (NEW.replacement_of_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM section6_imports prior
+                WHERE prior.id=NEW.replacement_of_id
+                  AND prior.company_id=NEW.company_id
+                  AND prior.project_id=NEW.project_id
+                  AND prior.journal_id=NEW.journal_id
+            ))
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_SCOPE_MISMATCH'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_import_event_scope_insert
+            BEFORE INSERT ON section6_import_events
+            WHEN NOT EXISTS (
+                SELECT 1 FROM section6_imports i
+                WHERE i.id=NEW.import_id AND i.company_id=NEW.company_id
+                  AND i.project_id=NEW.project_id AND i.journal_id=NEW.journal_id
+            ) OR (NEW.actor_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM users u
+                WHERE u.id=NEW.actor_id AND u.company_id=NEW.company_id
+            ))
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_EVENT_SCOPE_MISMATCH'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_imports_no_replace
+            BEFORE INSERT ON section6_imports
+            WHEN EXISTS (SELECT 1 FROM section6_imports WHERE id=NEW.id)
+              OR EXISTS (SELECT 1 FROM section6_imports
+                         WHERE company_id=NEW.company_id AND request_id=NEW.request_id)
+              OR EXISTS (SELECT 1 FROM section6_imports
+                         WHERE company_id=NEW.company_id AND project_id=NEW.project_id
+                           AND journal_id=NEW.journal_id AND sha256=NEW.sha256)
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_IMPORT_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_import_events_no_replace
+            BEFORE INSERT ON section6_import_events
+            WHEN EXISTS (SELECT 1 FROM section6_import_events WHERE id=NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_IMPORT_EVENT_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_imports_no_update
+            BEFORE UPDATE ON section6_imports
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_IMPORT_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_imports_no_delete
+            BEFORE DELETE ON section6_imports
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_IMPORT_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_import_events_no_update
+            BEFORE UPDATE ON section6_import_events
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_IMPORT_EVENT_IMMUTABLE'); END""",
+        """CREATE TRIGGER IF NOT EXISTS trg_section6_import_events_no_delete
+            BEFORE DELETE ON section6_import_events
+            BEGIN SELECT RAISE(ABORT, 'SECTION6_IMPORT_EVENT_IMMUTABLE'); END""",
+    )
+    for statement in statements:
+        conn.execute(statement)
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1368,6 +1473,7 @@ SCHEMA_MIGRATIONS = [
     (15, "construction_journal_participants", _migration_015_construction_journal_participants),
     (16, "journal_participant_authority_files", _migration_016_journal_participant_authority_files),
     (17, "executive_document_internal_uuid", _migration_017_executive_document_internal_uuid),
+    (18, "section6_import_storage", _migration_018_section6_import_storage),
 ]
 
 
@@ -1411,7 +1517,7 @@ def ensure_project_archive_triggers(conn):
         "purchase_requests", "construction_journals", "construction_journal_entries",
         "construction_journal_events", "construction_journal_title_versions",
         "construction_journal_participants",
-        "construction_object_identifier_versions",
+        "construction_object_identifier_versions", "section6_imports", "section6_import_events",
     )
     existing_tables = {row["name"] for row in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
