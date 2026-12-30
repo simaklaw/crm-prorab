@@ -118,6 +118,11 @@ def main():
             owner.goto(BASE)
             owner.click("#demo-owner")
             owner.wait_for_selector("h1:has-text('Обзор')")
+            owner_current_nav = owner.locator(".topnav .navlink[aria-current]")
+            expect(owner_current_nav.count() == 1
+                   and owner_current_nav.get_attribute("href") == "#/overview"
+                   and owner_current_nav.get_attribute("aria-current") == "page",
+                   "у владельца ровно один текущий пункт навигации с aria-current=page")
             expect(owner.evaluate("money(-50)") == "−0,50 ₽",
                    "отрицательное финансовое отклонение корректно отображается до копейки")
             expect(owner.locator(".project-card").count() == 1, "владелец видит объект «Дом»")
@@ -154,6 +159,11 @@ def main():
 
             owner.click(".project-card")
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
+            owner_project_nav = owner.locator(".topnav .navlink[aria-current]")
+            expect(owner_project_nav.count() == 1
+                   and owner_project_nav.get_attribute("href") == "#/overview"
+                   and owner_project_nav.get_attribute("aria-current") == "location",
+                   "карточка объекта остаётся в единственном текущем разделе навигации владельца")
             current_project_id = int(owner.url.split("#/project/")[1].split("/")[0])
             expect(owner.locator(".finance-group").count() == 3
                    and owner.locator(".finance-metric").count() == 9,
@@ -766,6 +776,11 @@ def main():
                    "поля логина и пароля имеют сенсорную высоту не менее 44px на телефоне")
             foreman.click("#demo-foreman")
             foreman.wait_for_selector("h1:has-text('Мои задачи')")
+            foreman_current_nav = foreman.locator(".topnav .navlink[aria-current]")
+            expect(foreman_current_nav.count() == 1
+                   and foreman_current_nav.get_attribute("href") == "#/my"
+                   and foreman_current_nav.get_attribute("aria-current") == "page",
+                   "у прораба ровно один текущий пункт навигации с aria-current=page")
             foreman.wait_for_selector("details.foreman-stock-summary")
             foreman.locator("details.foreman-stock-summary summary").click()
             expect("Для E2E-бригады" in foreman.locator("details.foreman-stock-summary").inner_text(),

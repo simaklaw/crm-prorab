@@ -189,8 +189,13 @@ function shell(content, opts = {}) {
        ["#/company", "Компания", "Компания"], ["#/journal", "Журнал действий", "Журнал"]]
     : [["#/my", "Мои задачи", "Задачи"], ["#/plans", "Чертежи объектов", "Чертежи"]];
   const current = location.hash || (u.role === "owner" ? "#/overview" : "#/my");
-  const nav = links.map(([href, label]) =>
-    `<a href="${href}" class="navlink${current === href || (href === "#/overview" && current.startsWith("#/project/")) ? " active" : ""}"><span class="navlink-icon">${navIcon(href)}</span><span>${label}</span></a>`).join("");
+  const nav = links.map(([href, label]) => {
+    const isCurrent = current === href || (href === "#/overview" && current.startsWith("#/project/"));
+    const ariaCurrent = isCurrent
+      ? ` aria-current="${current === href ? "page" : "location"}"`
+      : "";
+    return `<a href="${href}" class="navlink${isCurrent ? " active" : ""}"${ariaCurrent}><span class="navlink-icon">${navIcon(href)}</span><span>${label}</span></a>`;
+  }).join("");
   return `
   <div class="app-shell">
     <aside class="app-sidebar">
