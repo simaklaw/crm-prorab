@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 import urllib.error
 import urllib.request
 import zipfile
@@ -384,6 +385,7 @@ class V5Test(unittest.TestCase):
         journal = created["journal"]
         self.assertEqual(journal["mode"], "paper_working")
         self.assertEqual(journal["mode_label"], "Рабочий реестр / бумажная заготовка")
+        self.assertEqual(str(uuid.UUID(journal["c13_4_document_uuid"])), journal["c13_4_document_uuid"])
         self.assertEqual(journal["title_version"], 1)
         self.assertEqual(journal["status"], "active")
         st, duplicate = self.owner.json("POST", "/api/projects/1/construction-journals", payload)
@@ -416,10 +418,14 @@ class V5Test(unittest.TestCase):
             f"/api/construction-journals/{journal['id']}/entries", staff)
         self.assertEqual(st, 201, entry)
         self.assertEqual(entry["entry"]["section_no"], 1)
+        self.assertEqual(str(uuid.UUID(entry["entry"]["c13_4_record_uuid"])),
+                         entry["entry"]["c13_4_record_uuid"])
         st, duplicate_entry = self.foreman.json("POST",
             f"/api/construction-journals/{journal['id']}/entries", staff)
         self.assertEqual(st, 200, duplicate_entry)
         self.assertTrue(duplicate_entry["idempotent"])
+        self.assertEqual(duplicate_entry["entry"]["c13_4_record_uuid"],
+                         entry["entry"]["c13_4_record_uuid"])
 
         no_staff_dates = {**staff, "request_id": "staffnodate-" + suffix,
                           "payload": {k:v for k,v in staff["payload"].items() if k != "start_date"}}
@@ -547,6 +553,8 @@ class V5Test(unittest.TestCase):
         st, work_entry = self.foreman.json("POST",
             f"/api/construction-journals/{journal['id']}/entries", work)
         self.assertEqual(st, 201, work_entry)
+        self.assertEqual(str(uuid.UUID(work_entry["entry"]["c13_4_record_uuid"])),
+                         work_entry["entry"]["c13_4_record_uuid"])
         self.assertEqual(work_entry["entry"]["payload"]["contractor_representative"], "Иванов И.И.")
         self.assertEqual(work_entry["entry"]["payload"]["contractor_position"], "Начальник участка")
 
@@ -567,6 +575,8 @@ class V5Test(unittest.TestCase):
             f"/api/construction-journals/{journal['id']}/entries", correction)
         self.assertEqual(st, 201, corrected)
         self.assertEqual(corrected["entry"]["correction_of_id"], work_entry["entry"]["id"])
+        self.assertEqual(corrected["entry"]["correction_of_uuid"],
+                         work_entry["entry"]["c13_4_record_uuid"])
 
         st, refreshed = self.foreman.json("GET", "/api/projects/1/construction-journals")
         self.assertEqual(st, 200, refreshed)
@@ -671,6 +681,88 @@ class V5Test(unittest.TestCase):
                 conn.execute(
                     "UPDATE construction_journal_title_versions SET change_summary='rewrite' WHERE journal_id=?",
                     (journal["id"],))
+        finally:
+            conn.close()
+
+
+    def test_c13_4_object_identifiers_api_validation_history_and_access(self):
+        suffix = str(time.time_ns())[-10:]
+        object_id = "123e4567-e89b-42d3-a456-426614174000"
+        object_uuid = "d7f1e2a3-45b6-4c78-8d90-123456789abc"
+        path = "/api/projects/1/construction-object-identifiers"
+        st, initial = self.owner.json("GET", path)
+        self.assertEqual(st, 200, initial)
+        self.assertEqual(initial["identifiers"]["version"], 0)
+        self.assertEqual(initial["identifiers"]["permanent_object_id"], "")
+        self.assertEqual(initial["identifiers"]["permanent_object_uuid"], "")
+
+        body = {
+            "permanent_object_id": object_id,
+            "permanent_object_uuid": object_uuid,
+            "permanent_object_id_source": "Выписка об объекте, раздел 1",
+            "permanent_object_uuid_source": "Реестровая карточка ОКС, реквизит UUID",
+            "expected_version": 0,
+            "change_summary": "Внесены реквизиты из документа объекта",
+            "request_id": "objguid-" + suffix,
+        }
+        st, denied = self.foreman.json("PUT", path, body)
+        self.assertEqual(st, 403, denied)
+        invalid = {**body, "permanent_object_id": object_id.upper(),
+                   "request_id": "objguidbad-" + suffix}
+        st, error = self.owner.json("PUT", path, invalid)
+        self.assertEqual(st, 400, error)
+        missing_source = {**body, "permanent_object_id_source": "",
+                          "request_id": "objguidsrc-" + suffix}
+        st, error = self.owner.json("PUT", path, missing_source)
+        self.assertEqual(st, 400, error)
+
+        st, saved = self.owner.json("PUT", path, body)
+        self.assertEqual(st, 201, saved)
+        ids = saved["identifiers"]
+        self.assertEqual(ids["version"], 1)
+        self.assertEqual(ids["permanent_object_id"], object_id)
+        self.assertEqual(ids["permanent_object_uuid"], object_uuid)
+        self.assertNotEqual(ids["permanent_object_id"], ids["permanent_object_uuid"])
+        self.assertEqual(ids["verification"], "not_verified_by_crm")
+        self.assertEqual(len(ids["history"]), 1)
+
+        st, replay = self.owner.json("PUT", path, body)
+        self.assertEqual(st, 200, replay)
+        self.assertTrue(replay["idempotent"])
+        self.assertEqual(replay["identifiers"]["version"], 1)
+        stale = {**body, "expected_version": 0, "request_id": "objguidstale-" + suffix}
+        st, conflict = self.owner.json("PUT", path, stale)
+        self.assertEqual(st, 409, conflict)
+
+        corrected_id = "987e6543-e21b-43d2-8765-abcdef012345"
+        changed = {**body, "permanent_object_id": corrected_id,
+                   "permanent_object_id_source": "Уточняющий документ об объекте",
+                   "expected_version": 1, "change_summary": "Исправлен GUID по уточняющему документу",
+                   "request_id": "objguidchg-" + suffix}
+        st, updated = self.owner.json("PUT", path, changed)
+        self.assertEqual(st, 201, updated)
+        self.assertEqual(updated["identifiers"]["version"], 2)
+        self.assertEqual([v["version"] for v in updated["identifiers"]["history"]], [2, 1])
+        self.assertEqual(updated["identifiers"]["history"][1]["permanent_object_id"], object_id)
+
+        st, other_project = self.owner.json("POST", "/api/projects", {
+            "name": "GUID conflict project " + suffix, "address": "Test"})
+        self.assertEqual(st, 201, other_project)
+        duplicate = {**body, "permanent_object_id": corrected_id,
+                     "permanent_object_uuid": "", "permanent_object_uuid_source": "",
+                     "expected_version": 0, "request_id": "objguiddup-" + suffix}
+        st, conflict = self.owner.json(
+            "PUT", f"/api/projects/{other_project['id']}/construction-object-identifiers", duplicate)
+        self.assertEqual(st, 409, conflict)
+
+        conn = sqlite3.connect(self.db)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE construction_object_identifier_versions SET change_summary='rewrite' "
+                    "WHERE project_id=1")
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("DELETE FROM construction_object_identifier_versions WHERE project_id=1")
         finally:
             conn.close()
 
@@ -1260,14 +1352,16 @@ class V5Test(unittest.TestCase):
                               (8, "executive_documents"), (9, "executive_document_versions"),
                               (10, "aook_structured_payload"), (11, "construction_journals"),
                               (12, "construction_journal_title_versions"),
-                              (13, "normative_rate_codes")])
+                              (13, "normative_rate_codes"),
+                              (14, "c13_4_stable_identifiers")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
             for table in ("customer_advances", "customer_advance_allocations", "customer_advance_refunds",
                           "customer_advance_allocation_reversals", "stock_cost_events",
                           "stock_inventory_adjustments", "executive_documents",
-                          "executive_document_events", "executive_document_versions"):
+                          "executive_document_events", "executive_document_versions",
+                          "construction_object_identifier_versions"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
@@ -1320,7 +1414,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 13)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 14)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
@@ -2619,6 +2713,45 @@ class V5Test(unittest.TestCase):
         st, error = self.owner.json(
             "GET", "/api/projects/1/m29.xlsx?start=2026-12-31&end=2026-12-01")
         self.assertEqual(st, 400, error)
+
+
+    def test_c13_4_identifier_migration_backfills_legacy_rows_stably(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.executescript("""
+                CREATE TABLE projects (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL);
+                CREATE TABLE construction_journals (id INTEGER PRIMARY KEY);
+                CREATE TABLE construction_journal_entries (id INTEGER PRIMARY KEY);
+                INSERT INTO projects (id, company_id) VALUES (7, 1);
+                INSERT INTO construction_journals (id) VALUES (11), (12);
+                INSERT INTO construction_journal_entries (id) VALUES (21), (22);
+            """)
+            server._migration_014_c13_4_stable_identifiers(conn)
+            journal_ids = [row[0] for row in conn.execute(
+                "SELECT c13_4_document_uuid FROM construction_journals ORDER BY id")]
+            record_ids = [row[0] for row in conn.execute(
+                "SELECT c13_4_record_uuid FROM construction_journal_entries ORDER BY id")]
+            self.assertEqual(len(set(journal_ids)), 2)
+            self.assertEqual(len(set(record_ids)), 2)
+            self.assertTrue(set(journal_ids).isdisjoint(record_ids))
+            for value in journal_ids + record_ids:
+                self.assertEqual(str(uuid.UUID(value)), value)
+            project = conn.execute("SELECT * FROM projects WHERE id=7").fetchone()
+            self.assertEqual(project["c13_4_permanent_object_id"], "")
+            self.assertEqual(project["c13_4_permanent_object_uuid"], "")
+            self.assertEqual(project["c13_4_identifiers_version"], 0)
+            before = (journal_ids, record_ids)
+            server._migration_014_c13_4_stable_identifiers(conn)
+            after = (
+                [row[0] for row in conn.execute(
+                    "SELECT c13_4_document_uuid FROM construction_journals ORDER BY id")],
+                [row[0] for row in conn.execute(
+                    "SELECT c13_4_record_uuid FROM construction_journal_entries ORDER BY id")],
+            )
+            self.assertEqual(after, before)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

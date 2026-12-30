@@ -1839,7 +1839,28 @@ function renderConstructionJournalWorkspace(body, data) {
   const canCreate = state.me?.role === "owner" && !data.project.archived_at;
   const root = body.querySelector("#construction-journal-workspace");
   const list = root?.querySelector("#construction-journal-list");
+  const identifiersPanel = root?.querySelector("#construction-object-identifiers");
   if (!root || !list) return;
+  const loadIdentifiers = async () => {
+    if (!identifiersPanel) return;
+    try {
+      const response = await api(`/api/projects/${data.project.id}/construction-object-identifiers`);
+      const ids = response.identifiers;
+      const line = (label, value, source) => `<div class="document-meta"><b>${label}:</b> ${value ? `<code>${esc(value)}</code>` : "не задан"}${source ? `<br><span class="muted small">Источник: ${esc(source)}</span>` : ""}</div>`;
+      identifiersPanel.innerHTML = `
+        <div class="toolbar-row"><div><b>Идентификаторы объекта для будущих форматов C13.4</b>
+          <div class="muted small">Это отдельные поля XSD; значение из одного поля не копируется в другое и не генерируется из ID CRM.</div></div>
+          ${state.me?.role === "owner" && !data.project.archived_at ? '<button class="btn btn-ghost btn-sm" id="edit-construction-object-identifiers">Задать / изменить</button>' : ""}</div>
+        ${line("permanentObjectId", ids.permanent_object_id, ids.permanent_object_id_source)}
+        ${line("permanentObjectUUID", ids.permanent_object_uuid, ids.permanent_object_uuid_source)}
+        <p class="muted small">CRM проверяет только формат GUID и уникальность в компании. Источник и принадлежность GUID объекту не проверены; данные введены пользователем. Статус: ${esc(ids.verification)}. Версия: ${esc(ids.version)}.</p>
+        ${ids.history?.length ? `<details><summary>История реквизитов (${ids.history.length})</summary>${ids.history.map(v => `<div class="document-meta"><b>Версия ${esc(v.version)}</b> · ${fmtDate(v.created_at)} · ${esc(v.actor_name)}<br>${esc(v.change_summary)}<br><span class="muted small">permanentObjectId: ${esc(v.permanent_object_id || "не задан")} · permanentObjectUUID: ${esc(v.permanent_object_uuid || "не задан")}</span></div>`).join("")}</details>` : ""}`;
+      const edit = identifiersPanel.querySelector("#edit-construction-object-identifiers");
+      if (edit) edit.onclick = () => openConstructionObjectIdentifiersModal(data, ids, loadIdentifiers);
+    } catch (error) {
+      identifiersPanel.innerHTML = `<p class="form-error" role="alert">Не удалось загрузить идентификаторы объекта: ${esc(error.message)}</p>`;
+    }
+  };
   const load = async () => {
     try {
       const result = await api(`/api/projects/${data.project.id}/construction-journals`);
@@ -1848,12 +1869,13 @@ function renderConstructionJournalWorkspace(body, data) {
         <article class="card document-card">
           <div class="document-main">
             <div class="document-title-line"><b>Журнал № ${esc(j.journal_number)}</b>${badge(j.status === "active" ? "Ведётся" : "Закрыт", j.status === "active" ? "b-wait" : "b-part")}</div>
+            <div class="muted small">Стабильный UUID записи журнала CRM: <code>${esc(j.c13_4_document_uuid || "не задан")}</code></div>
             <div class="document-meta">${esc(({construction:"Строительство",reconstruction:"Реконструкция",capital_repair:"Капитальный ремонт"})[j.construction_type] || j.construction_type)} · начало ${fmtDate(j.start_date)}${j.end_date ? " · окончание " + fmtDate(j.end_date) : ""}</div>
             <div class="muted small">Титульные сведения: редакция ${esc(j.title_version || 1)}${j.actual_end_date ? " · фактическое окончание " + fmtDate(j.actual_end_date) : ""}${j.closed_at ? " · закрыт " + fmtDate(j.closed_at) + (j.closed_by_name ? " (" + esc(j.closed_by_name) + ")" : "") : ""}</div>
             <div class="muted small">${j.entries.length} записей · разделы: ${Object.entries(j.sections).map(([k,v]) => k + " — " + v).join(" · ") || "пока пусто"}</div>
             <div class="muted small">Режим: ${esc(j.mode_label)}. Это не XML-журнал по приказу № 1026/пр; CRM не проверяет электронные подписи или полномочия представителей.</div>
             <details><summary>Записи журнала</summary>
-              ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id : ""}<br>${Object.entries(e.payload || {}).filter(([,v]) => v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",contractor_representative:"Представитель подрядчика",contractor_position:"Должность представителя подрядчика",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM",signed_original_file_id:"Подписанный оригинал, файл №",signed_original_name:"Подписанный оригинал",signed_original_sha256:"SHA-256 оригинала",signed_original_size_bytes:"Размер оригинала, байт",signed_original_uploaded_at:"Оригинал загружен"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
+              ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id + (e.correction_of_uuid ? " (GUID " + esc(e.correction_of_uuid) + ")" : "") : ""}<br><span class="muted small">Стабильный GUID записи CRM: <code>${esc(e.c13_4_record_uuid || "не задан")}</code></span><br>${Object.entries(e.payload || {}).filter(([,v]) => v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",contractor_representative:"Представитель подрядчика",contractor_position:"Должность представителя подрядчика",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM",signed_original_file_id:"Подписанный оригинал, файл №",signed_original_name:"Подписанный оригинал",signed_original_sha256:"SHA-256 оригинала",signed_original_size_bytes:"Размер оригинала, байт",signed_original_uploaded_at:"Оригинал загружен"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
             </details>
           </div>
           <div class="actions doc-actions">
@@ -1886,7 +1908,40 @@ function renderConstructionJournalWorkspace(body, data) {
   };
   const create = root.querySelector("#create-construction-journal");
   if (create) create.onclick = () => openConstructionJournalModal(data, load);
+  loadIdentifiers();
   load();
+}
+
+function openConstructionObjectIdentifiersModal(data, identifiers, onSuccess) {
+  const m = openModal(`
+    <h2>GUID объекта капитального строительства</h2>
+    <p class="muted small">Введите значения из документа или реестра, где они присвоены объекту. permanentObjectId и permanentObjectUUID — разные поля C13.4. CRM проверит формат GUID и повторное использование в этой компании, но не подтвердит источник или принадлежность объекта.</p>
+    <form id="construction-object-identifiers-form" class="form-grid">
+      <label class="full">permanentObjectId<input name="permanent_object_id" maxlength="36" value="${esc(identifiers.permanent_object_id || "")}" placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"></label>
+      <label class="full">Источник / реквизиты permanentObjectId<input name="permanent_object_id_source" maxlength="500" value="${esc(identifiers.permanent_object_id_source || "")}" placeholder="Документ, реестровая запись или ссылка"></label>
+      <label class="full">permanentObjectUUID<input name="permanent_object_uuid" maxlength="36" value="${esc(identifiers.permanent_object_uuid || "")}" placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"></label>
+      <label class="full">Источник / реквизиты permanentObjectUUID<input name="permanent_object_uuid_source" maxlength="500" value="${esc(identifiers.permanent_object_uuid_source || "")}" placeholder="Документ, реестровая запись или ссылка"></label>
+      <label class="full">Основание изменения<input name="change_summary" required maxlength="500" placeholder="Например: сверено с реквизитами объекта в документе…"></label>
+      <div class="form-actions full"><button class="btn btn-ghost" type="button" id="construction-object-identifiers-cancel">Отмена</button><button class="btn btn-primary" type="submit">Сохранить реквизиты</button></div>
+    </form>`);
+  m.querySelector("#construction-object-identifiers-cancel").onclick = closeModal;
+  const form = m.querySelector("#construction-object-identifiers-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const f = form.elements;
+    const button = form.querySelector('[type="submit"]');
+    busy(button, true);
+    try {
+      await api(`/api/projects/${data.project.id}/construction-object-identifiers`, {method:"PUT", body:{
+        permanent_object_id:f.permanent_object_id.value, permanent_object_uuid:f.permanent_object_uuid.value,
+        permanent_object_id_source:f.permanent_object_id_source.value,
+        permanent_object_uuid_source:f.permanent_object_uuid_source.value,
+        expected_version:Number(identifiers.version || 0), change_summary:f.change_summary.value,
+        request_id:"object-guid-"+(crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))
+      }});
+      closeModal(); toast("Реквизиты GUID сохранены с историей изменений"); await onSuccess();
+    } catch(error) { busy(button,false); toast(error.message,"error"); }
+  };
 }
 
 function openConstructionJournalModal(data, onSuccess) {
@@ -2079,6 +2134,7 @@ function renderExecutiveDocumentsTab(body, data) {
       <div class="toolbar-row"><div><h2>Общий журнал работ</h2>
         <p class="muted small">Рабочий реестр по приказу № 1026/пр. Электронный XML-режим и подписание пока не реализованы.</p></div>
         ${canCreate ? '<button class="btn btn-secondary" id="create-construction-journal">Создать журнал</button>' : ""}</div>
+      <div id="construction-object-identifiers" aria-live="polite"><p class="muted small">Загружаем идентификаторы объекта…</p></div>
       <div id="construction-journal-list" aria-live="polite"><p class="muted small">Загружаем журналы…</p></div>
     </section>
     <div class="toolbar-row">

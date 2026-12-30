@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import traceback
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -1210,6 +1211,72 @@ def _migration_013_normative_rate_codes(conn):
         "ON estimate_items(norm_code)")
 
 
+def _migration_014_c13_4_stable_identifiers(conn):
+    """Раздельные внешние GUID объекта и стабильные CRM UUID документов/записей."""
+    for table, additions in (
+        ("projects", (
+            ("c13_4_permanent_object_id", "TEXT NOT NULL DEFAULT ''"),
+            ("c13_4_permanent_object_uuid", "TEXT NOT NULL DEFAULT ''"),
+            ("c13_4_permanent_object_id_source", "TEXT NOT NULL DEFAULT ''"),
+            ("c13_4_permanent_object_uuid_source", "TEXT NOT NULL DEFAULT ''"),
+            ("c13_4_identifiers_version", "INTEGER NOT NULL DEFAULT 0"),
+        )),
+        ("construction_journals", (("c13_4_document_uuid", "TEXT NOT NULL DEFAULT ''"),)),
+        ("construction_journal_entries", (("c13_4_record_uuid", "TEXT NOT NULL DEFAULT ''"),)),
+    ):
+        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for column, ddl in additions:
+            if column not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS construction_object_identifier_versions (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            version INTEGER NOT NULL,
+            permanent_object_id TEXT NOT NULL DEFAULT '',
+            permanent_object_uuid TEXT NOT NULL DEFAULT '',
+            permanent_object_id_source TEXT NOT NULL DEFAULT '',
+            permanent_object_uuid_source TEXT NOT NULL DEFAULT '',
+            change_summary TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            actor_id INTEGER NOT NULL,
+            actor_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(project_id, version),
+            UNIQUE(company_id, request_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_construction_object_identifier_versions_project "
+                 "ON construction_object_identifier_versions(company_id, project_id, version)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_project_c13_4_object_id "
+                 "ON projects(company_id, c13_4_permanent_object_id) "
+                 "WHERE c13_4_permanent_object_id <> ''")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_project_c13_4_object_uuid "
+                 "ON projects(company_id, c13_4_permanent_object_uuid) "
+                 "WHERE c13_4_permanent_object_uuid <> ''")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_journal_c13_4_document_uuid "
+                 "ON construction_journals(c13_4_document_uuid) WHERE c13_4_document_uuid <> ''")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_journal_entry_c13_4_record_uuid "
+                 "ON construction_journal_entries(c13_4_record_uuid) WHERE c13_4_record_uuid <> ''")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_construction_object_identifier_version_no_update
+        BEFORE UPDATE ON construction_object_identifier_versions
+        BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_OBJECT_IDENTIFIER_VERSION_IMMUTABLE'); END""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_construction_object_identifier_version_no_delete
+        BEFORE DELETE ON construction_object_identifier_versions
+        BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_OBJECT_IDENTIFIER_VERSION_IMMUTABLE'); END""")
+
+    for table, id_column, uuid_column in (
+        ("construction_journals", "id", "c13_4_document_uuid"),
+        ("construction_journal_entries", "id", "c13_4_record_uuid"),
+    ):
+        for row in conn.execute(f"SELECT {id_column} FROM {table} WHERE {uuid_column}='' ").fetchall():
+            conn.execute(f"UPDATE {table} SET {uuid_column}=? WHERE {id_column}=?",
+                         (str(uuid.uuid4()), row[id_column]))
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1224,6 +1291,7 @@ SCHEMA_MIGRATIONS = [
     (11, "construction_journals", _migration_011_construction_journals),
     (12, "construction_journal_title_versions", _migration_012_construction_journal_title_versions),
     (13, "normative_rate_codes", _migration_013_normative_rate_codes),
+    (14, "c13_4_stable_identifiers", _migration_014_c13_4_stable_identifiers),
 ]
 
 
@@ -1266,6 +1334,7 @@ def ensure_project_archive_triggers(conn):
         "project_files", "snags", "shifts", "time_entries", "materials", "stock_moves",
         "purchase_requests", "construction_journals", "construction_journal_entries",
         "construction_journal_events", "construction_journal_title_versions",
+        "construction_object_identifier_versions",
     )
     existing_tables = {row["name"] for row in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -3299,14 +3368,28 @@ def _construction_journal_payload(row, conn):
         "SELECT * FROM construction_journal_entries WHERE company_id=? AND journal_id=? ORDER BY entry_date, id",
         (row["company_id"], row["id"])).fetchall()
     data["entries"] = []
+    entry_uuids = {entry["id"]: entry["c13_4_record_uuid"] for entry in entries}
     for entry in entries:
         item = dict(entry)
         item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        item["correction_of_uuid"] = entry_uuids.get(item.get("correction_of_id"))
         data["entries"].append(item)
     data["sections"] = {str(section): sum(1 for entry in data["entries"] if entry["section_no"] == section)
                         for section in (1, 2, 3, 5)}
     data["mode_label"] = "Рабочий реестр / бумажная заготовка"
     data["title_version"] = int(data.get("title_version") or 1)
+    return data
+
+
+def _construction_journal_entry_payload(row, conn):
+    data = dict(row)
+    data["payload"] = json.loads(data.pop("payload_json") or "{}")
+    data["correction_of_uuid"] = None
+    if data.get("correction_of_id"):
+        prior = conn.execute(
+            "SELECT c13_4_record_uuid FROM construction_journal_entries WHERE id=? AND journal_id=?",
+            (data["correction_of_id"], data["journal_id"])).fetchone()
+        data["correction_of_uuid"] = prior["c13_4_record_uuid"] if prior else None
     return data
 
 
@@ -3541,6 +3624,128 @@ def _journal_fingerprint(payload):
         separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _construction_object_identifiers_payload(project, conn):
+    history = conn.execute(
+        "SELECT version, permanent_object_id, permanent_object_uuid, "
+        "permanent_object_id_source, permanent_object_uuid_source, change_summary, "
+        "actor_name, created_at FROM construction_object_identifier_versions "
+        "WHERE company_id=? AND project_id=? ORDER BY version DESC",
+        (project["company_id"], project["id"])).fetchall()
+    return {
+        "project_id": int(project["id"]),
+        "version": int(project["c13_4_identifiers_version"] or 0),
+        "permanent_object_id": project["c13_4_permanent_object_id"] or "",
+        "permanent_object_uuid": project["c13_4_permanent_object_uuid"] or "",
+        "permanent_object_id_source": project["c13_4_permanent_object_id_source"] or "",
+        "permanent_object_uuid_source": project["c13_4_permanent_object_uuid_source"] or "",
+        "verification": "not_verified_by_crm",
+        "history": [dict(row) for row in history],
+    }
+
+
+_C13_4_GUID_PATTERN = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-5][0-9a-f]{3}-[089ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+@route("GET", r"/api/projects/(?P<pid>\d+)/construction-object-identifiers")
+def get_construction_object_identifiers(h, conn, pid):
+    user = h.require_user(conn)
+    project = _change_order_project(conn, user, pid, allow_foreman=True)
+    h.send_json({"identifiers": _construction_object_identifiers_payload(project, conn)})
+
+
+@route("PUT", r"/api/projects/(?P<pid>\d+)/construction-object-identifiers")
+def put_construction_object_identifiers(h, conn, pid):
+    user, project = get_project_owner(conn, h, pid)
+    if project["archived_at"]:
+        raise ApiError(409, "Нельзя менять идентификаторы архивного объекта")
+    body = h.json_body()
+    values = {}
+    for value_key, source_key, label in (
+        ("permanent_object_id", "permanent_object_id_source", "permanentObjectId"),
+        ("permanent_object_uuid", "permanent_object_uuid_source", "permanentObjectUUID"),
+    ):
+        value = _journal_text(body, value_key, label, 36)
+        source = _journal_text(body, source_key, "Источник " + label, 500)
+        if value and not _C13_4_GUID_PATTERN.fullmatch(value):
+            raise ApiError(400, f"Поле {label} должно соответствовать GUID из XSD C13.4 (строчные шестнадцатеричные символы)")
+        if value and not source:
+            raise ApiError(400, f"Укажите документ или источник для {label}")
+        if not value and source:
+            raise ApiError(400, f"Источник для {label} нельзя сохранить без самого идентификатора")
+        values[value_key] = value
+        values[source_key] = source
+    if not (values["permanent_object_id"] or values["permanent_object_uuid"]):
+        raise ApiError(400, "Укажите permanentObjectId и/или permanentObjectUUID из подтверждённого источника")
+    expected_version = body.get("expected_version")
+    if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0:
+        raise ApiError(400, "Укажите текущую версию идентификаторов объекта")
+    change_summary = _journal_text(body, "change_summary", "Основание изменения", 500, True)
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint_payload = {"project_id": int(project["id"]), **values,
+                           "expected_version": expected_version, "change_summary": change_summary}
+    fingerprint = _journal_fingerprint(fingerprint_payload)
+    with write_transaction(conn):
+        previous_request = conn.execute(
+            "SELECT request_fingerprint FROM construction_object_identifier_versions "
+            "WHERE company_id=? AND request_id=?", (user["company_id"], request_id)).fetchone()
+        if previous_request:
+            if previous_request["request_fingerprint"] != fingerprint:
+                raise ApiError(409, "Этот request_id уже использован для другого изменения идентификаторов")
+            current = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                                   (project["id"], user["company_id"])).fetchone()
+            h.send_json({"identifiers": _construction_object_identifiers_payload(current, conn),
+                         "idempotent": True})
+            return
+        current = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                               (project["id"], user["company_id"])).fetchone()
+        if int(current["c13_4_identifiers_version"] or 0) != expected_version:
+            raise ApiError(409, "Идентификаторы объекта уже изменились. Обновите карточку и повторите действие")
+        current_values = {
+            "permanent_object_id": current["c13_4_permanent_object_id"] or "",
+            "permanent_object_uuid": current["c13_4_permanent_object_uuid"] or "",
+            "permanent_object_id_source": current["c13_4_permanent_object_id_source"] or "",
+            "permanent_object_uuid_source": current["c13_4_permanent_object_uuid_source"] or "",
+        }
+        if all(current_values[key] == values[key] for key in values):
+            h.send_json({"identifiers": _construction_object_identifiers_payload(current, conn),
+                         "idempotent": True})
+            return
+        for column, value_key in (("c13_4_permanent_object_id", "permanent_object_id"),
+                                  ("c13_4_permanent_object_uuid", "permanent_object_uuid")):
+            if values[value_key]:
+                duplicate = conn.execute(
+                    f"SELECT id FROM projects WHERE company_id=? AND id<>? AND {column}=?",
+                    (user["company_id"], project["id"], values[value_key])).fetchone()
+                if duplicate:
+                    raise ApiError(409, f"{value_key} уже привязан к другому объекту этой компании")
+        version = expected_version + 1
+        conn.execute(
+            "UPDATE projects SET c13_4_permanent_object_id=?, c13_4_permanent_object_uuid=?, "
+            "c13_4_permanent_object_id_source=?, c13_4_permanent_object_uuid_source=?, "
+            "c13_4_identifiers_version=? WHERE id=? AND company_id=?",
+            (values["permanent_object_id"], values["permanent_object_uuid"],
+             values["permanent_object_id_source"], values["permanent_object_uuid_source"],
+             version, project["id"], user["company_id"]))
+        conn.execute(
+            "INSERT INTO construction_object_identifier_versions "
+            "(company_id, project_id, version, permanent_object_id, permanent_object_uuid, "
+            "permanent_object_id_source, permanent_object_uuid_source, change_summary, request_id, "
+            "request_fingerprint, actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], version, values["permanent_object_id"],
+             values["permanent_object_uuid"], values["permanent_object_id_source"],
+             values["permanent_object_uuid_source"], change_summary, request_id, fingerprint,
+             user["id"], str(user.get("name") or ""), now_iso()))
+        log_audit(conn, user, "construction_object_identifiers_changed", "project", project["id"],
+                  change_summary, project_id=project["id"])
+    current = conn.execute("SELECT * FROM projects WHERE id=? AND company_id=?",
+                           (project["id"], user["company_id"])).fetchone()
+    h.send_json({"identifiers": _construction_object_identifiers_payload(current, conn),
+                 "idempotent": False}, status=201)
+
+
 @route("GET", r"/api/projects/(?P<pid>\d+)/construction-journals")
 def list_construction_journals(h, conn, pid):
     user = h.require_user(conn)
@@ -3584,13 +3789,15 @@ def create_construction_journal(h, conn, pid):
                 raise ApiError(409, "Этот request_id уже использован для другого журнала")
             h.send_json({"journal": _construction_journal_payload(existing, conn), "idempotent": True})
             return
+        document_uuid = str(uuid.uuid4())
         cur = conn.execute(
             "INSERT INTO construction_journals (company_id, project_id, journal_number, construction_type, "
             "start_date, end_date, permit_number, permit_date, parties_json, request_id, request_fingerprint, "
-            "created_by, created_by_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "created_by, created_by_name, created_at, c13_4_document_uuid) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], project["id"], journal_number, construction_type, start_date, end_date,
              permit_number, permit_date, json.dumps(clean_parties, ensure_ascii=False), request_id,
-             fingerprint, user["id"], str(user.get("name") or ""), now_iso()))
+             fingerprint, user["id"], str(user.get("name") or ""), now_iso(), document_uuid))
         jid = cur.lastrowid
         title_snapshot = _journal_title_snapshot(
             journal_number, construction_type, start_date, end_date,
@@ -3910,16 +4117,17 @@ def create_construction_journal_entry(h, conn, jid):
         if existing:
             if existing["request_fingerprint"] != fingerprint:
                 raise ApiError(409, "Этот request_id уже использован для другой записи")
-            h.send_json({"entry": {**dict(existing), "payload": json.loads(existing["payload_json"])},
+            h.send_json({"entry": _construction_journal_entry_payload(existing, conn),
                          "idempotent": True})
             return
+        record_uuid = str(uuid.uuid4())
         cur = conn.execute(
             "INSERT INTO construction_journal_entries (company_id, project_id, journal_id, section_no, entry_date, "
             "payload_json, correction_of_id, correction_reason, request_id, request_fingerprint, created_by, "
-            "created_by_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "created_by_name, created_at, c13_4_record_uuid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], project["id"], journal["id"], section_no, entry_date,
              json.dumps(clean, ensure_ascii=False), correction_of_id, correction_reason, request_id,
-             fingerprint, user["id"], str(user.get("name") or ""), now_iso()))
+             fingerprint, user["id"], str(user.get("name") or ""), now_iso(), record_uuid))
         conn.execute(
             "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
             "actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -3929,7 +4137,7 @@ def create_construction_journal_entry(h, conn, jid):
         log_audit(conn, user, "construction_journal_entry_added", "construction_journal", journal["id"],
                   f"Добавлена запись раздела {section_no}", project_id=project["id"])
     entry = conn.execute("SELECT * FROM construction_journal_entries WHERE id=?", (cur.lastrowid,)).fetchone()
-    h.send_json({"entry": {**dict(entry), "payload": json.loads(entry["payload_json"])},
+    h.send_json({"entry": _construction_journal_entry_payload(entry, conn),
                  "idempotent": False}, status=201)
 
 

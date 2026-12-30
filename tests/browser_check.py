@@ -140,6 +140,24 @@ def main():
 
             # --- исполнительная документация: черновик АОСР, редакция и история ---
             owner.click('[data-tab="exec-docs"]')
+            owner.wait_for_selector("#edit-construction-object-identifiers")
+            owner.click("#edit-construction-object-identifiers")
+            owner.wait_for_selector("#construction-object-identifiers-form")
+            owner.fill('#construction-object-identifiers-form input[name="permanent_object_id"]',
+                       "123e4567-e89b-42d3-a456-426614174000")
+            owner.fill('#construction-object-identifiers-form input[name="permanent_object_id_source"]',
+                       "Карточка ОКС E2E, поле permanentObjectId")
+            owner.fill('#construction-object-identifiers-form input[name="permanent_object_uuid"]',
+                       "d7f1e2a3-45b6-4c78-8d90-123456789abc")
+            owner.fill('#construction-object-identifiers-form input[name="permanent_object_uuid_source"]',
+                       "Карточка ОКС E2E, поле permanentObjectUUID")
+            owner.fill('#construction-object-identifiers-form input[name="change_summary"]',
+                       "Тестовое внесение идентификаторов из карточки ОКС")
+            owner.click('#construction-object-identifiers-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#construction-object-identifiers')?.innerText.includes('not_verified_by_crm')")
+            expect("Карточка ОКС E2E" in owner.locator("#construction-object-identifiers").inner_text(),
+                   "GUID объекта показываются отдельно с источником и статусом непроверенных сведений")
             owner.wait_for_selector("#create-aosr")
             owner.click("#create-aosr")
             owner.wait_for_selector("#aosr-draft-form")
