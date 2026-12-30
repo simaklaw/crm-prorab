@@ -637,10 +637,22 @@ async function renderProject(pid) {
     <div class="section-heading project-tabs-heading">
       <div><h2>Рабочие разделы</h2><p class="section-subtitle">Управление процессами на объекте</p></div>
     </div>
-    <div class="tabs">${tabs.map(([k, label]) =>
-      `<button class="tab ${state.tab === k ? "active" : ""}" data-tab="${k}">${esc(label)}</button>`).join("")}
+    <div class="tabs" role="tablist" aria-label="Рабочие разделы объекта" aria-orientation="horizontal">
+      ${tabs.map(([k, label]) => {
+        const selected = state.tab === k;
+        return `<button
+          type="button"
+          id="project-tab-${k}"
+          role="tab"
+          aria-selected="${selected}"
+          aria-controls="tab-body"
+          tabindex="${selected ? "0" : "-1"}"
+          class="tab ${selected ? "active" : ""}"
+          data-tab="${k}"
+        >${esc(label)}</button>`;
+      }).join("")}
     </div>
-    <section id="tab-body"></section>`);
+    <section id="tab-body" role="tabpanel" aria-labelledby="project-tab-${state.tab}" tabindex="0"></section>`);
   bindShell();
   app.dataset.projectArchived = p.archived_at ? "true" : "false";
   const editButton = document.getElementById("edit-project");
@@ -657,8 +669,24 @@ async function renderProject(pid) {
       busy(restoreButton, false); toast(err.message, "error");
     }
   };
-  app.querySelectorAll(".tab").forEach(b => b.onclick = () => {
-    state.tab = b.dataset.tab; renderProject(pid);
+  const projectTabs = Array.from(app.querySelectorAll('[role="tab"]'));
+  const selectProjectTab = async tabKey => {
+    state.tab = tabKey;
+    await renderProject(pid);
+    document.getElementById(`project-tab-${tabKey}`)?.focus({ preventScroll: true });
+  };
+  projectTabs.forEach((button, index) => {
+    button.onclick = () => selectProjectTab(button.dataset.tab);
+    button.onkeydown = event => {
+      let nextIndex;
+      if (event.key === "ArrowRight") nextIndex = (index + 1) % projectTabs.length;
+      else if (event.key === "ArrowLeft") nextIndex = (index - 1 + projectTabs.length) % projectTabs.length;
+      else if (event.key === "Home") nextIndex = 0;
+      else if (event.key === "End") nextIndex = projectTabs.length - 1;
+      else return;
+      event.preventDefault();
+      selectProjectTab(projectTabs[nextIndex].dataset.tab);
+    };
   });
   app.querySelectorAll("[data-finance-tab]").forEach(b => b.onclick = () => {
     state.tab = b.dataset.financeTab;

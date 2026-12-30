@@ -164,6 +164,32 @@ def main():
                    and owner_project_nav.get_attribute("href") == "#/overview"
                    and owner_project_nav.get_attribute("aria-current") == "location",
                    "карточка объекта остаётся в единственном текущем разделе навигации владельца")
+            project_tablist = owner.locator(".tabs")
+            selected_project_tab = owner.locator('.tabs [role="tab"][aria-selected="true"]')
+            project_tab_panel = owner.locator("#tab-body")
+            expect(project_tablist.get_attribute("role") == "tablist"
+                   and selected_project_tab.count() == 1
+                   and selected_project_tab.get_attribute("id") == "project-tab-estimate"
+                   and selected_project_tab.get_attribute("aria-controls") == "tab-body"
+                   and project_tab_panel.get_attribute("role") == "tabpanel"
+                   and project_tab_panel.get_attribute("aria-labelledby") == "project-tab-estimate",
+                   "вкладка и панель объекта имеют связанные ARIA-роли и одно выбранное состояние")
+            selected_project_tab.focus()
+            owner.keyboard.press("ArrowRight")
+            owner.wait_for_function("""() => {
+                const selected = document.querySelector('.tabs [role="tab"][aria-selected="true"]');
+                return selected?.id === "project-tab-tasks" && document.activeElement?.id === selected.id;
+            }""")
+            owner.keyboard.press("End")
+            owner.wait_for_function("""() => {
+                const selected = document.querySelector('.tabs [role="tab"][aria-selected="true"]');
+                return selected?.id === "project-tab-exec-docs" && document.activeElement?.id === selected.id;
+            }""")
+            owner.keyboard.press("Home")
+            owner.wait_for_function("""() => {
+                const selected = document.querySelector('.tabs [role="tab"][aria-selected="true"]');
+                return selected?.id === "project-tab-estimate" && document.activeElement?.id === selected.id;
+            }""")
             current_project_id = int(owner.url.split("#/project/")[1].split("/")[0])
             expect(owner.locator(".finance-group").count() == 3
                    and owner.locator(".finance-metric").count() == 9,
