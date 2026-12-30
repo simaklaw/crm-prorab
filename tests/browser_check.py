@@ -155,7 +155,12 @@ def main():
                        "Тестовое внесение идентификаторов из карточки ОКС")
             owner.click('#construction-object-identifiers-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_function("() => document.querySelector('#construction-object-identifiers')?.innerText.includes('not_verified_by_crm')")
+            owner.wait_for_function("""() => {
+                const text = document.querySelector('#construction-object-identifiers')?.innerText || '';
+                return text.includes('Карточка ОКС E2E, поле permanentObjectId')
+                    && text.includes('Карточка ОКС E2E, поле permanentObjectUUID')
+                    && text.includes('not_verified_by_crm');
+            }""")
             expect("Карточка ОКС E2E" in owner.locator("#construction-object-identifiers").inner_text(),
                    "GUID объекта показываются отдельно с источником и статусом непроверенных сведений")
             owner.wait_for_selector("#create-aosr")
