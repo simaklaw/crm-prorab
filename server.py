@@ -4411,10 +4411,14 @@ def create_construction_journal_entry(h, conn, jid):
             for item in participants if isinstance(item, dict))
         if not stored_signers:
             raise ApiError(409, "В карточке исполнительного документа не заполнены подписанты")
+        expected_signers = stored_signers[:1500]
+        if clean["signers"] != expected_signers:
+            raise ApiError(400, "Должности и ФИО подписантов должны совпадать с участниками карточки исполнительного документа")
         clean["executive_document_id"] = executive_document_id
         clean["executive_document_type"] = str(executive_document["doc_type"])
         clean["executive_document_version"] = int(executive_document["version"] or 1)
-        clean["executive_document_signers_snapshot"] = stored_signers[:1500]
+        clean["signers"] = expected_signers
+        clean["executive_document_signers_snapshot"] = expected_signers
         attachments = json.loads(executive_document["attachments_json"] or "[]")
         clean["executive_document_attachments_count"] = len(attachments)
         raw_file_id = payload.get("signed_original_file_id")

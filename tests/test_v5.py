@@ -485,8 +485,15 @@ class V5Test(unittest.TestCase):
             "request_id": "execlinked-" + suffix,
             "payload": {"document_name": "АОСР", "document_number": executive_document["doc_number"],
                 "document_date": executive_document["document_date"], "work_type": "Гидроизоляция",
-                "work_location": "Оси 1–2", "signers": "Заказчик — Петров; подрядчик — Иванов",
+                "work_location": "Оси 1–2",
+                "signers": "ООО Заказчик — Директор — Петров П.П.; ООО Подрядчик — Начальник участка — Иванов И.И.",
                 "confirmed_signed": True, "executive_document_id": executive_document["id"]}}
+        mismatched_signers = {**linked_entry, "request_id": "execsigners-" + suffix,
+            "payload": {**linked_entry["payload"], "signers": "Подписанты, не совпадающие с карточкой"}}
+        st, error = self.owner.json("POST",
+            f"/api/construction-journals/{journal['id']}/entries", mismatched_signers)
+        self.assertEqual(st, 400, error)
+        self.assertIn("должны совпадать", str(error))
         # Без подписанного оригинала запись раздела 5 не принимается.
         st, error = self.owner.json("POST",
             f"/api/construction-journals/{journal['id']}/entries", linked_entry)
@@ -513,6 +520,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(stored_payload["executive_document_id"], executive_document["id"])
         self.assertEqual(stored_payload["executive_document_type"], "AOSR")
         self.assertEqual(stored_payload["executive_document_version"], 1)
+        self.assertEqual(stored_payload["signers"], stored_payload["executive_document_signers_snapshot"])
         self.assertIn("Петров", stored_payload["executive_document_signers_snapshot"])
         self.assertEqual(stored_payload["signed_original_file_id"], signed_attachment["file_id"])
         self.assertEqual(stored_payload["signed_original_name"], "АОСР-signed.pdf")
