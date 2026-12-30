@@ -3383,6 +3383,75 @@ def _executive_document_payload(row):
     return data
 
 
+_C13_4_GUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-5][0-9a-f]{3}-[089ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+def _clean_executive_document_participant(item, doc_type):
+    if not isinstance(item, dict):
+        raise ApiError(400, "Некорректная запись участника комиссии")
+    person = {
+        "name": str(item.get("name") or "").strip()[:200],
+        "role": str(item.get("role") or item.get("category") or "").strip()[:200],
+        "category": str(item.get("category") or "").strip()[:40],
+        "position": str(item.get("position") or "").strip()[:200],
+        "organization": str(item.get("organization") or "").strip()[:200],
+        "authority": str(item.get("authority") or "").strip()[:500],
+    }
+    if not person["name"] or not person["role"]:
+        raise ApiError(400, "Для каждого участника укажите ФИО и роль")
+    if doc_type == "AOOK" and person["category"] not in (
+            "developer", "builder", "builder_control", "designer", "subcontractor"):
+        raise ApiError(400, "Для участника АООК выберите категорию полномочий")
+
+    external_person_id = str(item.get("external_person_id") or "").strip().lower()
+    external_person_id_source = str(item.get("external_person_id_source") or "").strip()
+    supplied_status = item.get("external_person_id_status")
+    if len(external_person_id_source) > 500:
+        raise ApiError(400, "Источник внешнего GUID не должен превышать 500 символов")
+    if external_person_id:
+        if not _C13_4_GUID_RE.fullmatch(external_person_id):
+            raise ApiError(400, "Внешний GUID лица должен соответствовать типу bt:GUID C13.4")
+        if not external_person_id_source:
+            raise ApiError(400, "Укажите источник заявленного внешнего GUID лица")
+        external_person_id_status = "declared_not_verified"
+    else:
+        if external_person_id_source:
+            raise ApiError(400, "Источник GUID нельзя указать без самого внешнего GUID")
+        external_person_id_status = "not_provided"
+    if supplied_status not in (None, "", external_person_id_status):
+        raise ApiError(400, "Статус внешнего GUID задаётся CRM; проверка личности не выполняется")
+    person.update({
+        "external_person_id": external_person_id,
+        "external_person_id_source": external_person_id_source,
+        "external_person_id_status": external_person_id_status,
+    })
+    return person
+
+
+def _executive_document_signer_identity_snapshot(participants):
+    snapshot = []
+    for item in (participants if isinstance(participants, list) else []):
+        if not isinstance(item, dict):
+            continue
+        person_id = str(item.get("external_person_id") or "").strip()
+        source = str(item.get("external_person_id_source") or "").strip()
+        if not person_id and not source:
+            status = "not_provided"
+        elif _C13_4_GUID_RE.fullmatch(person_id.lower()) and source:
+            status = "declared_not_verified"
+        else:
+            status = "invalid_or_incomplete"
+        snapshot.append({
+            "name": str(item.get("name") or "").strip(),
+            "position": str(item.get("position") or "").strip(),
+            "organization": str(item.get("organization") or "").strip(),
+            "external_person_id": person_id,
+            "external_person_id_source": source,
+            "external_person_id_status": status,
+        })
+    return snapshot
+
+
 def _clean_aook_data(raw):
     if not isinstance(raw, dict):
         raise ApiError(400, "Данные АООК должны быть объектом")
@@ -3679,6 +3748,7 @@ def _render_construction_journal_print(data, project, title_versions):
         "executive_document_type": "Тип документа в реестре CRM",
         "executive_document_version": "Редакция документа в реестре CRM",
         "executive_document_signers_snapshot": "Подписанты из карточки документа CRM",
+        "executive_document_signers_identity_snapshot": "Заявленные GUID и источники подписантов (не проверены CRM)",
         "executive_document_attachments_count": "Приложений в карточке документа CRM",
         "signed_original_file_id": "Подписанный оригинал, файл №",
         "signed_original_name": "Подписанный оригинал, имя файла",
@@ -3751,6 +3821,25 @@ def _render_construction_journal_print(data, project, title_versions):
                 continue
             details = []
             for key, value in (entry.get("payload") or {}).items():
+                if key == "executive_document_signers_identity_snapshot" and isinstance(value, list):
+                    identity_rows = []
+                    for signer in value:
+                        if not isinstance(signer, dict):
+                            continue
+                        name = " ".join(part for part in (
+                            str(signer.get("name") or "").strip(),
+                            str(signer.get("position") or "").strip()) if part)
+                        identity_rows.append(
+                            "{}: GUID {}, источник {}; статус {}".format(
+                                name or "Подписант",
+                                signer.get("external_person_id") or "не указан",
+                                signer.get("external_person_id_source") or "не указан",
+                                signer.get("external_person_id_status") or "не указан"))
+                    if identity_rows:
+                        details.append(
+                            f"<div><b>{e(field_labels.get(key, key))}:</b> "
+                            f"{e('; '.join(identity_rows))}</div>")
+                    continue
                 if key == "contractor_participant_snapshot" and isinstance(value, dict):
                     document = value.get("authority_document") or {}
                     proof = value.get("authority_file") or {}
@@ -4437,6 +4526,8 @@ def create_construction_journal_entry(h, conn, jid):
         clean["executive_document_version"] = int(executive_document["version"] or 1)
         clean["signers"] = expected_signers
         clean["executive_document_signers_snapshot"] = expected_signers
+        clean["executive_document_signers_identity_snapshot"] = \
+            _executive_document_signer_identity_snapshot(participants)
         attachments = json.loads(executive_document["attachments_json"] or "[]")
         clean["executive_document_attachments_count"] = len(attachments)
         raw_file_id = payload.get("signed_original_file_id")
@@ -4562,26 +4653,13 @@ def create_executive_document(h, conn, pid):
     for key, value in fields.items():
         if len(value) > 4000:
             raise ApiError(400, "Одно из текстовых полей превышает 4000 символов")
-    participants = body.get("participants") or []
-    if not isinstance(participants, list) or len(participants) > 30:
+    raw_participants = body.get("participants") or []
+    if not isinstance(raw_participants, list) or len(raw_participants) > 30:
         raise ApiError(400, "Список участников должен содержать не более 30 записей")
-    clean_participants = []
-    for item in participants:
-        if not isinstance(item, dict):
-            raise ApiError(400, "Некорректная запись участника комиссии")
-        participant = {
-            "name": str(item.get("name") or "").strip()[:200],
-            "role": str(item.get("role") or item.get("category") or "").strip()[:200],
-            "category": str(item.get("category") or "").strip()[:40],
-            "position": str(item.get("position") or "").strip()[:200],
-            "organization": str(item.get("organization") or "").strip()[:200],
-            "authority": str(item.get("authority") or "").strip()[:500],
-        }
-        if not participant["name"] or not participant["role"]:
-            raise ApiError(400, "Для каждого участника укажите ФИО и роль")
-        if doc_type == "AOOK" and participant["category"] not in ("developer", "builder", "builder_control", "designer", "subcontractor"):
-            raise ApiError(400, "Для участника АООК выберите категорию полномочий")
-        clean_participants.append(participant)
+    clean_participants = [
+        _clean_executive_document_participant(item, doc_type)
+        for item in raw_participants
+    ]
     if any(len(fields[k]) > 0 for k in ("document_date", "inspection_date")):
         for key in ("document_date", "inspection_date"):
             if fields[key]:
@@ -4698,21 +4776,10 @@ def update_executive_document(h, conn, did):
     else:
         if not isinstance(participants, list) or len(participants) > 30:
             raise ApiError(400, "Список участников должен содержать не более 30 записей")
-        clean_participants = []
-        for item in participants:
-            if not isinstance(item, dict):
-                raise ApiError(400, "Некорректная запись участника комиссии")
-            person = {"name": str(item.get("name") or "").strip()[:200],
-                      "role": str(item.get("role") or item.get("category") or "").strip()[:200],
-            "category": str(item.get("category") or "").strip()[:40],
-            "position": str(item.get("position") or "").strip()[:200],
-                      "organization": str(item.get("organization") or "").strip()[:200],
-                      "authority": str(item.get("authority") or "").strip()[:500]}
-            if not person["name"] or not person["role"]:
-                raise ApiError(400, "Для каждого участника укажите ФИО и роль")
-            if row["doc_type"] == "AOOK" and person["category"] not in ("developer", "builder", "builder_control", "designer", "subcontractor"):
-                raise ApiError(400, "Для участника АООК выберите категорию полномочий")
-            clean_participants.append(person)
+        clean_participants = [
+            _clean_executive_document_participant(item, row["doc_type"])
+            for item in participants
+        ]
     aook_data = (_clean_aook_data(body.get("aook_data", json.loads(row["aook_data_json"] or "{}")))
                  if row["doc_type"] == "AOOK" else {})
     snapshot = {"doc_type": row["doc_type"], **fields,

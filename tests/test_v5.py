@@ -477,18 +477,50 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 400, error)
         self.assertIn("исполнительный документ из реестра CRM", str(error))
 
+        uppercase_person_guid = "550E8400-E29B-41D4-A716-446655440000"
+        identity_source = "Заявлено пользователем; внешний источник не сверялся"
+        participants_with_identity = [
+            {"name": "Петров П.П.", "role": "Представитель заказчика",
+             "organization": "ООО Заказчик", "position": "Директор",
+             "external_person_id": uppercase_person_guid,
+             "external_person_id_source": identity_source},
+            {"name": "Иванов И.И.", "role": "Представитель подрядчика",
+             "organization": "ООО Подрядчик", "position": "Начальник участка"}]
+        document_body = {
+            "doc_type": "AOSR", "doc_number": "АОСР-" + suffix,
+            "document_date": "2026-12-04", "inspection_date": "2026-12-04",
+            "work_name": "Гидроизоляция фундаментной плиты",
+            "work_location": "Оси 1–2, отметка -3.200", "project_document": "КЖ-1, лист 4"}
+        invalid_identity_cases = [
+            ("invalid-guid", {**participants_with_identity[0],
+                               "external_person_id": "550e8400-1234-7234-8234-123456789abc"}),
+            ("missing-source", {**participants_with_identity[0],
+                                "external_person_id_source": ""}),
+            ("source-without-guid", {**participants_with_identity[0],
+                                     "external_person_id": "", "external_person_id_source": identity_source}),
+            ("client-verified", {**participants_with_identity[0],
+                                 "external_person_id_status": "verified"}),
+        ]
+        for case, invalid_participant in invalid_identity_cases:
+            st, error = self.owner.json("POST", "/api/projects/1/executive-documents", {
+                **document_body, "doc_type": "AOSR",
+                "request_id": "aosr-" + case + "-" + suffix,
+                "participants": [invalid_participant, participants_with_identity[1]]})
+            self.assertEqual(st, 400, (case, error))
+
         st, created_doc = self.owner.json("POST", "/api/projects/1/executive-documents", {
-            "doc_type": "AOSR", "request_id": "aosr-journal-" + suffix,
-            "doc_number": "АОСР-" + suffix, "document_date": "2026-12-04",
-            "inspection_date": "2026-12-04", "work_name": "Гидроизоляция фундаментной плиты",
-            "work_location": "Оси 1–2, отметка -3.200", "project_document": "КЖ-1, лист 4",
-            "participants": [
-                {"name": "Петров П.П.", "role": "Представитель заказчика",
-                 "organization": "ООО Заказчик", "position": "Директор"},
-                {"name": "Иванов И.И.", "role": "Представитель подрядчика",
-                 "organization": "ООО Подрядчик", "position": "Начальник участка"}]})
+            **document_body, "doc_type": "AOSR", "request_id": "aosr-journal-" + suffix,
+            "participants": participants_with_identity})
         self.assertEqual(st, 201, created_doc)
         executive_document = created_doc["document"]
+        self.assertEqual(executive_document["participants"][0]["external_person_id"],
+                         uppercase_person_guid.lower())
+        self.assertEqual(executive_document["participants"][0]["external_person_id_source"],
+                         identity_source)
+        self.assertEqual(executive_document["participants"][0]["external_person_id_status"],
+                         "declared_not_verified")
+        self.assertEqual(executive_document["participants"][1]["external_person_id_status"],
+                         "not_provided")
         linked_entry = {"section_no": 5, "entry_date": "2026-12-04",
             "request_id": "execlinked-" + suffix,
             "payload": {"document_name": "АОСР", "document_number": executive_document["doc_number"],
@@ -532,6 +564,21 @@ class V5Test(unittest.TestCase):
         self.assertEqual(stored_payload["executive_document_version"], 1)
         self.assertEqual(stored_payload["signers"], stored_payload["executive_document_signers_snapshot"])
         self.assertIn("Петров", stored_payload["executive_document_signers_snapshot"])
+        signer_identity_snapshot = stored_payload["executive_document_signers_identity_snapshot"]
+        self.assertEqual(signer_identity_snapshot[0]["external_person_id"], uppercase_person_guid.lower())
+        self.assertEqual(signer_identity_snapshot[0]["external_person_id_source"], identity_source)
+        self.assertEqual(signer_identity_snapshot[0]["external_person_id_status"], "declared_not_verified")
+        self.assertEqual(signer_identity_snapshot[1]["external_person_id_status"], "not_provided")
+        self.assertNotIn("signatureIsPresent", json.dumps(stored_payload))
+        st, print_html, _ = self.owner.raw(
+            "GET", f"/api/construction-journals/{journal['id']}/print")
+        self.assertEqual(st, 200, print_html[:500])
+        print_text = print_html.decode("utf-8")
+        self.assertIn(uppercase_person_guid.lower(), print_text)
+        self.assertIn(identity_source, print_text)
+        self.assertIn("declared_not_verified", print_text)
+        self.assertNotIn("[object Object]", print_text)
+        self.assertNotIn("signatureIsPresent", print_text)
         self.assertEqual(stored_payload["signed_original_file_id"], signed_attachment["file_id"])
         self.assertEqual(stored_payload["signed_original_name"], "АОСР-signed.pdf")
         self.assertEqual(stored_payload["signed_original_sha256"], signed_attachment["sha256"])
@@ -541,6 +588,23 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, repeated_entry)
         self.assertTrue(repeated_entry["idempotent"])
         self.assertEqual(repeated_entry["entry"]["payload"], stored_payload)
+
+        updated_participants = [
+            {**participants_with_identity[0], "external_person_id": "",
+             "external_person_id_source": ""},
+            {**participants_with_identity[1], "external_person_id": "550e8400-e29b-41d4-a716-446655440001",
+             "external_person_id_source": identity_source}]
+        st, updated_document = self.owner.json(
+            "PUT", f"/api/executive-documents/{executive_document['id']}", {
+                **document_body, "expected_version": 1,
+                "request_id": "aosr-edit-identity-" + suffix,
+                "change_summary": "Обновлены заявленные сведения об участниках",
+                "participants": updated_participants})
+        self.assertEqual(st, 200, updated_document)
+        self.assertEqual(updated_document["document"]["participants"][0]["external_person_id_status"],
+                         "not_provided")
+        self.assertEqual(updated_document["document"]["participants"][1]["external_person_id"],
+                         "550e8400-e29b-41d4-a716-446655440001")
 
         # Позднее изменение карточки документа не переписывает снимок Section 5.
         st, later_attachment = self.owner.json(

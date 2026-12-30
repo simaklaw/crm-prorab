@@ -174,7 +174,7 @@ def main():
             owner.fill('#aosr-draft-form input[name="work_location"]', "Оси 1–2, отметка -3.200")
             owner.fill('#aosr-draft-form input[name="project_document"]', "РД-E2E, лист 1")
             owner.fill('#aosr-draft-form textarea[name="participants"]',
-                       "Иванов Иван Иванович | Представитель подрядчика | ООО E2E | Приказ № 1")
+                       "Иванов Иван Иванович | Представитель подрядчика | ООО E2E | Приказ № 1 | 550E8400-E29B-41D4-A716-446655440000 | Заявление E2E, не сверено")
             owner.click('#aosr-draft-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector("text=Заполнение карточки:")
@@ -182,11 +182,22 @@ def main():
                    "черновик АОСР появляется в реестре")
             owner.click("button[data-aosr-edit]")
             owner.wait_for_selector("#aosr-edit-form")
+            aosr_people = owner.input_value('#aosr-edit-form textarea[name="participants"]')
+            expect("550e8400-e29b-41d4-a716-446655440000" in aosr_people
+                   and "Заявление E2E, не сверено" in aosr_people,
+                   "АОСР сохраняет отдельные GUID и заявленный источник участника")
             owner.fill('#aosr-edit-form input[name="work_location"]', "Оси 1–3, отметка -3.200")
             owner.fill('#aosr-edit-form input[name="change_summary"]', "Уточнены оси")
             owner.click('#aosr-edit-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Оси 1–3')")
+            owner.click("button[data-aosr-edit]")
+            owner.wait_for_selector("#aosr-edit-form")
+            aosr_people_after_edit = owner.input_value('#aosr-edit-form textarea[name="participants"]')
+            expect("550e8400-e29b-41d4-a716-446655440000" in aosr_people_after_edit
+                   and "Заявление E2E, не сверено" in aosr_people_after_edit,
+                   "последующая редакция АОСР сохраняет GUID/source участника")
+            owner.keyboard.press("Escape")
             owner.click("button[data-aosr-history]")
             owner.wait_for_selector("text=История редакций АОСР")
             expect(owner.locator(".version-history-list article").count() == 2,
@@ -210,7 +221,7 @@ def main():
             owner.fill('#aook-draft-form input[name="end_date"]', "2026-12-20")
             owner.check('#aook-draft-form input[name="use_as_intended"]')
             owner.fill('#aook-draft-form textarea[name="participants"]',
-                       "builder | Иванов Иван Иванович | Начальник участка | ООО E2E | Приказ № 1")
+                       "builder | Иванов Иван Иванович | Начальник участка | ООО E2E | Приказ № 1 | 550e8400-e29b-41d4-a716-446655440001 | Заявление АООК E2E, не сверено")
             owner.click('#aook-draft-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('АООК-E2E-01')")
@@ -219,6 +230,10 @@ def main():
             aook_card = owner.locator(".document-card").filter(has_text="АООК-E2E-01")
             aook_card.locator("button[data-aosr-edit]").click()
             owner.wait_for_selector("#aook-draft-form")
+            aook_people = owner.input_value('#aook-draft-form textarea[name="participants"]')
+            expect("550e8400-e29b-41d4-a716-446655440001" in aook_people
+                   and "Заявление АООК E2E, не сверено" in aook_people,
+                   "АООК сохраняет отдельные GUID и заявленный источник участника")
             owner.fill('#aook-draft-form textarea[name="construction_description"]', "Уточнённая характеристика плиты")
             owner.fill('#aook-draft-form input[name="change_summary"]', "Уточнена характеристика")
             owner.click('#aook-draft-form button[type="submit"]')
@@ -231,7 +246,25 @@ def main():
                    "АООК сохраняет историю редакций")
             owner.keyboard.press("Escape")
 
-            # --- общий журнал работ: рабочая карточка и запись о фактически выполненной работе ---
+            aosr_document = owner.evaluate("""async projectId => {
+                const response = await fetch(`/api/projects/${projectId}/executive-documents`);
+                const result = await response.json();
+                const document = (result.documents || []).find(item => item.doc_number === 'АОСР-E2E-01');
+                if (!document) throw new Error('Черновик АОСР E2E не найден');
+                const bytes = btoa('signed original E2E bytes');
+                const attached = await fetch(`/api/executive-documents/${document.id}/attachments`, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({request_id: 'signed-original-e2e-01',
+                        filename: 'aosr-signed-e2e.pdf', content_b64: bytes,
+                        category: 'other', doc_number: document.doc_number,
+                        doc_date: document.document_date, pages: 1})
+                });
+                const attachment = await attached.json();
+                if (!attached.ok) throw new Error(attachment.error || 'Не удалось прикрепить оригинал E2E');
+                return {document_id: document.id, file_id: attachment.attachment.file_id};
+            }""", current_project_id)
+
+            # --- общий журнал работ: Section 5 identity snapshot и запись о выполненной работе ---
             owner.click("#create-construction-journal")
             owner.wait_for_selector("#construction-journal-form")
             owner.fill('#construction-journal-form input[name="journal_number"]', "ОЖР-E2E-01")
@@ -243,6 +276,25 @@ def main():
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('ОЖР-E2E-01')")
             journal_card = owner.locator("#construction-journal-list .document-card").filter(has_text="ОЖР-E2E-01")
+            journal_card.locator('[data-journal-entry="5"]').click()
+            owner.wait_for_selector("#construction-journal-entry-form")
+            owner.fill('#construction-journal-entry-form input[name="entry_date"]', "2026-12-20")
+            owner.select_option('#construction-journal-entry-form select[name="executive_document_id"]',
+                                str(aosr_document["document_id"]))
+            owner.wait_for_function("() => [...document.querySelector('#construction-journal-entry-form select[name=\"signed_original_file_id\"]')?.options || []].some(option => option.value)")
+            owner.select_option('#construction-journal-entry-form select[name="signed_original_file_id"]',
+                                str(aosr_document["file_id"]))
+            owner.check('#construction-journal-entry-form input[name="confirmed_signed"]')
+            owner.click('#construction-journal-entry-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('1 записей')")
+            journal_card.locator("details summary").filter(has_text="Записи журнала").click()
+            signer_text = journal_card.inner_text()
+            expect("Заявление E2E, не сверено" in signer_text
+                   and "заявлен, CRM не проверяла" in signer_text
+                   and "[object Object]" not in signer_text,
+                   "Section 5 отображает структурированный identity snapshot без имитации проверки")
+            journal_card.locator("details summary").filter(has_text="Записи журнала").click()
             journal_card.locator('[data-journal-entry="3"]').click()
             owner.wait_for_selector("#construction-journal-entry-form")
             owner.fill('#construction-journal-entry-form input[name="entry_date"]', "2026-12-20")
@@ -254,7 +306,7 @@ def main():
             owner.fill('#construction-journal-entry-form textarea[name="contractor_position"]', "Начальник участка")
             owner.click('#construction-journal-entry-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('1 записей')")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('2 записей')")
             journal_card.locator("details summary").click()
             expect("Армирование фундаментной плиты" in journal_card.inner_text(),
                    "рабочая запись отображается в общем журнале")
@@ -285,7 +337,7 @@ def main():
                                 str(authority_file["id"]))
             owner.click('#construction-journal-participant-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('Иванов Иван')")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('Заявленные представители (1)')")
             expect("заявлено, CRM не проверяет полномочия" in owner.locator("#construction-journal-list").inner_text(),
                    "карточка журнала показывает, что полномочия представителя не проверены")
             journal_card.locator("summary").filter(has_text="Карточки представителей").click()
@@ -321,7 +373,7 @@ def main():
             owner.fill('#construction-journal-entry-form textarea[name="method"]', "По ППР")
             owner.click('#construction-journal-entry-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
-            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('2 записей')")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('3 записей')")
             journal_card.locator("details summary").filter(has_text="Записи журнала").click()
             expect("Устройство армирования E2E" in journal_card.inner_text()
                    and "Карточка заявленного представителя" in journal_card.inner_text()
