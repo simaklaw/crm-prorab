@@ -3789,7 +3789,11 @@ def _render_construction_journal_print(data, project, title_versions):
         "document_number": "Номер документа",
         "document_date": "Дата подписания",
         "signers": "Должности и ФИО подписантов",
-        "confirmed_signed": "Пользователь подтвердил факт подписания; CRM не проверяла подписи и полномочия",
+        "confirmed_signed": "Пользователь CRM вручную подтвердил факт подписания; CRM не проверяла подписи и полномочия",
+        "confirmation_method": "Способ подтверждения в CRM",
+        "confirmation_actor_id": "ID пользователя CRM, сделавшего отметку",
+        "confirmation_actor_name": "Пользователь CRM, сделавший отметку",
+        "confirmation_recorded_at": "Время фиксации ручного подтверждения",
         "executive_document_id": "Документ в реестре CRM №",
         "executive_document_internal_uuid": "Внутренний UUID карточки CRM (не внешний ID C13.4)",
         "executive_document_type": "Тип документа в реестре CRM",
@@ -3811,6 +3815,8 @@ def _render_construction_journal_print(data, project, title_versions):
     }
 
     def fmt_value(value):
+        if value == "manual_crm_checkbox":
+            return "Ручная отметка пользователя CRM (без OTP)"
         if value is True:
             return "да"
         if value is False or value is None:
@@ -4533,6 +4539,7 @@ def create_construction_journal_entry(h, conn, jid):
         if payload.get("confirmed_signed") is not True:
             raise ApiError(400, "Подтвердите, что исполнительный документ фактически подписан всеми необходимыми лицами")
         clean["confirmed_signed"] = True
+        clean["confirmation_method"] = "manual_crm_checkbox"
         raw_document_id = payload.get("executive_document_id")
         if raw_document_id in (None, ""):
             raise ApiError(400, "Укажите исполнительный документ из реестра CRM")
@@ -4636,20 +4643,42 @@ def create_construction_journal_entry(h, conn, jid):
             h.send_json({"entry": _construction_journal_entry_payload(existing, conn),
                          "idempotent": True})
             return
+        created_at = now_iso()
+        stored_payload = dict(clean)
+        if section_no == 5:
+            stored_payload.update({
+                "confirmation_actor_id": int(user["id"]),
+                "confirmation_actor_name": str(user.get("name") or ""),
+                "confirmation_recorded_at": created_at,
+            })
         record_uuid = str(uuid.uuid4())
         cur = conn.execute(
             "INSERT INTO construction_journal_entries (company_id, project_id, journal_id, section_no, entry_date, "
             "payload_json, correction_of_id, correction_reason, request_id, request_fingerprint, created_by, "
             "created_by_name, created_at, c13_4_record_uuid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], project["id"], journal["id"], section_no, entry_date,
-             json.dumps(clean, ensure_ascii=False), correction_of_id, correction_reason, request_id,
-             fingerprint, user["id"], str(user.get("name") or ""), now_iso(), record_uuid))
+             json.dumps(stored_payload, ensure_ascii=False), correction_of_id, correction_reason, request_id,
+             fingerprint, user["id"], str(user.get("name") or ""), created_at, record_uuid))
         conn.execute(
             "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
             "actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
             (user["company_id"], project["id"], journal["id"], "entry_added",
              f"Добавлена запись раздела {section_no}, ID {cur.lastrowid}", user["id"],
-             str(user.get("name") or ""), now_iso()))
+             str(user.get("name") or ""), created_at))
+        if section_no == 5:
+            confirmation_details = (
+                f"Ручная отметка пользователя CRM для записи {cur.lastrowid}; "
+                f"UUID карточки CRM {clean['executive_document_internal_uuid']}, "
+                f"редакция {clean['executive_document_version']}, "
+                f"SHA-256 приложенного оригинала {clean['signed_original_sha256']}. "
+                "CRM не проверяет личность подписантов, полномочия или подпись."
+            )
+            conn.execute(
+                "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
+                "actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                (user["company_id"], project["id"], journal["id"],
+                 "section5_manual_confirmation_recorded", confirmation_details,
+                 user["id"], str(user.get("name") or ""), created_at))
         log_audit(conn, user, "construction_journal_entry_added", "construction_journal", journal["id"],
                   f"Добавлена запись раздела {section_no}", project_id=project["id"])
     entry = conn.execute("SELECT * FROM construction_journal_entries WHERE id=?", (cur.lastrowid,)).fetchone()

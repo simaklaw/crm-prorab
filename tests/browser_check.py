@@ -313,6 +313,8 @@ def main():
             owner.wait_for_function("() => [...document.querySelector('#construction-journal-entry-form select[name=\"signed_original_file_id\"]')?.options || []].some(option => option.value)")
             owner.select_option('#construction-journal-entry-form select[name="signed_original_file_id"]',
                                 str(aosr_document["file_id"]))
+            expect("OTP не используется" in owner.locator(".overlay").inner_text(),
+                   "форма явно отделяет ручное подтверждение от OTP")
             owner.check('#construction-journal-entry-form input[name="confirmed_signed"]')
             owner.click('#construction-journal-entry-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
@@ -321,8 +323,11 @@ def main():
             signer_text = journal_card.inner_text()
             expect("Заявление E2E, не сверено" in signer_text
                    and "заявлен, CRM не проверяла" in signer_text
+                   and "Способ подтверждения в CRM" in signer_text
+                   and "Ручная отметка пользователя CRM (без OTP)" in signer_text
+                   and "Время фиксации ручного подтверждения" in signer_text
                    and "[object Object]" not in signer_text,
-                   "Section 5 отображает структурированный identity snapshot без имитации проверки")
+                   "Section 5 отображает provenance ручного подтверждения и identity snapshot без имитации проверки")
             journal_card.locator("details summary").filter(has_text="Записи журнала").click()
             journal_card.locator('[data-journal-entry="3"]').click()
             owner.wait_for_selector("#construction-journal-entry-form")

@@ -527,7 +527,10 @@ class V5Test(unittest.TestCase):
                 "document_date": executive_document["document_date"], "work_type": "Гидроизоляция",
                 "work_location": "Оси 1–2",
                 "signers": "ООО Заказчик — Директор — Петров П.П.; ООО Подрядчик — Начальник участка — Иванов И.И.",
-                "confirmed_signed": True, "executive_document_id": executive_document["id"]}}
+                "confirmed_signed": True, "executive_document_id": executive_document["id"],
+                "confirmation_method": "otp_verified", "confirmation_actor_id": 999999,
+                "confirmation_actor_name": "Клиентская подмена",
+                "confirmation_recorded_at": "2000-01-01T00:00:00+00:00"}}
         mismatched_signers = {**linked_entry, "request_id": "execsigners-" + suffix,
             "payload": {**linked_entry["payload"], "signers": "Подписанты, не совпадающие с карточкой"}}
         st, error = self.owner.json("POST",
@@ -569,6 +572,11 @@ class V5Test(unittest.TestCase):
         self.assertEqual(signer_identity_snapshot[0]["external_person_id_source"], identity_source)
         self.assertEqual(signer_identity_snapshot[0]["external_person_id_status"], "declared_not_verified")
         self.assertEqual(signer_identity_snapshot[1]["external_person_id_status"], "not_provided")
+        self.assertEqual(stored_payload["confirmation_method"], "manual_crm_checkbox")
+        self.assertEqual(stored_payload["confirmation_actor_id"], signed_result["entry"]["created_by"])
+        self.assertEqual(stored_payload["confirmation_actor_name"], signed_result["entry"]["created_by_name"])
+        self.assertEqual(stored_payload["confirmation_recorded_at"], signed_result["entry"]["created_at"])
+        self.assertNotEqual(stored_payload["confirmation_actor_name"], "Клиентская подмена")
         self.assertNotIn("signatureIsPresent", json.dumps(stored_payload))
         st, print_html, _ = self.owner.raw(
             "GET", f"/api/construction-journals/{journal['id']}/print")
@@ -577,6 +585,10 @@ class V5Test(unittest.TestCase):
         self.assertIn(uppercase_person_guid.lower(), print_text)
         self.assertIn(identity_source, print_text)
         self.assertIn("declared_not_verified", print_text)
+        self.assertIn("Способ подтверждения в CRM", print_text)
+        self.assertIn("Ручная отметка пользователя CRM", print_text)
+        self.assertIn("ID пользователя CRM, сделавшего отметку", print_text)
+        self.assertIn("Время фиксации ручного подтверждения", print_text)
         self.assertNotIn("[object Object]", print_text)
         self.assertNotIn("signatureIsPresent", print_text)
         self.assertEqual(stored_payload["signed_original_file_id"], signed_attachment["file_id"])
@@ -588,6 +600,27 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, repeated_entry)
         self.assertTrue(repeated_entry["idempotent"])
         self.assertEqual(repeated_entry["entry"]["payload"], stored_payload)
+        with sqlite3.connect(self.db) as audit_db:
+            confirmation_event = audit_db.execute(
+                "SELECT id, actor_id, actor_name, created_at, details FROM construction_journal_events "
+                "WHERE journal_id=? AND event='section5_manual_confirmation_recorded'",
+                (journal["id"],)).fetchone()
+            event_count = audit_db.execute(
+                "SELECT COUNT(*) FROM construction_journal_events "
+                "WHERE journal_id=? AND event='section5_manual_confirmation_recorded'",
+                (journal["id"],)).fetchone()[0]
+        self.assertIsNotNone(confirmation_event)
+        self.assertEqual(event_count, 1)
+        self.assertEqual(confirmation_event[1], stored_payload["confirmation_actor_id"])
+        self.assertEqual(confirmation_event[2], stored_payload["confirmation_actor_name"])
+        self.assertEqual(confirmation_event[3], stored_payload["confirmation_recorded_at"])
+        self.assertIn(executive_document["internal_uuid"], confirmation_event[4])
+        self.assertIn(signed_attachment["sha256"], confirmation_event[4])
+        with sqlite3.connect(self.db) as audit_db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                audit_db.execute(
+                    "UPDATE construction_journal_events SET details='tampered' WHERE id=?",
+                    (confirmation_event[0],))
 
         updated_participants = [
             {**participants_with_identity[0], "external_person_id": "",
@@ -765,7 +798,7 @@ class V5Test(unittest.TestCase):
         self.assertIn("text/html", headers.get("Content-Type", ""))
         printed = raw.decode("utf-8")
         self.assertIn("Рабочая форма CRM; не является электронным журналом XML", printed)
-        self.assertIn("Пользователь подтвердил факт подписания; CRM не проверяла подписи и полномочия", printed)
+        self.assertIn("Пользователь CRM вручную подтвердил факт подписания; CRM не проверяла подписи и полномочия", printed)
         self.assertIn("Внутренний UUID карточки CRM (не внешний ID C13.4)", printed)
         self.assertIn(executive_document["internal_uuid"], printed)
         self.assertIn("Общий журнал работ № " + payload["journal_number"], printed)
