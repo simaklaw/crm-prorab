@@ -239,7 +239,8 @@ def main():
             owner.fill('#aosr-draft-form input[name="work_location"]', "Оси 1–2, отметка -3.200")
             owner.fill('#aosr-draft-form input[name="project_document"]', "РД-E2E, лист 1")
             owner.fill('#aosr-draft-form textarea[name="participants"]',
-                       "Иванов Иван Иванович | Представитель подрядчика | ООО E2E | Приказ № 1 | 550E8400-E29B-41D4-A716-446655440000 | Заявление E2E, не сверено")
+                       "Иванов Иван Иванович | Представитель подрядчика | ООО E2E | Приказ № 1 | 550E8400-E29B-41D4-A716-446655440000 | Заявление E2E, не сверено\n"
+                       "Петров Пётр Петрович | Инженер подрядчика | ООО E2E | Приказ № 2")
             owner.click('#aosr-draft-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_selector("text=Заполнение карточки:")
@@ -350,13 +351,18 @@ def main():
                 const text = document.querySelector('#section5-participant-preview-content')?.innerText || '';
                 return text.includes('550e8400-e29b-41d4-a716-446655440000')
                     && text.includes('Заявление E2E, не сверено')
+                    && text.includes('Петров Пётр Петрович')
                     && text.includes('Заявлен; CRM не проверяет');
             }""")
             preview_text = owner.locator("#section5-participant-preview-content").inner_text()
+            missing_guid_preview = owner.locator(".section5-participant-preview-item").nth(1).inner_text()
             expect("Иванов Иван Иванович" in preview_text
                    and "CRM не подтверждает личность, источник или полномочия" in owner.locator(".section5-participant-preview").inner_text()
                    and owner.locator("#section5-participant-preview-content input, #section5-participant-preview-content select, #section5-participant-preview-content textarea").count() == 0,
                    "Section 5 показывает read-only данные выбранной карточки как заявленные и непроверенные")
+            expect("Внешний GUID" in missing_guid_preview and "Не предоставлен" in missing_guid_preview
+                   and "Заявленный источник" in missing_guid_preview and "Не указан" in missing_guid_preview,
+                   "Section 5 явно показывает состояние участника без заявленного GUID")
             owner.check('#construction-journal-entry-form input[name="confirmed_signed"]')
             owner.select_option('#construction-journal-entry-form select[name="executive_document_id"]', "")
             cleared_preview = owner.locator("#section5-participant-preview-content").inner_text()
