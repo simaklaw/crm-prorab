@@ -700,14 +700,21 @@ class V5Test(unittest.TestCase):
         self.assertEqual(work_entry["entry"]["payload"]["contractor_representative"], "Иванов И.И.")
         self.assertEqual(work_entry["entry"]["payload"]["contractor_position"], "Начальник участка")
 
-        forbidden = {**work, "section_no": 4, "request_id": "control-" + suffix}
-        st, error = self.foreman.json("POST",
-            f"/api/construction-journals/{journal['id']}/entries", forbidden)
-        self.assertEqual(st, 403, error)
-        forbidden = {**work, "section_no": 6, "request_id": "state-" + suffix}
-        st, error = self.owner.json("POST",
-            f"/api/construction-journals/{journal['id']}/entries", forbidden)
-        self.assertEqual(st, 403, error)
+        for client, role, section_no in (
+            (self.owner, "owner", 4), (self.foreman, "foreman", 4),
+            (self.owner, "owner", 6), (self.foreman, "foreman", 6),
+        ):
+            forbidden = {**work, "section_no": section_no,
+                         "request_id": f"section-{section_no}-{role}-" + suffix}
+            st, error = client.json("POST",
+                f"/api/construction-journals/{journal['id']}/entries", forbidden)
+            self.assertEqual(st, 403, (section_no, role, error))
+        with sqlite3.connect(self.db) as journal_db:
+            unsupported_entries = journal_db.execute(
+                "SELECT COUNT(*) FROM construction_journal_entries "
+                "WHERE journal_id=? AND section_no IN (4,6)", (journal["id"],)
+            ).fetchone()[0]
+        self.assertEqual(unsupported_entries, 0)
 
         correction = {**work, "request_id": "correct-" + suffix,
                       "correction_of_id": work_entry["entry"]["id"],
