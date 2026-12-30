@@ -1277,6 +1277,47 @@ def _migration_014_c13_4_stable_identifiers(conn):
                          (str(uuid.uuid4()), row[id_column]))
 
 
+def _migration_015_construction_journal_participants(conn):
+    """Заявленные представители журнала. Запись не подтверждает полномочия."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS construction_journal_participants (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL,
+            project_id INTEGER NOT NULL REFERENCES projects(id),
+            journal_id INTEGER NOT NULL REFERENCES construction_journals(id),
+            c13_4_participant_uuid TEXT NOT NULL,
+            party_role TEXT NOT NULL,
+            organization_name TEXT NOT NULL,
+            inn TEXT NOT NULL DEFAULT '',
+            ogrn TEXT NOT NULL DEFAULT '',
+            last_name TEXT NOT NULL,
+            first_name TEXT NOT NULL,
+            middle_name TEXT NOT NULL DEFAULT '',
+            position TEXT NOT NULL,
+            authority_doc_name TEXT NOT NULL,
+            authority_doc_number TEXT NOT NULL,
+            authority_doc_date TEXT NOT NULL,
+            nrs_number TEXT NOT NULL DEFAULT '',
+            authority_status TEXT NOT NULL DEFAULT 'declared_not_verified',
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NOT NULL,
+            actor_id INTEGER NOT NULL,
+            actor_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(company_id, request_id),
+            UNIQUE(c13_4_participant_uuid)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_construction_journal_participants_journal "
+                 "ON construction_journal_participants(company_id, journal_id, id)")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_construction_journal_participants_no_update
+        BEFORE UPDATE ON construction_journal_participants
+        BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_PARTICIPANT_IMMUTABLE'); END""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_construction_journal_participants_no_delete
+        BEFORE DELETE ON construction_journal_participants
+        BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_PARTICIPANT_IMMUTABLE'); END""")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1292,6 +1333,7 @@ SCHEMA_MIGRATIONS = [
     (12, "construction_journal_title_versions", _migration_012_construction_journal_title_versions),
     (13, "normative_rate_codes", _migration_013_normative_rate_codes),
     (14, "c13_4_stable_identifiers", _migration_014_c13_4_stable_identifiers),
+    (15, "construction_journal_participants", _migration_015_construction_journal_participants),
 ]
 
 
@@ -1334,6 +1376,7 @@ def ensure_project_archive_triggers(conn):
         "project_files", "snags", "shifts", "time_entries", "materials", "stock_moves",
         "purchase_requests", "construction_journals", "construction_journal_entries",
         "construction_journal_events", "construction_journal_title_versions",
+        "construction_journal_participants",
         "construction_object_identifier_versions",
     )
     existing_tables = {row["name"] for row in conn.execute(
@@ -3361,6 +3404,91 @@ def _construction_journal_row(conn, user, jid):
     return row
 
 
+_JOURNAL_PARTY_ROLES = {
+    "developer": "Застройщик",
+    "technical_customer": "Технический заказчик",
+    "operating_entity": "Лицо, ответственное за эксплуатацию здания, сооружения",
+    "regional_operator": "Региональный оператор",
+    "design_organization": "Лицо, осуществляющее подготовку проектной документации",
+    "construction_organization": "Лицо, осуществляющее строительство",
+}
+_JOURNAL_PARTICIPANT_AUTHORITY_STATUS = "declared_not_verified"
+
+
+def _digits_checksum(digits, coefficients):
+    return sum(digit * coefficient for digit, coefficient in zip(digits, coefficients)) % 11 % 10
+
+
+def _valid_inn(value):
+    if not re.fullmatch(r"\d{10}|\d{12}", value):
+        return False
+    digits = [int(char) for char in value]
+    if len(value) == 10:
+        return _digits_checksum(digits, (2, 4, 10, 3, 5, 9, 4, 6, 8)) == digits[9]
+    return (_digits_checksum(digits, (7, 2, 4, 10, 3, 5, 9, 4, 6, 8)) == digits[10]
+            and _digits_checksum(digits, (3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8)) == digits[11])
+
+
+def _valid_ogrn(value):
+    if re.fullmatch(r"\d{13}", value):
+        return int(value[:12]) % 11 % 10 == int(value[12])
+    if re.fullmatch(r"\d{15}", value):
+        return int(value[:14]) % 13 % 10 == int(value[14])
+    return False
+
+
+def _participant_public(row):
+    item = dict(row)
+    item["party_role_label"] = _JOURNAL_PARTY_ROLES.get(item["party_role"], item["party_role"])
+    item["authority_document"] = {
+        "name": item["authority_doc_name"],
+        "number": item["authority_doc_number"],
+        "date": item["authority_doc_date"],
+    }
+    item["authority_status"] = _JOURNAL_PARTICIPANT_AUTHORITY_STATUS
+    item["verification"] = _JOURNAL_PARTICIPANT_AUTHORITY_STATUS
+    return item
+
+
+def _clean_journal_participant(body):
+    if not isinstance(body, dict):
+        raise ApiError(400, "Сведения о представителе должны быть объектом")
+    supplied_status = body.get("authority_status")
+    if supplied_status not in (None, "", _JOURNAL_PARTICIPANT_AUTHORITY_STATUS):
+        raise ApiError(400, "CRM не подтверждает полномочия; статус проверки задать нельзя")
+    if str(body.get("c13_4_participant_uuid") or "").strip():
+        raise ApiError(400, "GUID представителя назначает CRM. Внешний идентификатор участника XML сюда не принимается")
+    role = str(body.get("party_role") or "").strip()
+    if role in ("construction_control", "customer_construction_control", "state_supervision",
+                "gsn", "supervisory_authority"):
+        raise ApiError(400, "Роли строительного контроля заказчика и государственного надзора этой записью не создаются")
+    if role not in _JOURNAL_PARTY_ROLES:
+        raise ApiError(400, "Укажите сторону из титульного перечня журнала")
+    clean = {
+        "party_role": role,
+        "organization_name": _journal_text(body, "organization_name", "Организация", 250, True),
+        "last_name": _journal_text(body, "last_name", "Фамилия", 80, True),
+        "first_name": _journal_text(body, "first_name", "Имя", 80, True),
+        "middle_name": _journal_text(body, "middle_name", "Отчество", 80),
+        "position": _journal_text(body, "position", "Должность", 200, True),
+        "authority_doc_name": _journal_text(body, "authority_doc_name", "Наименование документа о полномочиях", 250, True),
+        "authority_doc_number": _journal_text(body, "authority_doc_number", "Номер документа о полномочиях", 120, True),
+        "authority_doc_date": valid_date_str(body.get("authority_doc_date"), "Дата документа о полномочиях"),
+        "nrs_number": _journal_text(body, "nrs_number", "Номер записи в НРС", 40),
+    }
+    inn = _journal_text(body, "inn", "ИНН", 12)
+    ogrn = _journal_text(body, "ogrn", "ОГРН", 15)
+    if inn and not _valid_inn(inn):
+        raise ApiError(400, "ИНН не проходит проверку формата и контрольного числа")
+    if ogrn and not _valid_ogrn(ogrn):
+        raise ApiError(400, "ОГРН или ОГРНИП не проходит проверку формата и контрольного числа")
+    if clean["nrs_number"] and not re.fullmatch(r"[0-9A-Za-zА-Яа-яЁё./-]{1,40}", clean["nrs_number"]):
+        raise ApiError(400, "Номер НРС содержит недопустимые символы")
+    clean["inn"] = inn
+    clean["ogrn"] = ogrn
+    return clean
+
+
 def _construction_journal_payload(row, conn):
     data = dict(row)
     data["parties"] = json.loads(data.pop("parties_json") or "{}")
@@ -3376,6 +3504,10 @@ def _construction_journal_payload(row, conn):
         data["entries"].append(item)
     data["sections"] = {str(section): sum(1 for entry in data["entries"] if entry["section_no"] == section)
                         for section in (1, 2, 3, 5)}
+    participants = conn.execute(
+        "SELECT * FROM construction_journal_participants WHERE company_id=? AND journal_id=? ORDER BY id",
+        (row["company_id"], row["id"])).fetchall()
+    data["participants"] = [_participant_public(participant) for participant in participants]
     data["mode_label"] = "Рабочий реестр / бумажная заготовка"
     data["title_version"] = int(data.get("title_version") or 1)
     return data
@@ -3489,6 +3621,31 @@ def _render_construction_journal_print(data, project, title_versions):
                         e(label), e(values[0]), e(values[1]), e(values[2]), e(values[3])))
         return "".join(rows) or "<tr><td colspan='5'>Сведения о сторонах не заполнены.</td></tr>"
 
+    def participant_rows():
+        rows = []
+        for participant in data.get("participants") or []:
+            document = participant.get("authority_document") or {}
+            requisites = "{}, № {} от {}".format(
+                document.get("name") or "", document.get("number") or "", document.get("date") or "")
+            person = " ".join(part for part in (
+                participant.get("last_name"), participant.get("first_name"), participant.get("middle_name")) if part)
+            extra = []
+            if participant.get("inn"):
+                extra.append("ИНН " + str(participant["inn"]))
+            if participant.get("ogrn"):
+                extra.append("ОГРН " + str(participant["ogrn"]))
+            if participant.get("nrs_number"):
+                extra.append("НРС " + str(participant["nrs_number"]) + " (не проверен)")
+            rows.append(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td></tr>".format(
+                    e(participant.get("party_role_label") or ""),
+                    e(participant.get("organization_name") or ""),
+                    e(person),
+                    e(participant.get("position") or ""),
+                    e(requisites + (("; " + ", ".join(extra)) if extra else "")),
+                    e(participant.get("c13_4_participant_uuid") or "")))
+        return "".join(rows)
+
     def entry_rows(section_no):
         rows = []
         for entry in data.get("entries", []):
@@ -3565,6 +3722,11 @@ def _render_construction_journal_print(data, project, title_versions):
 <h2>Титульные сведения о сторонах строительства</h2>
 <table><thead><tr><th>Сторона</th><th>Организация</th><th>Представитель</th><th>Должность</th><th>Основание полномочий</th></tr></thead>
 <tbody>{party_rows()}</tbody></table>
+<p>Таблица выше — свободные титульные сведения. Она не заменяет карточку представителя и не подтверждает полномочия.</p>
+<h2>Заявленные представители</h2>
+<p>Каждая строка внесена пользователем CRM. Статус полномочий: заявлено, CRM не проверяет. GUID назначает CRM как стабильный идентификатор своей записи; это не идентификатор участника из внешнего XML-пакета и не подтверждение НРС. Такая запись не открывает разделы 4 и 6.</p>
+<table><thead><tr><th>Сторона</th><th>Организация</th><th>Представитель</th><th>Должность</th><th>Документ о полномочиях</th><th>GUID записи CRM</th></tr></thead>
+<tbody>{participant_rows() or "<tr><td colspan='6'>Структурированные представители не внесены.</td></tr>"}</tbody></table>
 <h2>История титульных сведений</h2>
 <table><thead><tr><th>Редакция</th><th>Дата</th><th>Автор</th><th>Основание изменения</th></tr></thead>
 <tbody>{version_rows}</tbody></table>
@@ -3966,6 +4128,64 @@ def close_construction_journal(h, conn, jid):
                   f"Закрыт журнал № {current['journal_number']}", project_id=project["id"])
     updated = _construction_journal_row(conn, user, jid)
     h.send_json({"journal": _construction_journal_payload(updated, conn), "idempotent": False})
+
+
+@route("POST", r"/api/construction-journals/(?P<jid>\d+)/participants")
+def create_construction_journal_participant(h, conn, jid):
+    user = h.require_user(conn, "owner")
+    journal = _construction_journal_row(conn, user, jid)
+    project = _change_order_project(conn, user, journal["project_id"])
+    if project["archived_at"]:
+        raise ApiError(409, "Объект находится в архиве")
+    body = h.json_body()
+    clean = _clean_journal_participant(body)
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    fingerprint = _journal_fingerprint({"journal_id": journal["id"], **clean})
+    with write_transaction(conn):
+        duplicate = conn.execute(
+            "SELECT * FROM construction_journal_participants WHERE company_id=? AND request_id=?",
+            (user["company_id"], request_id)).fetchone()
+        if duplicate:
+            if (duplicate["request_fingerprint"] != fingerprint
+                    or int(duplicate["journal_id"]) != int(journal["id"])):
+                raise ApiError(409, "Этот request_id уже использован для другого представителя")
+            h.send_json({"participant": _participant_public(duplicate), "idempotent": True})
+            return
+        current = _construction_journal_row(conn, user, jid)
+        if current["status"] != "active":
+            raise ApiError(409, "Закрытый журнал нельзя дополнять")
+        participant_uuid = str(uuid.uuid4())
+        cur = conn.execute(
+            "INSERT INTO construction_journal_participants ("
+            "company_id, project_id, journal_id, c13_4_participant_uuid, party_role, "
+            "organization_name, inn, ogrn, last_name, first_name, middle_name, position, "
+            "authority_doc_name, authority_doc_number, authority_doc_date, nrs_number, "
+            "authority_status, request_id, request_fingerprint, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], journal["id"], participant_uuid, clean["party_role"],
+             clean["organization_name"], clean["inn"], clean["ogrn"], clean["last_name"],
+             clean["first_name"], clean["middle_name"], clean["position"],
+             clean["authority_doc_name"], clean["authority_doc_number"], clean["authority_doc_date"],
+             clean["nrs_number"], _JOURNAL_PARTICIPANT_AUTHORITY_STATUS, request_id, fingerprint,
+             user["id"], str(user.get("name") or ""), now_iso()))
+        participant_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
+            "actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (user["company_id"], project["id"], journal["id"], "participant_declared",
+             "Заявлен представитель стороны «{}»: {} {}.".format(
+                 _JOURNAL_PARTY_ROLES[clean["party_role"]], clean["last_name"], clean["first_name"]),
+             user["id"], str(user.get("name") or ""), now_iso()))
+        log_audit(conn, user, "construction_journal_participant_declared",
+                  "construction_journal_participant", participant_id,
+                  "Заявлен представитель журнала № " + current["journal_number"],
+                  project_id=project["id"])
+    row = conn.execute(
+        "SELECT * FROM construction_journal_participants WHERE id=? AND company_id=?",
+        (participant_id, user["company_id"])).fetchone()
+    h.send_json({"participant": _participant_public(row), "idempotent": False}, status=201)
 
 
 @route("POST", r"/api/construction-journals/(?P<jid>\d+)/entries")

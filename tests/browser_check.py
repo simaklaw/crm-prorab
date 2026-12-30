@@ -257,6 +257,20 @@ def main():
             journal_card.locator("details summary").click()
             expect("Армирование фундаментной плиты" in journal_card.inner_text(),
                    "рабочая запись отображается в общем журнале")
+            journal_card.locator("[data-journal-participant]").click()
+            owner.wait_for_selector("#construction-journal-participant-form")
+            owner.fill('#construction-journal-participant-form input[name="organization_name"]', "ООО Подрядчик E2E")
+            owner.fill('#construction-journal-participant-form input[name="last_name"]', "Иванов")
+            owner.fill('#construction-journal-participant-form input[name="first_name"]', "Иван")
+            owner.fill('#construction-journal-participant-form input[name="position"]', "Начальник участка")
+            owner.fill('#construction-journal-participant-form input[name="authority_doc_name"]', "Приказ")
+            owner.fill('#construction-journal-participant-form input[name="authority_doc_number"]', "5")
+            owner.fill('#construction-journal-participant-form input[name="authority_doc_date"]', "2026-12-01")
+            owner.click('#construction-journal-participant-form button[type="submit"]')
+            owner.wait_for_selector(".overlay", state="detached")
+            owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('Иванов Иван')")
+            expect("заявлено, CRM не проверяет полномочия" in owner.locator("#construction-journal-list").inner_text(),
+                   "карточка журнала показывает, что полномочия представителя не проверены")
 
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")

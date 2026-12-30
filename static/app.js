@@ -1874,6 +1874,8 @@ function renderConstructionJournalWorkspace(body, data) {
             <div class="muted small">Титульные сведения: редакция ${esc(j.title_version || 1)}${j.actual_end_date ? " · фактическое окончание " + fmtDate(j.actual_end_date) : ""}${j.closed_at ? " · закрыт " + fmtDate(j.closed_at) + (j.closed_by_name ? " (" + esc(j.closed_by_name) + ")" : "") : ""}</div>
             <div class="muted small">${j.entries.length} записей · разделы: ${Object.entries(j.sections).map(([k,v]) => k + " — " + v).join(" · ") || "пока пусто"}</div>
             <div class="muted small">Режим: ${esc(j.mode_label)}. Это не XML-журнал по приказу № 1026/пр; CRM не проверяет электронные подписи или полномочия представителей.</div>
+            <div class="muted small">${(j.participants || []).length ? "Заявленные представители (" + j.participants.length + "): " + j.participants.map(p => esc(p.last_name) + " " + esc(p.first_name)).join(", ") + ". Статус: заявлено, CRM не проверяет полномочия." : "Структурированные представители не внесены. Свободный текст титула не подтверждает полномочия."}</div>
+            ${(j.participants || []).length ? "<details><summary>Карточки представителей</summary>" + j.participants.map(p => "<div class=\"document-meta\"><b>" + esc(p.party_role_label) + "</b> · " + esc(p.organization_name) + "<br>" + esc([p.last_name, p.first_name, p.middle_name].filter(Boolean).join(" ")) + " · " + esc(p.position) + "<br>Документ: " + esc(p.authority_document?.name || "") + " № " + esc(p.authority_document?.number || "") + " от " + fmtDate(p.authority_document?.date) + "<br><span class=\"muted small\">GUID записи CRM: <code>" + esc(p.c13_4_participant_uuid) + "</code>" + (p.inn ? " · ИНН " + esc(p.inn) : "") + (p.ogrn ? " · ОГРН " + esc(p.ogrn) : "") + (p.nrs_number ? " · НРС " + esc(p.nrs_number) + " (не проверен)" : "") + " · " + esc(p.authority_status) + "</span></div>").join("") + "</details>" : ""}
             <details><summary>Записи журнала</summary>
               ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id + (e.correction_of_uuid ? " (GUID " + esc(e.correction_of_uuid) + ")" : "") : ""}<br><span class="muted small">Стабильный GUID записи CRM: <code>${esc(e.c13_4_record_uuid || "не задан")}</code></span><br>${Object.entries(e.payload || {}).filter(([,v]) => v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",contractor_representative:"Представитель подрядчика",contractor_position:"Должность представителя подрядчика",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM",signed_original_file_id:"Подписанный оригинал, файл №",signed_original_name:"Подписанный оригинал",signed_original_sha256:"SHA-256 оригинала",signed_original_size_bytes:"Размер оригинала, байт",signed_original_uploaded_at:"Оригинал загружен"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
             </details>
@@ -1883,12 +1885,15 @@ function renderConstructionJournalWorkspace(body, data) {
             ${j.status === "active" ? `
               <button class="btn btn-ghost btn-sm" data-journal-entry="1" data-journal-id="${j.id}">Персонал · раздел 1</button>
               <button class="btn btn-ghost btn-sm" data-journal-entry="3" data-journal-id="${j.id}">Работы · раздел 3</button>
-              ${state.me?.role === "owner" ? '<button class="btn btn-ghost btn-sm" data-journal-entry="2" data-journal-id="' + j.id + '">Спецжурналы · раздел 2</button><button class="btn btn-ghost btn-sm" data-journal-entry="5" data-journal-id="' + j.id + '">Исполнительные документы · раздел 5</button><button class="btn btn-ghost btn-sm" data-journal-title="' + j.id + '">Титульные сведения</button><button class="btn btn-ghost btn-sm" data-journal-close="' + j.id + '">Закрыть журнал</button>' : ""}
+              ${state.me?.role === "owner" ? '<button class="btn btn-ghost btn-sm" data-journal-participant="' + j.id + '">Представитель</button><button class="btn btn-ghost btn-sm" data-journal-entry="2" data-journal-id="' + j.id + '">Спецжурналы · раздел 2</button><button class="btn btn-ghost btn-sm" data-journal-entry="5" data-journal-id="' + j.id + '">Исполнительные документы · раздел 5</button><button class="btn btn-ghost btn-sm" data-journal-title="' + j.id + '">Титульные сведения</button><button class="btn btn-ghost btn-sm" data-journal-close="' + j.id + '">Закрыть журнал</button>' : ""}
             ` : ""}
           </div>
         </article>`).join("") : '<div class="card empty"><h3>Общий журнал пока не создан</h3><p>Создайте рабочую карточку журнала и вносите подтверждённые записи по мере выполнения работ.</p></div>';
       list.querySelectorAll("[data-journal-entry]").forEach(button => {
         button.onclick = () => openConstructionJournalEntryModal(data, button.dataset.journalId, Number(button.dataset.journalEntry), load);
+      });
+      list.querySelectorAll("[data-journal-participant]").forEach(button => {
+        button.onclick = () => openConstructionJournalParticipantModal(data, button.dataset.journalParticipant, load);
       });
       list.querySelectorAll("[data-journal-title]").forEach(button => {
         button.onclick = () => {
@@ -1940,6 +1945,53 @@ function openConstructionObjectIdentifiersModal(data, identifiers, onSuccess) {
         request_id:"object-guid-"+(crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))
       }});
       closeModal(); toast("Реквизиты GUID сохранены с историей изменений"); await onSuccess();
+    } catch(error) { busy(button,false); toast(error.message,"error"); }
+  };
+}
+
+function openConstructionJournalParticipantModal(data, journalId, onSuccess) {
+  const m = openModal(`
+    <h2>Заявленный представитель</h2>
+    <p class="muted small">Карточка фиксирует сведения, которые внёс пользователь. CRM проверяет формат ИНН и ОГРН, но не полномочия, не НРС и не подпись. Запись не открывает разделы 4 и 6 и не является участником XML-пакета.</p>
+    <form id="construction-journal-participant-form" class="form-grid">
+      <label class="full">Сторона<select name="party_role" required>
+        <option value="developer">Застройщик</option>
+        <option value="technical_customer">Технический заказчик</option>
+        <option value="operating_entity">Лицо, ответственное за эксплуатацию</option>
+        <option value="regional_operator">Региональный оператор</option>
+        <option value="design_organization">Лицо, готовящее проектную документацию</option>
+        <option value="construction_organization" selected>Лицо, осуществляющее строительство</option>
+      </select></label>
+      <label class="full">Организация<input name="organization_name" required maxlength="250"></label>
+      <label>ИНН, если известен<input name="inn" inputmode="numeric" maxlength="12"></label>
+      <label>ОГРН или ОГРНИП, если известен<input name="ogrn" inputmode="numeric" maxlength="15"></label>
+      <label>Фамилия<input name="last_name" required maxlength="80"></label>
+      <label>Имя<input name="first_name" required maxlength="80"></label>
+      <label>Отчество<input name="middle_name" maxlength="80"></label>
+      <label>Должность<input name="position" required maxlength="200"></label>
+      <label class="full">Наименование документа о полномочиях<input name="authority_doc_name" required maxlength="250" placeholder="Приказ, доверенность или устав"></label>
+      <label>Номер документа<input name="authority_doc_number" required maxlength="120"></label>
+      <label>Дата документа<input name="authority_doc_date" type="date" required></label>
+      <label class="full">Номер НРС, если указан в документе<input name="nrs_number" maxlength="40" placeholder="Не проверяется"></label>
+      <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-participant-cancel">Отмена</button><button class="btn btn-primary" type="submit">Сохранить заявленные сведения</button></div>
+    </form>`);
+  m.querySelector("#journal-participant-cancel").onclick = closeModal;
+  const form = m.querySelector("#construction-journal-participant-form");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const f = form.elements;
+    const button = form.querySelector('[type="submit"]');
+    busy(button, true);
+    try {
+      await api(`/api/construction-journals/${Number(journalId)}/participants`, {method:"POST", body:{
+        party_role:f.party_role.value, organization_name:f.organization_name.value,
+        inn:f.inn.value, ogrn:f.ogrn.value, last_name:f.last_name.value, first_name:f.first_name.value,
+        middle_name:f.middle_name.value, position:f.position.value,
+        authority_doc_name:f.authority_doc_name.value, authority_doc_number:f.authority_doc_number.value,
+        authority_doc_date:f.authority_doc_date.value, nrs_number:f.nrs_number.value,
+        request_id:"jparty-"+(crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))
+      }});
+      closeModal(); toast("Сведения о представителе сохранены без проверки полномочий"); await onSuccess();
     } catch(error) { busy(button,false); toast(error.message,"error"); }
   };
 }

@@ -685,6 +685,130 @@ class V5Test(unittest.TestCase):
             conn.close()
 
 
+    def test_declared_journal_participants_are_typed_immutable_and_not_authority(self):
+        suffix = str(time.time_ns())[-10:]
+        st, created = self.owner.json("POST", "/api/projects/1/construction-journals", {
+            "journal_number": "ОЖР-УЧ-" + suffix,
+            "construction_type": "construction",
+            "start_date": "2026-12-01",
+            "parties": {"construction_organization": {
+                "organization": "ООО Подрядчик", "representative": "Иванов И.И.",
+                "position": "Начальник участка", "authority": "свободный текст титула"}},
+            "request_id": "journal-party-" + suffix,
+        })
+        self.assertEqual(st, 201, created)
+        journal_id = created["journal"]["id"]
+        self.assertEqual(created["journal"]["participants"], [])
+        body = {
+            "party_role": "construction_organization",
+            "organization_name": "ООО Подрядчик участка",
+            "inn": "1000000002",
+            "ogrn": "1000000000000",
+            "last_name": "Иванов",
+            "first_name": "Иван",
+            "middle_name": "Иванович",
+            "position": "Начальник участка",
+            "authority_doc_name": "Приказ",
+            "authority_doc_number": "5-у",
+            "authority_doc_date": "2026-11-01",
+            "nrs_number": "ПИ-000000",
+            "request_id": "participant-" + suffix,
+        }
+        st, created_participant = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants", body)
+        self.assertEqual(st, 201, created_participant)
+        participant = created_participant["participant"]
+        self.assertFalse(created_participant["idempotent"])
+        self.assertEqual(participant["authority_status"], "declared_not_verified")
+        self.assertEqual(participant["verification"], "declared_not_verified")
+        self.assertEqual(str(uuid.UUID(participant["c13_4_participant_uuid"])),
+                         participant["c13_4_participant_uuid"])
+        self.assertNotEqual(participant["c13_4_participant_uuid"],
+                            created["journal"]["c13_4_document_uuid"])
+        self.assertEqual(participant["authority_document"],
+                         {"name": "Приказ", "number": "5-у", "date": "2026-11-01"})
+        self.assertEqual(participant["party_role_label"], "Лицо, осуществляющее строительство")
+
+        st, duplicate = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants", body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["idempotent"])
+        self.assertEqual(duplicate["participant"]["id"], participant["id"])
+
+        st, error = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants",
+            {**body, "last_name": "Петров"})
+        self.assertEqual(st, 409, error)
+        for invalid in (
+            {**body, "request_id": "bad-inn-" + suffix, "inn": "1000000000"},
+            {**body, "request_id": "bad-ogrn-" + suffix, "ogrn": "1000000000001"},
+            {**body, "request_id": "bad-role-" + suffix, "party_role": "state_supervision"},
+            {**body, "request_id": "bad-control-" + suffix, "party_role": "construction_control"},
+            {**body, "request_id": "bad-status-" + suffix, "authority_status": "verified"},
+            {**body, "request_id": "bad-guid-" + suffix,
+             "c13_4_participant_uuid": "11111111-1111-4111-8111-111111111111"},
+            {**body, "request_id": "bad-doc-" + suffix, "authority_doc_name": ""},
+        ):
+            st, error = self.owner.json(
+                "POST", f"/api/construction-journals/{journal_id}/participants", invalid)
+            self.assertEqual(st, 400, error)
+
+        st, error = self.foreman.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants",
+            {**body, "request_id": "foreman-" + suffix})
+        self.assertEqual(st, 403, error)
+        st, error = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/entries",
+            {"section_no": 4, "entry_date": "2026-12-02", "payload": {},
+             "request_id": "section4-" + suffix})
+        self.assertEqual(st, 403, error)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/construction-journals")
+        self.assertEqual(st, 200, listed)
+        stored = next(item for item in listed["journals"] if item["id"] == journal_id)
+        self.assertEqual(len(stored["participants"]), 1)
+        self.assertEqual(stored["participants"][0]["last_name"], "Иванов")
+        self.assertIn("свободный текст титула",
+                      stored["parties"]["construction_organization"]["authority"])
+
+        st, raw, _ = self.owner.raw("GET", f"/api/construction-journals/{journal_id}/print")
+        self.assertEqual(st, 200)
+        printed = raw.decode("utf-8")
+        self.assertIn("Иванов Иван Иванович", printed)
+        self.assertIn("заявлено, CRM не проверяет", printed)
+        self.assertIn(participant["c13_4_participant_uuid"], printed)
+        self.assertIn("не открывает разделы 4 и 6", printed)
+
+        st, closed = self.owner.json("POST", f"/api/construction-journals/{journal_id}/close", {
+            "actual_end_date": "2026-12-20",
+            "close_reason": "Работы по тестовому журналу завершены",
+            "confirmed_closed": True,
+            "request_id": "close-party-" + suffix,
+        })
+        self.assertEqual(st, 200, closed)
+        st, error = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants",
+            {**body, "request_id": "after-close-" + suffix})
+        self.assertEqual(st, 409, error)
+        st, replay = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants", body)
+        self.assertEqual(st, 200, replay)
+        self.assertTrue(replay["idempotent"])
+
+        conn = sqlite3.connect(self.db)
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE construction_journal_participants SET last_name='Подмена' WHERE id=?",
+                    (participant["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "DELETE FROM construction_journal_participants WHERE id=?",
+                    (participant["id"],))
+        finally:
+            conn.close()
+
+
     def test_c13_4_object_identifiers_api_validation_history_and_access(self):
         suffix = str(time.time_ns())[-10:]
         object_id = "123e4567-e89b-42d3-a456-426614174000"
@@ -1353,7 +1477,8 @@ class V5Test(unittest.TestCase):
                               (10, "aook_structured_payload"), (11, "construction_journals"),
                               (12, "construction_journal_title_versions"),
                               (13, "normative_rate_codes"),
-                              (14, "c13_4_stable_identifiers")])
+                              (14, "c13_4_stable_identifiers"),
+                              (15, "construction_journal_participants")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
@@ -1361,7 +1486,8 @@ class V5Test(unittest.TestCase):
                           "customer_advance_allocation_reversals", "stock_cost_events",
                           "stock_inventory_adjustments", "executive_documents",
                           "executive_document_events", "executive_document_versions",
-                          "construction_object_identifier_versions"):
+                          "construction_object_identifier_versions",
+                          "construction_journal_participants"):
                 self.assertIsNotNone(conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
                 ).fetchone())
@@ -1414,7 +1540,7 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 14)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 15)
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
