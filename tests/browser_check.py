@@ -40,6 +40,35 @@ def expect(cond, msg):
     ok(msg)
 
 
+def tiny_pdf():
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    stream = b"0 0 0 rg 20 20 80 25 re f\nBT /F1 14 Tf 20 65 Td (PDF viewer test) Tj ET\n"
+    objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"endstream")
+    output = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for index, body in enumerate(objects, 1):
+        offsets.append(len(output))
+        output.extend(f"{index} 0 obj\n".encode())
+        output.extend(body)
+        output.extend(b"\nendobj\n")
+    xref_offset = len(output)
+    output.extend(f"xref\n0 {len(objects) + 1}\n".encode())
+    output.extend(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        output.extend(f"{offset:010d} 00000 n \n".encode())
+    output.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n".encode()
+    )
+    return bytes(output)
+
+
 class ServerProc:
     def __init__(self):
         self.proc = None
@@ -1390,6 +1419,59 @@ def main():
                    "отметка дефекта на плане создана")
             expect(owner.locator(".snag-pin").count() == 1, "пин дефекта виден на плане")
             shot(owner, "21-plan-snag")
+
+            # --- PDF.js: локальные assets и встроенный мобильный viewer ---
+            pdf_asset = owner.request.get(BASE + "/static/pdfjs/pdf.min.mjs")
+            expect(pdf_asset.status == 200 and "javascript" in pdf_asset.headers.get("content-type", ""),
+                   "локальный PDF.js доступен без CDN с JavaScript MIME")
+            worker_asset = owner.request.get(BASE + "/static/pdfjs/pdf.worker.min.mjs")
+            expect(worker_asset.status == 200 and "javascript" in worker_asset.headers.get("content-type", ""),
+                   "PDF.js worker доступен локально с module MIME")
+            owner.click("#upload-file-btn")
+            owner.wait_for_selector("#up-file")
+            owner.set_input_files("#up-file", {
+                "name": "viewer-test.pdf", "mimeType": "application/pdf", "buffer": tiny_pdf()
+            })
+            owner.click("#up-send")
+            owner.wait_for_selector(".toast")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('viewer-test.pdf')")
+            owner.set_viewport_size({"width": 390, "height": 844})
+            pdf_open = owner.locator(".doc-row").filter(has_text="viewer-test.pdf").locator("[data-pdf-preview]")
+            expect(pdf_open.count() == 1, "список документов содержит загруженный viewer-test.pdf")
+            pdf_open.click()
+            owner.wait_for_selector(".pdf-viewer-modal #pdf-viewer-canvas")
+            viewer_box = owner.locator(".pdf-viewer-modal").bounding_box()
+            expect(viewer_box is not None and viewer_box["width"] <= 390,
+                   "PDF viewer помещается в мобильную ширину 390px")
+            try:
+                owner.wait_for_function(
+                    "() => document.querySelector('#pdf-page-status')?.textContent.includes('Страница 1 из 1')",
+                    timeout=15000,
+                )
+            except Exception as err:
+                status = owner.locator("#pdf-page-status").inner_text()
+                detail = owner.locator("#pdf-viewer-error").inner_text()
+                raise AssertionError(f"PDF.js не завершил рендер: status={status!r}; error={detail!r}") from err
+            expect("Страница 1 из 1" in owner.locator("#pdf-page-status").inner_text(),
+                   "PDF.js отображает страницу и число страниц")
+            owner.wait_for_function("""() => {
+                const c = document.querySelector('#pdf-viewer-canvas');
+                if (!c || !c.width || !c.height) return false;
+                const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                for (let i = 0; i < d.length; i += 4) if (d[i] < 80 && d[i + 1] < 80 && d[i + 2] < 80) return true;
+                return false;
+            }""")
+            zoom_before = owner.locator("#pdf-page-status").inner_text()
+            owner.click("#pdf-zoom-in")
+            owner.wait_for_function("""before => document.querySelector('#pdf-page-status')?.textContent !== before""",
+                                    arg=zoom_before)
+            expect("масштаб 125%" in owner.locator("#pdf-page-status").inner_text(),
+                   "PDF.js изменяет масштаб страницы")
+            owner.keyboard.press("Escape")
+            owner.wait_for_selector(".pdf-viewer-modal", state="detached")
+            expect(pdf_open.evaluate("el => document.activeElement === el"),
+                   "закрытие PDF viewer возвращает фокус к кнопке открытия")
+            owner.set_viewport_size({"width": 1280, "height": 900})
 
             # --- справочник расценок: позиция на месте, импорт в смету «Гаража» ---
             owner.wait_for_selector("#sn-form", state="detached")

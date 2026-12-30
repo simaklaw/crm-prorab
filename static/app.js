@@ -1,4 +1,4 @@
-/* СтройCRM — клиент. Без внешних библиотек, шрифтов и аналитики. */
+/* СтройCRM — клиент. Внешние ресурсы не загружаются; PDF.js хранится локально. */
 "use strict";
 
 const state = {
@@ -11,6 +11,7 @@ const state = {
 const app = document.getElementById("app");
 const modalRoot = document.getElementById("modal-root");
 let modalReturnFocus = null;
+let pdfViewerCleanup = null;
 
 /* ---------- утилиты ---------- */
 
@@ -120,6 +121,11 @@ function openModal(html) {
 }
 
 function closeModal() {
+  if (pdfViewerCleanup) {
+    const cleanup = pdfViewerCleanup;
+    pdfViewerCleanup = null;
+    cleanup();
+  }
   modalRoot.innerHTML = "";
   const target = modalReturnFocus;
   modalReturnFocus = null;
@@ -4616,7 +4622,9 @@ async function renderPlansTab(body, data) {
         <div class="muted small">${fmtDate(f.created_at)} · ${(f.size_bytes / 1024).toFixed(0)} КБ${f.created_by_name ? ` · ${esc(f.created_by_name)}` : ""}
         ${f.open_snags ? ` · <span class="err-text">открытых дефектов: ${f.open_snags}</span>` : ""}</div></div>
       <div class="actions">
-        <a class="btn btn-ghost btn-sm" href="/api/files/${f.id}" target="_blank" rel="noopener">Открыть</a>
+        ${f.name.toLowerCase().endsWith(".pdf")
+          ? `<button class="btn btn-ghost btn-sm" type="button" data-pdf-preview="${f.id}">Просмотр PDF</button>`
+          : `<a class="btn btn-ghost btn-sm" href="/api/files/${f.id}" target="_blank" rel="noopener">Открыть</a>`}
         ${state.me?.role === "owner" ? `<button class="btn btn-bad btn-sm" data-del-file="${f.id}">Удалить</button>` : ""}
       </div>
     </div>`;
@@ -4645,6 +4653,10 @@ async function renderPlansTab(body, data) {
       busy(b, false); toast(err.message, "error");
     }
   });
+  body.querySelectorAll("[data-pdf-preview]").forEach(b => b.onclick = () => {
+    const file = docs.find(f => f.id === Number(b.dataset.pdfPreview));
+    if (file) openPdfViewer(file);
+  });
   body.querySelectorAll("a[href^='/api/files/']").forEach(a => {
     const f = files.find(x => `/api/files/${x.id}` === a.getAttribute("href"));
     if (f && f.kind === "model3d") {
@@ -4655,6 +4667,115 @@ async function renderPlansTab(body, data) {
     }
   });
   await renderSnagsArea(document.getElementById("snag-area"), data, plans);
+}
+
+async function openPdfViewer(file) {
+  const dialog = openModal(`
+    <h2 id="pdf-viewer-title"></h2>
+    <div class="pdf-viewer-toolbar">
+      <button type="button" class="btn btn-ghost btn-sm" id="pdf-prev" aria-label="Предыдущая страница" disabled>Назад</button>
+      <span id="pdf-page-status" class="small muted" role="status" aria-live="polite">Загружаем PDF…</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="pdf-next" aria-label="Следующая страница" disabled>Далее</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="pdf-zoom-out" aria-label="Уменьшить масштаб" disabled>−</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="pdf-zoom-in" aria-label="Увеличить масштаб" disabled>+</button>
+      <button type="button" class="btn btn-primary btn-sm" id="pdf-close">Закрыть</button>
+    </div>
+    <div id="pdf-viewer-error" class="banner banner-error hidden" role="alert"></div>
+    <div class="pdf-viewer-scroll" id="pdf-viewer-scroll">
+      <canvas class="pdf-viewer-canvas" id="pdf-viewer-canvas" aria-label="Страница PDF"></canvas>
+    </div>`);
+  dialog.classList.add("pdf-viewer-modal");
+  const title = dialog.querySelector("#pdf-viewer-title");
+  const status = dialog.querySelector("#pdf-page-status");
+  const errorBox = dialog.querySelector("#pdf-viewer-error");
+  const scroll = dialog.querySelector("#pdf-viewer-scroll");
+  const canvas = dialog.querySelector("#pdf-viewer-canvas");
+  const prev = dialog.querySelector("#pdf-prev");
+  const next = dialog.querySelector("#pdf-next");
+  const zoomOut = dialog.querySelector("#pdf-zoom-out");
+  const zoomIn = dialog.querySelector("#pdf-zoom-in");
+  title.textContent = file.name;
+  dialog.querySelector("#pdf-close").onclick = closeModal;
+
+  let loadingTask = null;
+  let renderTask = null;
+  let pdfDocument = null;
+  let pageNumber = 1;
+  let zoom = 1;
+  let renderGeneration = 0;
+  let disposed = false;
+  const resizeHandler = () => { if (pdfDocument && !disposed) renderPage(); };
+  pdfViewerCleanup = () => {
+    disposed = true;
+    renderGeneration += 1;
+    if (renderTask) renderTask.cancel();
+    if (loadingTask) loadingTask.destroy().catch(() => {});
+    window.removeEventListener("resize", resizeHandler);
+  };
+
+  async function renderPage() {
+    if (!pdfDocument || disposed) return;
+    const generation = ++renderGeneration;
+    if (renderTask) renderTask.cancel();
+    try {
+      const page = await pdfDocument.getPage(pageNumber);
+      if (disposed || generation !== renderGeneration) return;
+      const baseViewport = page.getViewport({ scale: 1 });
+      const fitWidth = Math.max(240, Math.min(1000, scroll.clientWidth - 24));
+      const fitScale = fitWidth / baseViewport.width;
+      const viewport = page.getViewport({ scale: fitScale * zoom });
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
+      canvas.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
+      canvas.style.width = `${Math.floor(viewport.width)}px`;
+      canvas.style.height = `${Math.floor(viewport.height)}px`;
+      const context = canvas.getContext("2d", { alpha: false });
+      renderTask = page.render({
+        canvasContext: context,
+        viewport,
+        transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0],
+      });
+      await renderTask.promise;
+      if (disposed || generation !== renderGeneration) return;
+      status.textContent = `Страница ${pageNumber} из ${pdfDocument.numPages} · масштаб ${Math.round(zoom * 100)}%`;
+      prev.disabled = pageNumber <= 1;
+      next.disabled = pageNumber >= pdfDocument.numPages;
+      zoomOut.disabled = zoom <= 0.5;
+      zoomIn.disabled = zoom >= 2.5;
+    } catch (err) {
+      if (err?.name === "RenderingCancelledException" || disposed) return;
+      errorBox.textContent = `Не удалось отобразить страницу: ${err?.message || "ошибка рендеринга"}`;
+      errorBox.classList.remove("hidden");
+    }
+  }
+
+  prev.onclick = () => { if (pageNumber > 1) { pageNumber -= 1; renderPage(); } };
+  next.onclick = () => { if (pdfDocument && pageNumber < pdfDocument.numPages) { pageNumber += 1; renderPage(); } };
+  zoomOut.onclick = () => { zoom = Math.max(0.5, zoom - 0.25); renderPage(); };
+  zoomIn.onclick = () => { zoom = Math.min(2.5, zoom + 0.25); renderPage(); };
+  window.addEventListener("resize", resizeHandler);
+
+  try {
+    const pdfjs = await import("/static/pdfjs/pdf.min.mjs");
+    if (disposed) return;
+    pdfjs.GlobalWorkerOptions.workerSrc = "/static/pdfjs/pdf.worker.min.mjs";
+    loadingTask = pdfjs.getDocument({
+      url: `/api/files/${Number(file.id)}`,
+      cMapUrl: "/static/pdfjs/cmaps/",
+      cMapPacked: true,
+      standardFontDataUrl: "/static/pdfjs/standard_fonts/",
+      wasmUrl: "/static/pdfjs/wasm/",
+      isEvalSupported: false,
+    });
+    pdfDocument = await loadingTask.promise;
+    if (disposed) return;
+    await renderPage();
+  } catch (err) {
+    if (disposed) return;
+    status.textContent = "PDF не открыт";
+    errorBox.textContent = `Не удалось открыть PDF: ${err?.message || "ошибка чтения файла"}`;
+    errorBox.classList.remove("hidden");
+  }
 }
 
 async function renderSnagsArea(area, data, plans) {

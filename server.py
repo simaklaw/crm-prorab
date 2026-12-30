@@ -1924,6 +1924,28 @@ def index(h, conn):
     h.send_html((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
 
 
+@route("GET", r"/static/pdfjs/(?P<name>[A-Za-z0-9_.\-/]+)")
+def pdfjs_static_file(h, conn, name):
+    root = (STATIC_DIR / "pdfjs").resolve()
+    path = (root / name).resolve()
+    if not path.is_file() or not path.is_relative_to(root):
+        raise ApiError(404, "Файл не найден")
+    content_types = {
+        ".mjs": "text/javascript", ".js": "text/javascript",
+        ".wasm": "application/wasm", ".ttf": "font/ttf",
+        ".pfb": "application/octet-stream", ".bcmap": "application/octet-stream",
+        ".txt": "text/plain",
+    }
+    data = path.read_bytes()
+    h.send_response(200)
+    h.send_header("Content-Type", content_types.get(path.suffix, "application/octet-stream"))
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("X-Content-Type-Options", "nosniff")
+    h.end_headers()
+    h.wfile.write(data)
+
+
 @route("GET", r"/static/(?P<name>[A-Za-z0-9_.\-]+)")
 def static_file(h, conn, name):
     p = STATIC_DIR / name
