@@ -641,6 +641,17 @@ class V5Test(unittest.TestCase):
         self.assertEqual(updated_document["document"]["participants"][1]["external_person_id"],
                          "550e8400-e29b-41d4-a716-446655440001")
 
+        st, replay_after_identity_update = self.owner.json(
+            "POST", f"/api/construction-journals/{journal['id']}/entries", linked_entry)
+        self.assertEqual(st, 200, replay_after_identity_update)
+        self.assertTrue(replay_after_identity_update["idempotent"])
+        self.assertEqual(replay_after_identity_update["entry"]["payload"], stored_payload)
+        changed_replay = {**linked_entry, "payload": {
+            **linked_entry["payload"], "work_location": "Изменённое место работ"}}
+        st, changed_replay_error = self.owner.json(
+            "POST", f"/api/construction-journals/{journal['id']}/entries", changed_replay)
+        self.assertEqual(st, 409, changed_replay_error)
+
         # Позднее изменение карточки документа не переписывает снимок Section 5.
         st, later_attachment = self.owner.json(
             "POST", f"/api/executive-documents/{executive_document['id']}/attachments", {

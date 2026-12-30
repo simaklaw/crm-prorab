@@ -4043,6 +4043,28 @@ def _journal_fingerprint(payload):
         separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _construction_journal_entry_fingerprint(journal_id, section_no, entry_date, payload,
+                                            correction_of_id, correction_reason):
+    if section_no == 5:
+        source = payload if isinstance(payload, dict) else {}
+        payload = {key: source.get(key, "") for key in (
+            "document_name", "document_number", "document_date", "work_type",
+            "work_location", "signers")}
+        payload.update({
+            "confirmed_signed": source.get("confirmed_signed") is True,
+            "executive_document_id": source.get("executive_document_id"),
+            "signed_original_file_id": source.get("signed_original_file_id"),
+        })
+    return _journal_fingerprint({
+        "journal_id": journal_id,
+        "section_no": section_no,
+        "entry_date": entry_date,
+        "payload": payload,
+        "correction_of_id": correction_of_id,
+        "correction_reason": correction_reason,
+    })
+
+
 def _construction_object_identifiers_payload(project, conn):
     history = conn.execute(
         "SELECT version, permanent_object_id, permanent_object_uuid, "
@@ -4500,6 +4522,18 @@ def create_construction_journal_entry(h, conn, jid):
         clean[key] = _journal_text(payload, key, label, limit, required)
         if key in ("start_date","end_date","issued_date","handover_date","document_date") and clean[key]:
             clean[key] = valid_date_str(clean[key], label)
+    request_id = str(body.get("request_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
+        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
+    correction_of_id = body.get("correction_of_id")
+    if correction_of_id not in (None, ""):
+        try:
+            correction_of_id = int(correction_of_id)
+        except (TypeError, ValueError):
+            raise ApiError(400, "Некорректная ссылка на исправляемую запись")
+    else:
+        correction_of_id = None
+    correction_reason = _journal_text(body, "correction_reason", "Причина исправления", 500)
     if section_no == 3:
         raw_participant_id = payload.get("contractor_participant_id")
         if raw_participant_id in (None, ""):
@@ -4549,6 +4583,33 @@ def create_construction_journal_entry(h, conn, jid):
             raise ApiError(400, "Некорректный идентификатор исполнительного документа")
         if isinstance(raw_document_id, bool) or executive_document_id < 1:
             raise ApiError(400, "Некорректный идентификатор исполнительного документа")
+        clean["executive_document_id"] = executive_document_id
+        raw_file_id = payload.get("signed_original_file_id")
+        signed_file_id = None
+        if raw_file_id not in (None, "") and not isinstance(raw_file_id, bool):
+            try:
+                candidate_file_id = int(raw_file_id)
+            except (TypeError, ValueError):
+                candidate_file_id = None
+            if candidate_file_id is not None and candidate_file_id > 0:
+                signed_file_id = candidate_file_id
+        if signed_file_id is not None:
+            clean["signed_original_file_id"] = signed_file_id
+            request_fingerprint = _construction_journal_entry_fingerprint(
+                journal["id"], section_no, entry_date, clean, correction_of_id, correction_reason)
+            existing = conn.execute(
+                "SELECT * FROM construction_journal_entries WHERE company_id=? AND request_id=?",
+                (user["company_id"], request_id)).fetchone()
+            if existing:
+                existing_payload = json.loads(existing["payload_json"] or "{}")
+                existing_fingerprint = _construction_journal_entry_fingerprint(
+                    existing["journal_id"], existing["section_no"], existing["entry_date"],
+                    existing_payload, existing["correction_of_id"], existing["correction_reason"])
+                if existing_fingerprint != request_fingerprint:
+                    raise ApiError(409, "Этот request_id уже использован для другой записи")
+                h.send_json({"entry": _construction_journal_entry_payload(existing, conn),
+                             "idempotent": True})
+                return
         executive_document = conn.execute(
             "SELECT * FROM executive_documents WHERE id=? AND company_id=? AND project_id=?",
             (executive_document_id, user["company_id"], journal["project_id"])).fetchone()
@@ -4574,7 +4635,16 @@ def create_construction_journal_entry(h, conn, jid):
         expected_signers = stored_signers[:1500]
         if clean["signers"] != expected_signers:
             raise ApiError(400, "Должности и ФИО подписантов должны совпадать с участниками карточки исполнительного документа")
-        clean["executive_document_id"] = executive_document_id
+        if signed_file_id is None:
+            if raw_file_id in (None, ""):
+                raise ApiError(400, "Укажите подписанный оригинал документа — приложение из карточки исполнительного документа")
+            try:
+                signed_file_id = int(raw_file_id)
+            except (TypeError, ValueError):
+                raise ApiError(400, "Некорректный идентификатор подписанного оригинала")
+            if isinstance(raw_file_id, bool) or signed_file_id < 1:
+                raise ApiError(400, "Некорректный идентификатор подписанного оригинала")
+            clean["signed_original_file_id"] = signed_file_id
         clean["executive_document_internal_uuid"] = str(executive_document["internal_uuid"])
         clean["executive_document_type"] = str(executive_document["doc_type"])
         clean["executive_document_version"] = int(executive_document["version"] or 1)
@@ -4584,15 +4654,6 @@ def create_construction_journal_entry(h, conn, jid):
             _executive_document_signer_identity_snapshot(participants)
         attachments = json.loads(executive_document["attachments_json"] or "[]")
         clean["executive_document_attachments_count"] = len(attachments)
-        raw_file_id = payload.get("signed_original_file_id")
-        if raw_file_id in (None, ""):
-            raise ApiError(400, "Укажите подписанный оригинал документа — приложение из карточки исполнительного документа")
-        try:
-            signed_file_id = int(raw_file_id)
-        except (TypeError, ValueError):
-            raise ApiError(400, "Некорректный идентификатор подписанного оригинала")
-        if isinstance(raw_file_id, bool) or signed_file_id < 1:
-            raise ApiError(400, "Некорректный идентификатор подписанного оригинала")
         original = next((item for item in attachments
                          if isinstance(item, dict) and item.get("file_id") == signed_file_id), None)
         if not original:
@@ -4602,7 +4663,6 @@ def create_construction_journal_entry(h, conn, jid):
             (signed_file_id, user["company_id"], journal["project_id"])).fetchone()
         if not stored_file:
             raise ApiError(404, "Файл подписанного оригинала не найден на этом объекте")
-        clean["signed_original_file_id"] = signed_file_id
         clean["signed_original_name"] = str(original.get("name") or stored_file["name"])[:200]
         clean["signed_original_sha256"] = str(original.get("sha256") or "")[:64]
         clean["signed_original_size_bytes"] = int(original.get("size_bytes") or stored_file["size_bytes"] or 0)
@@ -4611,15 +4671,6 @@ def create_construction_journal_entry(h, conn, jid):
         raise ApiError(400, "Для раздела 1 укажите дату начала или окончания работы специалиста")
     if section_no == 1 and clean.get("start_date") and clean.get("end_date") and clean["end_date"] < clean["start_date"]:
         raise ApiError(400, "Дата окончания работы специалиста не может быть раньше даты начала")
-    correction_of_id = body.get("correction_of_id")
-    if correction_of_id not in (None, ""):
-        try:
-            correction_of_id = int(correction_of_id)
-        except (TypeError, ValueError):
-            raise ApiError(400, "Некорректная ссылка на исправляемую запись")
-    else:
-        correction_of_id = None
-    correction_reason = _journal_text(body, "correction_reason", "Причина исправления", 500)
     if correction_of_id:
         if not correction_reason:
             raise ApiError(400, "Для исправляющей записи укажите причину")
@@ -4627,18 +4678,17 @@ def create_construction_journal_entry(h, conn, jid):
                              (correction_of_id, journal["id"], user["company_id"])).fetchone()
         if not prior or prior["section_no"] != section_no:
             raise ApiError(400, "Исправляемая запись не найдена в этом разделе журнала")
-    request_id = str(body.get("request_id") or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
-        raise ApiError(400, "Нужен request_id длиной 8–64 символа")
-    fp_payload = {"journal_id": journal["id"], "section_no": section_no, "entry_date": entry_date,
-                  "payload": clean, "correction_of_id": correction_of_id, "correction_reason": correction_reason}
-    fingerprint = hashlib.sha256(json.dumps(fp_payload, ensure_ascii=False, sort_keys=True,
-        separators=(",", ":")).encode("utf-8")).hexdigest()
+    fingerprint = _construction_journal_entry_fingerprint(
+        journal["id"], section_no, entry_date, clean, correction_of_id, correction_reason)
     with write_transaction(conn):
         existing = conn.execute("SELECT * FROM construction_journal_entries WHERE company_id=? AND request_id=?",
                                  (user["company_id"], request_id)).fetchone()
         if existing:
-            if existing["request_fingerprint"] != fingerprint:
+            existing_payload = json.loads(existing["payload_json"] or "{}")
+            existing_fingerprint = _construction_journal_entry_fingerprint(
+                existing["journal_id"], existing["section_no"], existing["entry_date"],
+                existing_payload, existing["correction_of_id"], existing["correction_reason"])
+            if existing_fingerprint != fingerprint:
                 raise ApiError(409, "Этот request_id уже использован для другой записи")
             h.send_json({"entry": _construction_journal_entry_payload(existing, conn),
                          "idempotent": True})
