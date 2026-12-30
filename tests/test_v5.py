@@ -104,6 +104,67 @@ END-ISO-10303-21;
 """
 
 
+class ExecutiveDocumentSignerIdentitySnapshotTest(unittest.TestCase):
+    def test_complete_guid_and_source_are_declared_not_verified(self):
+        valid_guid = "550e8400-e29b-41d4-a716-446655440000"
+        source = "Заявлено пользователем"
+        snapshot = server._executive_document_signer_identity_snapshot([{
+            "name": "Полные данные", "role": "Представитель",
+            "external_person_id": valid_guid.upper(), "external_person_id_source": source,
+        }])
+
+        self.assertEqual(snapshot[0]["external_person_id_status"], "declared_not_verified")
+        self.assertEqual(snapshot[0]["external_person_id"], valid_guid.upper())
+
+    def test_absent_guid_and_source_are_not_provided(self):
+        snapshot = server._executive_document_signer_identity_snapshot([
+            {"name": "Без внешнего GUID", "role": "Представитель"},
+        ])
+
+        self.assertEqual(snapshot[0]["external_person_id_status"], "not_provided")
+        self.assertEqual(snapshot[0]["external_person_id"], "")
+        self.assertEqual(snapshot[0]["external_person_id_source"], "")
+
+    def test_partial_or_unpaired_guid_is_invalid_or_incomplete(self):
+        valid_guid = "550e8400-e29b-41d4-a716-446655440000"
+        partial_guid = "550e8400-e29b-41D4-A716"
+        source = "Заявлено пользователем"
+        participants = [
+            {"name": "Усечённый GUID", "role": "Представитель",
+             "external_person_id": partial_guid},
+            {"name": "Нет источника", "role": "Представитель",
+             "external_person_id": valid_guid},
+            {"name": "Источник без GUID", "role": "Представитель",
+             "external_person_id_source": source},
+            {"name": "Некорректный GUID", "role": "Представитель",
+             "external_person_id": "not-a-guid", "external_person_id_source": source},
+        ]
+        snapshot = server._executive_document_signer_identity_snapshot(participants)
+
+        self.assertEqual([item["external_person_id_status"] for item in snapshot], [
+            "invalid_or_incomplete", "invalid_or_incomplete",
+            "invalid_or_incomplete", "invalid_or_incomplete",
+        ])
+        self.assertEqual(snapshot[0]["external_person_id"], partial_guid)
+        self.assertEqual(snapshot[0]["external_person_id_source"], "")
+
+    def test_participant_cleaner_rejects_partial_or_unpaired_guid(self):
+        valid_guid = "550e8400-e29b-41d4-a716-446655440000"
+        partial_guid = "550e8400-e29b-41D4-A716"
+        source = "Заявлено пользователем"
+        for person_id, person_source in (
+            (partial_guid, ""), (valid_guid, ""), ("", source),
+            ("not-a-guid", source),
+        ):
+            with self.subTest(person_id=person_id, person_source=person_source):
+                with self.assertRaises(server.ApiError):
+                    server._clean_executive_document_participant({
+                        "name": "Тестовый участник", "role": "Представитель",
+                        "external_person_id": person_id,
+                        "external_person_id_source": person_source,
+                    }, "AOSR")
+
+
 class V5Test(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
