@@ -1318,6 +1318,21 @@ def _migration_015_construction_journal_participants(conn):
         BEGIN SELECT RAISE(ABORT, 'CONSTRUCTION_JOURNAL_PARTICIPANT_IMMUTABLE'); END""")
 
 
+def _migration_016_journal_participant_authority_files(conn):
+    """Неизменяемая ссылка и snapshot предоставленного файла основания."""
+    columns = {row["name"] for row in conn.execute(
+        "PRAGMA table_info(construction_journal_participants)").fetchall()}
+    if "authority_file_id" not in columns:
+        conn.execute("ALTER TABLE construction_journal_participants ADD COLUMN "
+                     "authority_file_id INTEGER REFERENCES project_files(id)")
+    if "authority_file_snapshot_json" not in columns:
+        conn.execute("ALTER TABLE construction_journal_participants ADD COLUMN "
+                     "authority_file_snapshot_json TEXT NOT NULL DEFAULT '{}'")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_construction_journal_participants_authority_file "
+                 "ON construction_journal_participants(authority_file_id) "
+                 "WHERE authority_file_id IS NOT NULL")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "legacy_schema_baseline", lambda conn: None),
     (2, "project_expenses_ledger", _migration_002_project_expenses),
@@ -1334,6 +1349,7 @@ SCHEMA_MIGRATIONS = [
     (13, "normative_rate_codes", _migration_013_normative_rate_codes),
     (14, "c13_4_stable_identifiers", _migration_014_c13_4_stable_identifiers),
     (15, "construction_journal_participants", _migration_015_construction_journal_participants),
+    (16, "journal_participant_authority_files", _migration_016_journal_participant_authority_files),
 ]
 
 
@@ -3445,6 +3461,12 @@ def _participant_public(row):
         "number": item["authority_doc_number"],
         "date": item["authority_doc_date"],
     }
+    try:
+        authority_file = json.loads(item.get("authority_file_snapshot_json") or "{}")
+    except (TypeError, json.JSONDecodeError):
+        authority_file = {}
+    item["authority_file"] = authority_file or None
+    item.pop("authority_file_snapshot_json", None)
     item["authority_status"] = _JOURNAL_PARTICIPANT_AUTHORITY_STATUS
     item["verification"] = _JOURNAL_PARTICIPANT_AUTHORITY_STATUS
     return item
@@ -3476,6 +3498,15 @@ def _clean_journal_participant(body):
         "authority_doc_date": valid_date_str(body.get("authority_doc_date"), "Дата документа о полномочиях"),
         "nrs_number": _journal_text(body, "nrs_number", "Номер записи в НРС", 40),
     }
+    raw_file_id = body.get("authority_file_id")
+    if raw_file_id in (None, ""):
+        clean["authority_file_id"] = None
+    elif type(raw_file_id) is int and raw_file_id > 0:
+        clean["authority_file_id"] = raw_file_id
+    elif isinstance(raw_file_id, str) and re.fullmatch(r"[1-9][0-9]*", raw_file_id.strip()):
+        clean["authority_file_id"] = int(raw_file_id.strip())
+    else:
+        raise ApiError(400, "Файл-основание должен быть выбран из документов объекта")
     inn = _journal_text(body, "inn", "ИНН", 12)
     ogrn = _journal_text(body, "ogrn", "ОГРН", 15)
     if inn and not _valid_inn(inn):
@@ -3487,6 +3518,28 @@ def _clean_journal_participant(body):
     clean["inn"] = inn
     clean["ogrn"] = ogrn
     return clean
+
+
+def _journal_authority_file_snapshot(conn, company_id, project_id, file_id):
+    if file_id is None:
+        return None
+    row = conn.execute(
+        "SELECT f.* FROM project_files f WHERE f.id=? AND f.company_id=? AND f.project_id=? "
+        "AND f.kind='doc' AND f.report_id IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM purchase_documents pd WHERE pd.file_id=f.id)",
+        (int(file_id), int(company_id), int(project_id))).fetchone()
+    if not row:
+        raise ApiError(400, "Файл должен быть документом, загруженным в тот же объект")
+    contents = bytes(row["data"])
+    return {
+        "id": int(row["id"]),
+        "name": str(row["name"]),
+        "mime": str(row["mime"] or ""),
+        "size_bytes": len(contents),
+        "sha256": hashlib.sha256(contents).hexdigest(),
+        "uploaded_at": str(row["created_at"]),
+        "verification": "user_provided_not_verified",
+    }
 
 
 def _construction_journal_payload(row, conn):
@@ -3625,8 +3678,14 @@ def _render_construction_journal_print(data, project, title_versions):
         rows = []
         for participant in data.get("participants") or []:
             document = participant.get("authority_document") or {}
+            authority_file = participant.get("authority_file") or {}
             requisites = "{}, № {} от {}".format(
                 document.get("name") or "", document.get("number") or "", document.get("date") or "")
+            file_details = "—"
+            if authority_file:
+                file_details = "{} ({} байт), SHA-256 {} — не проверен CRM".format(
+                    authority_file.get("name") or "Файл", authority_file.get("size_bytes", ""),
+                    authority_file.get("sha256") or "не указан")
             person = " ".join(part for part in (
                 participant.get("last_name"), participant.get("first_name"), participant.get("middle_name")) if part)
             extra = []
@@ -3637,12 +3696,13 @@ def _render_construction_journal_print(data, project, title_versions):
             if participant.get("nrs_number"):
                 extra.append("НРС " + str(participant["nrs_number"]) + " (не проверен)")
             rows.append(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td></tr>".format(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td></tr>".format(
                     e(participant.get("party_role_label") or ""),
                     e(participant.get("organization_name") or ""),
                     e(person),
                     e(participant.get("position") or ""),
                     e(requisites + (("; " + ", ".join(extra)) if extra else "")),
+                    e(file_details),
                     e(participant.get("c13_4_participant_uuid") or "")))
         return "".join(rows)
 
@@ -3724,9 +3784,9 @@ def _render_construction_journal_print(data, project, title_versions):
 <tbody>{party_rows()}</tbody></table>
 <p>Таблица выше — свободные титульные сведения. Она не заменяет карточку представителя и не подтверждает полномочия.</p>
 <h2>Заявленные представители</h2>
-<p>Каждая строка внесена пользователем CRM. Статус полномочий: заявлено, CRM не проверяет. GUID назначает CRM как стабильный идентификатор своей записи; это не идентификатор участника из внешнего XML-пакета и не подтверждение НРС. Такая запись не открывает разделы 4 и 6.</p>
-<table><thead><tr><th>Сторона</th><th>Организация</th><th>Представитель</th><th>Должность</th><th>Документ о полномочиях</th><th>GUID записи CRM</th></tr></thead>
-<tbody>{participant_rows() or "<tr><td colspan='6'>Структурированные представители не внесены.</td></tr>"}</tbody></table>
+<p>Каждая строка внесена пользователем CRM. Статус полномочий: заявлено, CRM не проверяет. Приложенный файл и его SHA-256 фиксируют только предоставленное содержимое и не подтверждают подлинность или достаточность документа. GUID назначает CRM как стабильный идентификатор своей записи; это не идентификатор участника из внешнего XML-пакета и не подтверждение НРС. Такая запись не открывает разделы 4 и 6.</p>
+<table><thead><tr><th>Сторона</th><th>Организация</th><th>Представитель</th><th>Должность</th><th>Документ о полномочиях</th><th>Файл и SHA-256 (не проверен)</th><th>GUID записи CRM</th></tr></thead>
+<tbody>{participant_rows() or "<tr><td colspan='7'>Структурированные представители не внесены.</td></tr>"}</tbody></table>
 <h2>История титульных сведений</h2>
 <table><thead><tr><th>Редакция</th><th>Дата</th><th>Автор</th><th>Основание изменения</th></tr></thead>
 <tbody>{version_rows}</tbody></table>
@@ -4156,20 +4216,25 @@ def create_construction_journal_participant(h, conn, jid):
         current = _construction_journal_row(conn, user, jid)
         if current["status"] != "active":
             raise ApiError(409, "Закрытый журнал нельзя дополнять")
+        authority_file = _journal_authority_file_snapshot(
+            conn, user["company_id"], project["id"], clean["authority_file_id"])
         participant_uuid = str(uuid.uuid4())
         cur = conn.execute(
             "INSERT INTO construction_journal_participants ("
             "company_id, project_id, journal_id, c13_4_participant_uuid, party_role, "
             "organization_name, inn, ogrn, last_name, first_name, middle_name, position, "
             "authority_doc_name, authority_doc_number, authority_doc_date, nrs_number, "
-            "authority_status, request_id, request_fingerprint, actor_id, actor_name, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "authority_status, authority_file_id, authority_file_snapshot_json, request_id, "
+            "request_fingerprint, actor_id, actor_name, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user["company_id"], project["id"], journal["id"], participant_uuid, clean["party_role"],
              clean["organization_name"], clean["inn"], clean["ogrn"], clean["last_name"],
              clean["first_name"], clean["middle_name"], clean["position"],
              clean["authority_doc_name"], clean["authority_doc_number"], clean["authority_doc_date"],
-             clean["nrs_number"], _JOURNAL_PARTICIPANT_AUTHORITY_STATUS, request_id, fingerprint,
-             user["id"], str(user.get("name") or ""), now_iso()))
+             clean["nrs_number"], _JOURNAL_PARTICIPANT_AUTHORITY_STATUS,
+             clean["authority_file_id"], json.dumps(authority_file or {}, ensure_ascii=False,
+                                                    sort_keys=True),
+             request_id, fingerprint, user["id"], str(user.get("name") or ""), now_iso()))
         participant_id = cur.lastrowid
         conn.execute(
             "INSERT INTO construction_journal_events (company_id, project_id, journal_id, event, details, "
@@ -10362,6 +10427,11 @@ def delete_project_file(h, conn, fid):
                    for item in json.loads(doc["attachments_json"] or "[]"))
                for doc in executive_rows):
             raise ApiError(409, "Файл является приложением исполнительного документа и не удаляется отдельно")
+        if conn.execute(
+                "SELECT 1 FROM construction_journal_participants "
+                "WHERE authority_file_id=? AND company_id=? LIMIT 1",
+                (current["id"], user["company_id"])).fetchone():
+            raise ApiError(409, "Файл основания полномочий связан с карточкой представителя и отдельно не удаляется")
         n = conn.execute("SELECT COUNT(*) c FROM snags WHERE file_id=?",
                          (current["id"],)).fetchone()["c"]
         if n:

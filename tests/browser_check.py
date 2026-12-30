@@ -1,5 +1,6 @@
 import csv
 import base64
+import hashlib
 """Браузерный сквозной сценарий (Playwright, Chromium).
 
 Запуск: python -B tests/browser_check.py
@@ -257,6 +258,20 @@ def main():
             journal_card.locator("details summary").click()
             expect("Армирование фундаментной плиты" in journal_card.inner_text(),
                    "рабочая запись отображается в общем журнале")
+            authority_bytes = b"declared representative authority E2E"
+            authority_file = owner.evaluate("""async content => {
+                const overview = await (await fetch('/api/overview')).json();
+                const project = overview.projects.find(item => item.name === 'Дом');
+                if (!project) throw new Error('Объект Дом не найден');
+                const response = await fetch(`/api/projects/${project.id}/files`, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({filename: 'authority-e2e.pdf', mime: 'application/pdf',
+                        kind: 'doc', content_b64: content})
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || 'Не удалось загрузить файл');
+                return result;
+            }""", base64.b64encode(authority_bytes).decode("ascii"))
             journal_card.locator("[data-journal-participant]").click()
             owner.wait_for_selector("#construction-journal-participant-form")
             owner.fill('#construction-journal-participant-form input[name="organization_name"]', "ООО Подрядчик E2E")
@@ -266,11 +281,17 @@ def main():
             owner.fill('#construction-journal-participant-form input[name="authority_doc_name"]', "Приказ")
             owner.fill('#construction-journal-participant-form input[name="authority_doc_number"]', "5")
             owner.fill('#construction-journal-participant-form input[name="authority_doc_date"]', "2026-12-01")
+            owner.select_option('#construction-journal-participant-form select[name="authority_file_id"]',
+                                str(authority_file["id"]))
             owner.click('#construction-journal-participant-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("() => document.querySelector('#construction-journal-list')?.innerText.includes('Иванов Иван')")
             expect("заявлено, CRM не проверяет полномочия" in owner.locator("#construction-journal-list").inner_text(),
                    "карточка журнала показывает, что полномочия представителя не проверены")
+            journal_card.locator("summary").filter(has_text="Карточки представителей").click()
+            expect("authority-e2e.pdf" in journal_card.inner_text() and
+                   hashlib.sha256(authority_bytes).hexdigest() in journal_card.inner_text(),
+                   "карточка представителя показывает пользовательский файл и его SHA-256")
 
             owner.click('[data-tab="estimate"]')
             owner.wait_for_selector(".empty h3:has-text('Смета пуста')")
@@ -1265,7 +1286,7 @@ def main():
             owner.set_input_files("#up-file", str(ROOT / "examples" / "plan-test.png"))
             owner.click("#up-send")
             owner.wait_for_selector(".toast")
-            owner.wait_for_selector(".doc-row")
+            owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('plan-test')")
             expect("plan-test" in owner.locator("#tab-body").inner_text(),
                    "план загружен в объект")
             owner.wait_for_selector(".plan-wrap img")

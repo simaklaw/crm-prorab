@@ -1875,7 +1875,10 @@ function renderConstructionJournalWorkspace(body, data) {
             <div class="muted small">${j.entries.length} записей · разделы: ${Object.entries(j.sections).map(([k,v]) => k + " — " + v).join(" · ") || "пока пусто"}</div>
             <div class="muted small">Режим: ${esc(j.mode_label)}. Это не XML-журнал по приказу № 1026/пр; CRM не проверяет электронные подписи или полномочия представителей.</div>
             <div class="muted small">${(j.participants || []).length ? "Заявленные представители (" + j.participants.length + "): " + j.participants.map(p => esc(p.last_name) + " " + esc(p.first_name)).join(", ") + ". Статус: заявлено, CRM не проверяет полномочия." : "Структурированные представители не внесены. Свободный текст титула не подтверждает полномочия."}</div>
-            ${(j.participants || []).length ? "<details><summary>Карточки представителей</summary>" + j.participants.map(p => "<div class=\"document-meta\"><b>" + esc(p.party_role_label) + "</b> · " + esc(p.organization_name) + "<br>" + esc([p.last_name, p.first_name, p.middle_name].filter(Boolean).join(" ")) + " · " + esc(p.position) + "<br>Документ: " + esc(p.authority_document?.name || "") + " № " + esc(p.authority_document?.number || "") + " от " + fmtDate(p.authority_document?.date) + "<br><span class=\"muted small\">GUID записи CRM: <code>" + esc(p.c13_4_participant_uuid) + "</code>" + (p.inn ? " · ИНН " + esc(p.inn) : "") + (p.ogrn ? " · ОГРН " + esc(p.ogrn) : "") + (p.nrs_number ? " · НРС " + esc(p.nrs_number) + " (не проверен)" : "") + " · " + esc(p.authority_status) + "</span></div>").join("") + "</details>" : ""}
+            ${(j.participants || []).length ? "<details><summary>Карточки представителей</summary>" + j.participants.map(p => {
+              const evidence = p.authority_file;
+              return "<div class=\"document-meta\"><b>" + esc(p.party_role_label) + "</b> · " + esc(p.organization_name) + "<br>" + esc([p.last_name, p.first_name, p.middle_name].filter(Boolean).join(" ")) + " · " + esc(p.position) + "<br>Документ: " + esc(p.authority_document?.name || "") + " № " + esc(p.authority_document?.number || "") + " от " + fmtDate(p.authority_document?.date) + (evidence ? "<br>Файл основания (не проверен): <a href=\"/api/files/" + Number(evidence.id) + "\" target=\"_blank\" rel=\"noopener\">" + esc(evidence.name) + "</a> · SHA-256 <code>" + esc(evidence.sha256) + "</code>" : "") + "<br><span class=\"muted small\">GUID записи CRM: <code>" + esc(p.c13_4_participant_uuid) + "</code>" + (p.inn ? " · ИНН " + esc(p.inn) : "") + (p.ogrn ? " · ОГРН " + esc(p.ogrn) : "") + (p.nrs_number ? " · НРС " + esc(p.nrs_number) + " (не проверен)" : "") + " · " + esc(p.authority_status) + "</span></div>";
+            }).join("") + "</details>" : ""}
             <details><summary>Записи журнала</summary>
               ${j.entries.map(e => `<div class="document-meta"><b>Раздел ${e.section_no}</b> · ${fmtDate(e.entry_date)} · ${esc(e.created_by_name)}${e.correction_of_id ? " · исправление записи #" + e.correction_of_id + (e.correction_of_uuid ? " (GUID " + esc(e.correction_of_uuid) + ")" : "") : ""}<br><span class="muted small">Стабильный GUID записи CRM: <code>${esc(e.c13_4_record_uuid || "не задан")}</code></span><br>${Object.entries(e.payload || {}).filter(([,v]) => v !== "" && v !== false && v != null).map(([k,v]) => `<b>${esc(({organization:"Организация, ведущая журнал",person_name:"ФИО",position:"Должность",work_type:"Вид работ",start_date:"Начало",end_date:"Окончание",journal_name:"Специальный журнал",issued_date:"Выдан",representative:"Представитель, ведущий журнал",representative_position:"Должность представителя",handover_date:"Передан",receiver_organization:"Организация получателя",receiver:"Получатель",receiver_position:"Должность получателя",handover_basis:"Основание передачи",link_or_file:"Ссылка или файл спецжурнала",conditions:"Условия",work_name:"Работы",work_location:"Место",method:"Метод",materials:"Материалы",tests:"Испытания",contractor_representative:"Представитель подрядчика",contractor_position:"Должность представителя подрядчика",document_name:"Документ",document_number:"Номер",document_date:"Подписан",signers:"Подписанты",confirmed_signed:"Подписание подтверждено",executive_document_id:"Документ в реестре CRM №",executive_document_type:"Тип документа CRM",executive_document_version:"Редакция документа CRM",executive_document_signers_snapshot:"Подписанты из карточки CRM",executive_document_attachments_count:"Приложений в карточке CRM",signed_original_file_id:"Подписанный оригинал, файл №",signed_original_name:"Подписанный оригинал",signed_original_sha256:"SHA-256 оригинала",signed_original_size_bytes:"Размер оригинала, байт",signed_original_uploaded_at:"Оригинал загружен"})[k] || k)}:</b> ${esc(v)}`).join(" · ")}${e.correction_reason ? "<br>Причина: " + esc(e.correction_reason) : ""}</div>`).join("") || '<p class="muted small">Записей пока нет</p>'}
             </details>
@@ -1949,10 +1952,18 @@ function openConstructionObjectIdentifiersModal(data, identifiers, onSuccess) {
   };
 }
 
-function openConstructionJournalParticipantModal(data, journalId, onSuccess) {
+async function openConstructionJournalParticipantModal(data, journalId, onSuccess) {
+  let files = [];
+  try {
+    const result = await api(`/api/projects/${data.project.id}/files`);
+    files = (result.files || []).filter(file => file.kind === "doc");
+  } catch (error) {
+    toast("Не удалось загрузить список документов объекта: " + error.message, "error");
+    return;
+  }
   const m = openModal(`
     <h2>Заявленный представитель</h2>
-    <p class="muted small">Карточка фиксирует сведения, которые внёс пользователь. CRM проверяет формат ИНН и ОГРН, но не полномочия, не НРС и не подпись. Запись не открывает разделы 4 и 6 и не является участником XML-пакета.</p>
+    <p class="muted small">Карточка фиксирует сведения, которые внёс пользователь. CRM проверяет формат ИНН и ОГРН, но не полномочия, не НРС и не подпись. Файл и SHA-256 — только предоставленное подтверждение, без проверки подлинности. Запись не открывает разделы 4 и 6 и не является участником XML-пакета.</p>
     <form id="construction-journal-participant-form" class="form-grid">
       <label class="full">Сторона<select name="party_role" required>
         <option value="developer">Застройщик</option>
@@ -1973,6 +1984,7 @@ function openConstructionJournalParticipantModal(data, journalId, onSuccess) {
       <label>Номер документа<input name="authority_doc_number" required maxlength="120"></label>
       <label>Дата документа<input name="authority_doc_date" type="date" required></label>
       <label class="full">Номер НРС, если указан в документе<input name="nrs_number" maxlength="40" placeholder="Не проверяется"></label>
+      <label class="full">Файл документа о полномочиях, если имеется<select name="authority_file_id"><option value="">Не прикреплён</option>${files.map(file => `<option value="${file.id}">${esc(file.name)} · ${(file.size_bytes / 1024).toFixed(0)} КБ · ${fmtDate(file.created_at)}</option>`).join("")}</select><span class="muted small">Выберите документ, уже загруженный во вкладке «Файлы» этого объекта. CRM сохранит SHA-256, но не проверит подлинность.</span></label>
       <div class="form-actions full"><button class="btn btn-ghost" type="button" id="journal-participant-cancel">Отмена</button><button class="btn btn-primary" type="submit">Сохранить заявленные сведения</button></div>
     </form>`);
   m.querySelector("#journal-participant-cancel").onclick = closeModal;
@@ -1989,6 +2001,7 @@ function openConstructionJournalParticipantModal(data, journalId, onSuccess) {
         middle_name:f.middle_name.value, position:f.position.value,
         authority_doc_name:f.authority_doc_name.value, authority_doc_number:f.authority_doc_number.value,
         authority_doc_date:f.authority_doc_date.value, nrs_number:f.nrs_number.value,
+        authority_file_id:f.authority_file_id.value || null,
         request_id:"jparty-"+(crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))
       }});
       closeModal(); toast("Сведения о представителе сохранены без проверки полномочий"); await onSuccess();

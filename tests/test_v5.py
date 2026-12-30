@@ -5,6 +5,7 @@
 Запуск: python -B -m unittest tests.test_v5 -v
 """
 import base64
+import hashlib
 import io
 import json
 import struct
@@ -699,6 +700,22 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 201, created)
         journal_id = created["journal"]["id"]
         self.assertEqual(created["journal"]["participants"], [])
+        proof_bytes = b"declared authority document proof"
+        st, uploaded = self.owner.json("POST", "/api/projects/1/files", {
+            "filename": "power-of-attorney.pdf", "mime": "application/pdf", "kind": "doc",
+            "content_b64": base64.b64encode(proof_bytes).decode("ascii"),
+        })
+        self.assertEqual(st, 201, uploaded)
+        other_project_st, other_project = self.owner.json("POST", "/api/projects", {
+            "name": "Объект с чужим файлом " + suffix, "address": "Тестовый адрес",
+        })
+        self.assertEqual(other_project_st, 201, other_project)
+        other_file_st, other_file = self.owner.json(
+            "POST", f"/api/projects/{other_project['id']}/files", {
+                "filename": "foreign-authority.pdf", "mime": "application/pdf", "kind": "doc",
+                "content_b64": base64.b64encode(b"foreign project file").decode("ascii"),
+            })
+        self.assertEqual(other_file_st, 201, other_file)
         body = {
             "party_role": "construction_organization",
             "organization_name": "ООО Подрядчик участка",
@@ -712,6 +729,7 @@ class V5Test(unittest.TestCase):
             "authority_doc_number": "5-у",
             "authority_doc_date": "2026-11-01",
             "nrs_number": "ПИ-000000",
+            "authority_file_id": uploaded["id"],
             "request_id": "participant-" + suffix,
         }
         st, created_participant = self.owner.json(
@@ -727,6 +745,11 @@ class V5Test(unittest.TestCase):
                             created["journal"]["c13_4_document_uuid"])
         self.assertEqual(participant["authority_document"],
                          {"name": "Приказ", "number": "5-у", "date": "2026-11-01"})
+        self.assertEqual(participant["authority_file"]["id"], uploaded["id"])
+        self.assertEqual(participant["authority_file"]["name"], "power-of-attorney.pdf")
+        self.assertEqual(participant["authority_file"]["size_bytes"], len(proof_bytes))
+        self.assertEqual(participant["authority_file"]["sha256"], hashlib.sha256(proof_bytes).hexdigest())
+        self.assertEqual(participant["authority_file"]["verification"], "user_provided_not_verified")
         self.assertEqual(participant["party_role_label"], "Лицо, осуществляющее строительство")
 
         st, duplicate = self.owner.json(
@@ -739,6 +762,16 @@ class V5Test(unittest.TestCase):
             "POST", f"/api/construction-journals/{journal_id}/participants",
             {**body, "last_name": "Петров"})
         self.assertEqual(st, 409, error)
+        st, foreign_error = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants",
+            {**body, "request_id": "foreign-file-" + suffix,
+             "authority_file_id": other_file["id"]})
+        self.assertEqual(st, 400, foreign_error)
+        st, invalid_file_error = self.owner.json(
+            "POST", f"/api/construction-journals/{journal_id}/participants",
+            {**body, "request_id": "invalid-file-" + suffix,
+             "authority_file_id": 99999999})
+        self.assertEqual(st, 400, invalid_file_error)
         for invalid in (
             {**body, "request_id": "bad-inn-" + suffix, "inn": "1000000000"},
             {**body, "request_id": "bad-ogrn-" + suffix, "ogrn": "1000000000001"},
@@ -776,6 +809,8 @@ class V5Test(unittest.TestCase):
         printed = raw.decode("utf-8")
         self.assertIn("Иванов Иван Иванович", printed)
         self.assertIn("заявлено, CRM не проверяет", printed)
+        self.assertIn(hashlib.sha256(proof_bytes).hexdigest(), printed)
+        self.assertIn("не подтверждают подлинность", printed)
         self.assertIn(participant["c13_4_participant_uuid"], printed)
         self.assertIn("не открывает разделы 4 и 6", printed)
 
@@ -794,6 +829,8 @@ class V5Test(unittest.TestCase):
             "POST", f"/api/construction-journals/{journal_id}/participants", body)
         self.assertEqual(st, 200, replay)
         self.assertTrue(replay["idempotent"])
+        st, delete_error = self.owner.json("DELETE", f"/api/files/{uploaded['id']}", {})
+        self.assertEqual(st, 409, delete_error)
 
         conn = sqlite3.connect(self.db)
         try:
@@ -1478,7 +1515,8 @@ class V5Test(unittest.TestCase):
                               (12, "construction_journal_title_versions"),
                               (13, "normative_rate_codes"),
                               (14, "c13_4_stable_identifiers"),
-                              (15, "construction_journal_participants")])
+                              (15, "construction_journal_participants"),
+                              (16, "journal_participant_authority_files")])
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='project_expenses'"
             ).fetchone())
@@ -1496,6 +1534,11 @@ class V5Test(unittest.TestCase):
             self.assertIn("token_hash", session_columns)
             self.assertNotIn("token", session_columns)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+
+            participant_columns = {row["name"] for row in conn.execute(
+                "PRAGMA table_info(construction_journal_participants)")}
+            self.assertIn("authority_file_id", participant_columns)
+            self.assertIn("authority_file_snapshot_json", participant_columns)
 
             # Стоимостной регистр пуст после миграции: историческая себестоимость
             # не реконструируется и не подставляется автоматически.
@@ -1540,7 +1583,8 @@ class V5Test(unittest.TestCase):
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0]
             server.apply_schema_migrations(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 15)
+                "SELECT COUNT(*) FROM schema_migrations").fetchone()[0],
+                len(server.SCHEMA_MIGRATIONS))
             self.assertEqual(conn.execute(
                 "SELECT applied_at FROM schema_migrations WHERE version=2").fetchone()[0],
                 applied_at)
