@@ -12,6 +12,21 @@ from lxml import etree
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_ROOT = PROJECT_ROOT / "docs" / "schemas" / "general-work-journal" / "c13_4"
 MANIFEST_PATH = SCHEMA_ROOT / "MANIFEST.json"
+MAPPING_PATH = SCHEMA_ROOT / "CRM_XSD_MAPPING.md"
+REPORTS_ROOT = SCHEMA_ROOT / "mapping" / "reports"
+
+EXPECTED_MAPPING_REPORTS = {
+    "01-gsn35.md",
+    "02-BuildingInfo.md",
+    "03-GeneralWorkJournal.md",
+    "04-WorkInfo.md",
+    "05-generalWorkJournalTitlePage.md",
+    "06-BuildingParticipants.md",
+    "07-Participants.md",
+    "08-idConstructionControlRepresentative.md",
+    "09-idDesignerSupervisionRepresentative.md",
+    "10-sk5111.md",
+}
 
 EXPECTED_XSD_PATHS = {
     "gsn/gsn35.xsd",
@@ -45,6 +60,16 @@ ENTRYPOINT_PATHS = {
 
 
 class OfficialOZHRSchemaBundleTest(unittest.TestCase):
+    def test_completed_analytical_mapping_has_exactly_ten_reports(self) -> None:
+        self.assertTrue(MAPPING_PATH.is_file(), "Missing C13.4 CRM mapping master document")
+        mapping_text = MAPPING_PATH.read_text(encoding="utf-8")
+        self.assertIn("**Статус аналитической карты:** составлена", mapping_text)
+
+        actual_reports = {
+            path.name for path in REPORTS_ROOT.glob("*.md") if path.is_file()
+        }
+        self.assertEqual(EXPECTED_MAPPING_REPORTS, actual_reports)
+
     def test_manifest_checksums_match_all_preserved_source_files(self) -> None:
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         recorded = {item["path"]: item["sha256"] for item in manifest["files"]}
