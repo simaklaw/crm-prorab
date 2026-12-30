@@ -1,12 +1,18 @@
 """Integrity and offline compilation checks for the official OZHR C13.4 schemas."""
 from __future__ import annotations
 
-import hashlib
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
-from lxml import etree
+from tools.validate_c13_4_schema import (
+    EXPECTED_XSD_PATHS,
+    SchemaBundleError,
+    compile_schema_bundle,
+    validate_manifest,
+    validate_schema_bundle,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -28,36 +34,6 @@ EXPECTED_MAPPING_REPORTS = {
     "10-sk5111.md",
 }
 
-EXPECTED_XSD_PATHS = {
-    "gsn/gsn35.xsd",
-    "idCommon/BuildingInfo.xsd",
-    "idJournals/GeneralWorkJournal.xsd",
-    "idJournals/WorkInfo.xsd",
-    "idJournals/generalWorkJournalTitlePage.xsd",
-    "participants/BuildingParticipants.xsd",
-    "participants/Participants.xsd",
-    "participants/idConstructionControlRepresentative.xsd",
-    "participants/idDesignerSupervisionRepresentative.xsd",
-    "sk/sk5111.xsd",
-    "types/BaseDocument.xsd",
-    "types/BaseTypes.xsd",
-    "types/CommonTypes.xsd",
-    "types/Xmldsig.xsd",
-}
-
-ENTRYPOINT_PATHS = {
-    "gsn/gsn35.xsd",
-    "idCommon/BuildingInfo.xsd",
-    "idJournals/GeneralWorkJournal.xsd",
-    "idJournals/WorkInfo.xsd",
-    "idJournals/generalWorkJournalTitlePage.xsd",
-    "participants/BuildingParticipants.xsd",
-    "participants/Participants.xsd",
-    "participants/idConstructionControlRepresentative.xsd",
-    "participants/idDesignerSupervisionRepresentative.xsd",
-    "sk/sk5111.xsd",
-}
-
 
 class OfficialOZHRSchemaBundleTest(unittest.TestCase):
     def test_completed_analytical_mapping_has_exactly_ten_reports(self) -> None:
@@ -71,15 +47,47 @@ class OfficialOZHRSchemaBundleTest(unittest.TestCase):
         self.assertEqual(EXPECTED_MAPPING_REPORTS, actual_reports)
 
     def test_manifest_checksums_match_all_preserved_source_files(self) -> None:
+        recorded_paths = validate_manifest(SCHEMA_ROOT)
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-        recorded = {item["path"]: item["sha256"] for item in manifest["files"]}
-        self.assertEqual(len(recorded), len(manifest["files"]))
-        for relative_path, expected_hash in recorded.items():
-            with self.subTest(path=relative_path):
-                file_path = SCHEMA_ROOT / relative_path
-                self.assertTrue(file_path.is_file(), f"Missing manifest file: {relative_path}")
-                actual_hash = hashlib.sha256(file_path.read_bytes()).hexdigest()
-                self.assertEqual(expected_hash, actual_hash)
+        self.assertEqual(len(manifest["files"]), len(recorded_paths))
+        self.assertTrue(EXPECTED_XSD_PATHS.issubset(set(recorded_paths)))
+
+    def test_manifest_checker_rejects_path_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            schema_root = base / "schemas"
+            schema_root.mkdir()
+            outside_file = base / "outside.txt"
+            outside_file.write_text("not part of the schema bundle", encoding="utf-8")
+            manifest = {
+                "schema_id": "C13.4",
+                "schema_version": "4.0",
+                "files": [{"path": "../outside.txt", "sha256": "0" * 64}],
+            }
+            (schema_root / "MANIFEST.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(SchemaBundleError, "Unsafe manifest path"):
+                validate_manifest(schema_root)
+
+    def test_manifest_checker_rejects_hash_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            schema_root = Path(temp_dir)
+            (schema_root / "source.txt").write_text("actual content", encoding="utf-8")
+            manifest = {
+                "schema_id": "C13.4",
+                "schema_version": "4.0",
+                "files": [{
+                    "path": "source.txt",
+                    "sha256": "0" * 64,
+                    "bytes": len("actual content"),
+                }],
+            }
+            (schema_root / "MANIFEST.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(SchemaBundleError, "SHA-256 mismatch"):
+                validate_manifest(schema_root)
 
     def test_bundle_has_exactly_the_expected_schema_files(self) -> None:
         actual = {
@@ -89,30 +97,15 @@ class OfficialOZHRSchemaBundleTest(unittest.TestCase):
         self.assertEqual(EXPECTED_XSD_PATHS, actual)
 
     def test_all_schemas_compile_offline_with_local_imports(self) -> None:
-        parser = etree.XMLParser(
-            resolve_entities=False,
-            no_network=True,
-            load_dtd=False,
-            huge_tree=False,
-        )
-        for relative_path in sorted(EXPECTED_XSD_PATHS):
-            with self.subTest(path=relative_path):
-                schema_document = etree.parse(str(SCHEMA_ROOT / relative_path), parser)
-                etree.XMLSchema(schema_document)
+        result = compile_schema_bundle(SCHEMA_ROOT)
+        self.assertEqual(14, result["xsd_files"])
+        self.assertEqual(10, result["entrypoints"])
 
-    def test_ten_document_schemas_identify_version_4(self) -> None:
-        parser = etree.XMLParser(
-            resolve_entities=False,
-            no_network=True,
-            load_dtd=False,
-            huge_tree=False,
-        )
-        self.assertEqual(10, len(ENTRYPOINT_PATHS))
-        for relative_path in sorted(ENTRYPOINT_PATHS):
-            with self.subTest(path=relative_path):
-                root = etree.parse(str(SCHEMA_ROOT / relative_path), parser).getroot()
-                self.assertEqual("4.0", root.get("version"))
-                self.assertTrue(root.get("targetNamespace"))
+    def test_complete_schema_bundle_check_passes(self) -> None:
+        result = validate_schema_bundle(SCHEMA_ROOT)
+        self.assertEqual(14, result["xsd_files"])
+        self.assertEqual(10, result["entrypoints"])
+        self.assertGreater(result["manifest_files"], result["xsd_files"])
 
 
 if __name__ == "__main__":
