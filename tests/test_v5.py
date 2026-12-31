@@ -3367,6 +3367,99 @@ class V5Test(unittest.TestCase):
         self.assertTrue(duplicate_dispatch_after_receive["duplicate"])
         self.assertEqual(duplicate_dispatch_after_receive["status"], "received")
 
+    def test_purchase_receipt_idempotency_payload_and_concurrent_quantity_limit(self):
+        import concurrent.futures
+        import threading
+
+        suffix = str(time.time_ns())[-12:]
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Проверка идемпотентности приёмки " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        st, created = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "receipt-concurrency-pr-" + suffix,
+            "need_by": "2027-03-10", "comment": "Регрессионная проверка частичной приёмки",
+            "items": [{"material_id": material["id"], "qty": "10"}],
+        })
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line_id = created["request"]["lines"][0]["id"]
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision", {
+                "action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Тест конкурентной приёмки",
+                "order_number": "RCPT-" + suffix,
+                "expected_delivery": "2027-03-11",
+            })
+        self.assertEqual(st, 200, ordered)
+
+        receive_path = f"/api/purchase-requests/{request_id}/receive"
+        original = {
+            "line_id": line_id, "qty": "6", "price": "125.50",
+            "request_id": "receipt-idempotency-" + suffix,
+            "delivery_ref": "RCPT-TRUCK-" + suffix,
+        }
+        st, first = self.owner.json("POST", receive_path, original)
+        self.assertEqual(st, 201, first)
+        st, repeated = self.owner.json("POST", receive_path, original)
+        self.assertEqual(st, 200, repeated)
+        self.assertTrue(repeated["idempotent"])
+        self.assertEqual(repeated["stock_move_id"], first["stock_move_id"])
+
+        changed_payload = {**original, "qty": "5"}
+        st, conflict = self.owner.json("POST", receive_path, changed_payload)
+        self.assertEqual(st, 409, conflict)
+
+        barrier = threading.Barrier(2)
+        def concurrent_receive(key):
+            client = Client(self.base)
+            client.cookie = self.owner.cookie
+            barrier.wait(timeout=10)
+            return client.json("POST", receive_path, {
+                "line_id": line_id, "qty": "3", "price": "125.50",
+                "request_id": key, "delivery_ref": "RCPT-TRUCK-" + suffix,
+            })
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(concurrent_receive, "receipt-race-a-" + suffix),
+                pool.submit(concurrent_receive, "receipt-race-b-" + suffix),
+            ]
+            race_results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(sorted(status for status, _ in race_results), [201, 400])
+        st, excess = self.owner.json("POST", receive_path, {
+            "line_id": line_id, "qty": "2", "price": "125.50",
+            "request_id": "receipt-excess-" + suffix,
+            "delivery_ref": "RCPT-TRUCK-" + suffix,
+        })
+        self.assertEqual(st, 400, excess)
+
+        with sqlite3.connect(self.db) as db:
+            receipt_rows = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(qty_milli),0) "
+                "FROM purchase_receipts WHERE purchase_request_id=?",
+                (request_id,)).fetchone()
+            move_count = db.execute(
+                "SELECT COUNT(*) FROM stock_moves WHERE request_id LIKE ?",
+                ("purchase-receipt-%",)).fetchone()[0]
+            receipt_event_count = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events "
+                "WHERE source_type='stock_move' AND source_id IN "
+                "(SELECT stock_move_id FROM purchase_receipts WHERE purchase_request_id=?) "
+                "AND event_type='receipt'",
+                (request_id,)).fetchone()[0]
+            line_received = db.execute(
+                "SELECT received_milli FROM purchase_request_lines WHERE id=?",
+                (line_id,)).fetchone()[0]
+        self.assertEqual(receipt_rows[0], 2)
+        self.assertEqual(receipt_rows[1], 9000)
+        self.assertEqual(line_received, 9000)
+        self.assertEqual(receipt_event_count, 2)
+        self.assertEqual(move_count, 2)
+
     def test_purchase_receipt_reservation_return_and_m29_actual_usage_chain(self):
         import openpyxl
 
