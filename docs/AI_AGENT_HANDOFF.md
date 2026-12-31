@@ -1168,4 +1168,4 @@ PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) дополнен фин
 - Browser E2E добавляет независимый контекст владельца на 390 px, проверяет видимость/размер быстрых кнопок и переходы в три раздела с пустой demo-базой. Проверки оперативной сводки ограничены её собственной областью.
 - Backend, ролевые права, складские/финансовые бизнес-правила и данные не менялись. Документы, закупки и складские движения намеренно не создаются seed-функцией.
 - Локально: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 252 проверки PASS; `py_compile`, `node --check static/app.js` и `git diff --check` — PASS.
-- CI run и commit SHA будут зафиксированы после публикации в `main`.
+- Функциональный коммит: [`f805439`](https://github.com/simaklaw/crm-prorab/commit/f80543990f718cdf4d64a48174b97fe6a03f9694). CI для этого SHA [run 52958590599](https://github.com/simaklaw/crm-prorab/actions/runs/52958590599): Python 3.11/3.12/3.13 и Browser E2E — 4/4 success. Pages [run 52958590608](https://github.com/simaklaw/crm-prorab/actions/runs/52958590608) — success.
