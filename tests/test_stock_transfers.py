@@ -1,10 +1,12 @@
 """Интеграционные тесты межобъектных перемещений склада."""
+import concurrent.futures
 import json
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+import threading
 import urllib.error
 import urllib.request
 import unittest
@@ -1008,6 +1010,62 @@ class StockTransferTests(unittest.TestCase):
                            if row["name"] == "Цемент М500")
         self.assertEqual(destination["balance_milli"], 2000)
 
+
+
+    def test_concurrent_issues_and_returns_cannot_overdraw_stock_or_issue(self):
+        moves_path = f"/api/projects/{self.source_id}/materials/{self.material_id}/moves"
+
+        def parallel_posts(requests):
+            barrier = threading.Barrier(len(requests))
+            def send(body):
+                client = Client(self.base)
+                client.cookie = self.owner.cookie
+                barrier.wait(timeout=10)
+                return client.json("POST", moves_path, body)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(requests)) as pool:
+                futures = [pool.submit(send, body) for body in requests]
+                return [future.result(timeout=30) for future in futures]
+
+        # Two simultaneous issues of 7 against a balance of 10:
+        # only one may commit, regardless of request arrival order.
+        issue_results = parallel_posts([
+            {"move_type": "out", "qty": "7", "issued_to_user_id": 1,
+             "request_id": "concurrent-issue-a01"},
+            {"move_type": "out", "qty": "7", "issued_to_user_id": 1,
+             "request_id": "concurrent-issue-b01"},
+        ])
+        self.assertEqual(sorted(status for status, _ in issue_results), [201, 400])
+        issue = next(body for status, body in issue_results if status == 201)
+        material = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(material["balance_milli"], 3000)
+
+        # The committed issue is 7. Two simultaneous returns of 5 must not
+        # both pass the outstanding-quantity check.
+        return_results = parallel_posts([
+            {"move_type": "return", "qty": "5", "return_of_move_id": issue["id"],
+             "request_id": "concurrent-return-a01"},
+            {"move_type": "return", "qty": "5", "return_of_move_id": issue["id"],
+             "request_id": "concurrent-return-b01"},
+        ])
+        self.assertEqual(sorted(status for status, _ in return_results), [201, 400])
+        material = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
+        self.assertEqual(material["balance_milli"], 8000)
+
+        with sqlite3.connect(self.db) as db:
+            issue_qty = db.execute(
+                "SELECT COALESCE(SUM(qty_milli),0) FROM stock_moves "
+                "WHERE material_id=? AND move_type='out'", (self.material_id,)).fetchone()[0]
+            return_qty = db.execute(
+                "SELECT COALESCE(SUM(qty_milli),0) FROM stock_moves "
+                "WHERE return_of_move_id=?", (issue["id"],)).fetchone()[0]
+            return_events = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE event_type='return' "
+                "AND source_type='stock_move' AND source_id IN "
+                "(SELECT id FROM stock_moves WHERE return_of_move_id=?)",
+                (issue["id"],)).fetchone()[0]
+        self.assertEqual(issue_qty, 7000)
+        self.assertEqual(return_qty, 5000)
+        self.assertEqual(return_events, 1)
 
     def test_return_retry_is_idempotent_and_overreturn_is_rejected(self):
         issue_status, issue = self.owner.json(
