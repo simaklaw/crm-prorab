@@ -3118,9 +3118,18 @@ async function renderStockTab(body, data) {
       </div>`).join("") : '<p class="muted small">Аналитика появится после первых приёмок закупок.</p>'}
       ${analytics.length > 100 || analyticsTruncated ? '<p class="muted small">Показаны первые 100 сравнений по последним 1 000 приёмкам.</p>' : ""}
     </details>` : ""}
-    <h3>Заявки и закупки</h3>
+    <div class="row-between procurement-requests-heading">
+      <h3>Заявки и закупки</h3>
+      ${requests.length ? `<label class="purchase-request-filter">Показать
+        <select id="purchase-request-filter">
+          <option value="all">Все заявки</option>
+          <option value="active">Активные</option>
+          <option value="closed">Завершённые</option>
+        </select>
+      </label>` : ""}
+    </div>
     ${requests.length ? requests.map(r => `
-      <div class="card procurement-request-card">
+      <div class="card procurement-request-card" data-purchase-status="${esc(r.status)}">
         <div class="row-between">
           <b>Заявка №${r.id}</b><span class="badge">${esc(statusLabels[r.status] || r.status)}</span>
         </div>
@@ -3140,7 +3149,20 @@ async function renderStockTab(body, data) {
         </div>
       </div>`).join("")
       : `<div class="card empty"><p>Заявок на закупку пока нет.</p></div>`}
+    <p class="muted small hidden" id="purchase-request-filter-empty" aria-live="polite">В выбранном фильтре заявок нет.</p>
     `;
+  const purchaseRequestFilter = body.querySelector("#purchase-request-filter");
+  if (purchaseRequestFilter) purchaseRequestFilter.onchange = () => {
+    const filter = purchaseRequestFilter.value;
+    let visible = 0;
+    body.querySelectorAll(".procurement-request-card").forEach(card => {
+      const closed = ["received", "rejected"].includes(card.dataset.purchaseStatus);
+      const show = filter === "all" || (filter === "closed" ? closed : !closed);
+      card.classList.toggle("hidden", !show);
+      if (show) visible += 1;
+    });
+    body.querySelector("#purchase-request-filter-empty")?.classList.toggle("hidden", visible > 0);
+  };
   const addBtn = document.getElementById("mat-btn");
   if (addBtn) addBtn.onclick = () => openMaterialModal(data);
   document.getElementById("purchase-request-btn").onclick = () =>

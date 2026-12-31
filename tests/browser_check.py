@@ -1035,6 +1035,17 @@ def main():
                 return bars.length === 2 && bars.every(bar => bar.getAttribute('aria-valuenow') === '100');
             }""")
 
+            e2e_purchase_card = owner.locator(".procurement-request-card").filter(has_text="E2E-TRUCK-001")
+            owner.select_option("#purchase-request-filter", "active")
+            expect(not e2e_purchase_card.is_visible(),
+                   "фильтр активных заявок скрывает завершённую закупку")
+            owner.select_option("#purchase-request-filter", "closed")
+            expect(e2e_purchase_card.is_visible(),
+                   "фильтр завершённых заявок показывает принятую закупку")
+            owner.select_option("#purchase-request-filter", "all")
+            expect(e2e_purchase_card.is_visible(),
+                   "возврат к полному списку сохраняет карточку закупки")
+
             # Общая стоимость доставки распределяется между двумя принятыми материалами.
             owner.wait_for_selector("button[data-delivery-allocate]")
             owner.click("button[data-delivery-allocate]")
