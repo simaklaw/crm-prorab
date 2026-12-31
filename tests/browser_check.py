@@ -1119,14 +1119,14 @@ def main():
             owner.wait_for_function("""() => {
                 const card = [...document.querySelectorAll('#tab-body .doc-row')]
                     .find(el => el.textContent.includes('Материал для резерва E2E'));
-                return card && card.textContent.includes('Выдано: 1 из 2')
+                return card && card.textContent.includes('Выдано всего: 1 из 2')
                     && card.textContent.includes('остаток к выдаче: 1');
             }""")
             reservation_card = owner.locator("#tab-body .doc-row").filter(
                 has_text="Материал для резерва E2E")
             reservation_details = reservation_card.locator("details.stock-reservations")
             reservation_details.locator("summary").first.click()
-            expect("Выдано: 1 из 2" in reservation_details.inner_text()
+            expect("Выдано всего: 1 из 2" in reservation_details.inner_text()
                    and "остаток к выдаче: 1" in reservation_details.inner_text(),
                    "после частичной выдачи UI показывает выданное и оставшееся количество")
             issue_history = reservation_details.locator("details.reservation-issues")
@@ -1144,14 +1144,14 @@ def main():
                 const card = [...document.querySelectorAll('#tab-body .doc-row')]
                     .find(el => el.textContent.includes('Материал для резерва E2E'));
                 return card && card.textContent.includes('выдача завершена')
-                    && card.textContent.includes('Выдано: 2 из 2');
+                    && card.textContent.includes('Выдано всего: 2 из 2');
             }""")
             reservation_card = owner.locator("#tab-body .doc-row").filter(
                 has_text="Материал для резерва E2E")
             reservation_details = reservation_card.locator("details.stock-reservations")
             reservation_details.locator("summary").first.click()
             final_reservation_text = reservation_details.inner_text()
-            expect("выдача завершена" in final_reservation_text and "Выдано: 2 из 2" in final_reservation_text,
+            expect("выдача завершена" in final_reservation_text and "Выдано всего: 2 из 2" in final_reservation_text,
                    "полная выдача закрывает резерв, не подтверждая фактический расход")
             expect(reservation_details.locator("button[data-reservation-consume]").count() == 0,
                    "после полного потребления кнопка выдачи больше не показывается")
