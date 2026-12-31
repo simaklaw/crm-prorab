@@ -3286,6 +3286,87 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 400, error)
 
 
+    def test_stock_transfer_dispatch_and_receive_retries_are_idempotent(self):
+        suffix = str(time.time_ns())[-12:]
+        material_name = "Материал повторного перемещения " + suffix
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": material_name, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        material_id = material["id"]
+
+        st, inbound = self.owner.json("POST",
+            f"/api/projects/1/materials/{material_id}/moves", {
+                "request_id": "transfer-in-" + suffix,
+                "move_type": "in", "qty": "10", "price": "100"})
+        self.assertEqual(st, 201, inbound)
+
+        st, destination = self.owner.json("POST", "/api/projects", {
+            "name": "Получатель перемещения " + suffix,
+            "address": "Тестовый адрес"})
+        self.assertIn(st, (200, 201), destination)
+        body = {
+            "destination_project_id": destination["id"],
+            "material_id": material_id, "qty": "5",
+            "request_id": "transfer-retry-" + suffix,
+            "comment": "Проверка безопасного повтора",
+        }
+        st, dispatched = self.owner.json(
+            "POST", "/api/projects/1/stock-transfers", body)
+        self.assertEqual(st, 201, dispatched)
+        transfer_id = dispatched["id"]
+        self.assertEqual(dispatched["status"], "in_transit")
+
+        # Потерянный ответ на отправку не создаёт второе перемещение.
+        st, duplicate_dispatch = self.owner.json(
+            "POST", "/api/projects/1/stock-transfers", body)
+        self.assertEqual(st, 200, duplicate_dispatch)
+        self.assertTrue(duplicate_dispatch["duplicate"])
+        self.assertEqual(duplicate_dispatch["id"], transfer_id)
+
+        st, source_stock = self.owner.json("GET", "/api/projects/1/materials")
+        self.assertEqual(st, 200, source_stock)
+        source_row = next(x for x in source_stock["materials"] if x["id"] == material_id)
+        self.assertEqual(source_row["balance_milli"], 5000)
+        st, destination_stock = self.owner.json(
+            "GET", f"/api/projects/{destination['id']}/materials")
+        self.assertEqual(st, 200, destination_stock)
+        destination_row = next(
+            x for x in destination_stock["materials"] if x["name"] == material_name)
+        self.assertEqual(destination_row["balance_milli"], 0)
+
+        receive_path = f"/api/stock-transfers/{transfer_id}/receive"
+        st, received = self.owner.json("POST", receive_path)
+        self.assertEqual(st, 200, received)
+        self.assertEqual(received["status"], "received")
+        self.assertEqual(received["balance_milli"], 5000)
+
+        with sqlite3.connect(self.db) as db:
+            events_after_first_receive = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events "
+                "WHERE source_type='stock_transfer' AND source_id=?",
+                (transfer_id,)).fetchone()[0]
+        self.assertEqual(events_after_first_receive, 2)
+
+        # Повторный приём после потерянного ответа подтверждает прежний результат,
+        # но не добавляет второй приход или повторную стоимостную запись.
+        st, duplicate_receive = self.owner.json("POST", receive_path)
+        self.assertEqual(st, 200, duplicate_receive)
+        self.assertTrue(duplicate_receive["idempotent"])
+        self.assertEqual(duplicate_receive["balance_milli"], 5000)
+        with sqlite3.connect(self.db) as db:
+            events_after_retry = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events "
+                "WHERE source_type='stock_transfer' AND source_id=?",
+                (transfer_id,)).fetchone()[0]
+        self.assertEqual(events_after_retry, events_after_first_receive)
+
+        # Повтор отправки после завершённого перемещения возвращает итоговый статус.
+        st, duplicate_dispatch_after_receive = self.owner.json(
+            "POST", "/api/projects/1/stock-transfers", body)
+        self.assertEqual(st, 200, duplicate_dispatch_after_receive)
+        self.assertTrue(duplicate_dispatch_after_receive["duplicate"])
+        self.assertEqual(duplicate_dispatch_after_receive["status"], "received")
+
     def test_purchase_receipt_reservation_return_and_m29_actual_usage_chain(self):
         import openpyxl
 
