@@ -1790,6 +1790,80 @@ class V5Test(unittest.TestCase):
         finally:
             db.close()
 
+    def test_freight_allocation_falls_back_to_quantity_when_all_receipts_are_zero_value(self):
+        suffix = str(time.time_ns())[-12:]
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал нулевой цены для фрахта " + suffix, "unit": "шт"})
+        self.assertEqual(st, 201, material)
+
+        st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "zero-value-freight-" + suffix,
+            "need_by": "2027-02-01", "comment": "Проверка распределения по количеству",
+            "items": [{"material_id": material["id"], "qty": "6"}]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line = created["request"]["lines"][0]
+
+        st, approved = self.owner.json(
+            "POST", f"/api/purchase-requests/{request_id}/decision",
+            {"action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json(
+            "PATCH", f"/api/purchase-requests/{request_id}/order",
+            {"supplier": "ООО Нулевая стоимость", "order_number": "ZERO-" + suffix,
+             "expected_delivery": "2027-02-02"})
+        self.assertEqual(st, 200, ordered)
+
+        receipts = []
+        for index, qty in enumerate(("1", "2", "3"), start=1):
+            st, received = self.owner.json(
+                "POST", f"/api/purchase-requests/{request_id}/receive",
+                {"line_id": line["id"], "qty": qty, "price": "0",
+                 "request_id": f"zero-freight-{index}-{suffix}",
+                 "delivery_ref": "ZERO-VALUE-TRUCK-" + suffix})
+            self.assertEqual(st, 201, received)
+            receipts.append(received)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, listed)
+        request = next(row for row in listed["requests"] if row["id"] == request_id)
+        self.assertEqual(len(request["deliveries"]), 1)
+        delivery = request["deliveries"][0]
+        self.assertEqual(delivery["receipt_count"], 3)
+
+        st, allocated = self.owner.json(
+            "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
+            {"transport_cost": "1.01"})
+        self.assertEqual(st, 200, allocated)
+        # При нулевой стоимости всех приёмок весом становится количество:
+        # 1:2:3. Два остаточных гроша распределяются по наибольшим остаткам.
+        expected = [17, 34, 50]
+        self.assertEqual(
+            [row["transport_cost_kop"] for row in allocated["allocations"]],
+            expected)
+        self.assertEqual(sum(expected), 101)
+
+        with sqlite3.connect(self.db) as db:
+            persisted = db.execute(
+                "SELECT pr.qty_milli, pr.price_kop, a.transport_cost_kop "
+                "FROM purchase_receipts pr "
+                "JOIN purchase_delivery_allocations a ON a.receipt_id=pr.id "
+                "WHERE a.delivery_id=? ORDER BY pr.id", (delivery["id"],)).fetchall()
+            freight_events = db.execute(
+                "SELECT cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
+                "ORDER BY id", (delivery["id"],)).fetchall()
+            delivery_state = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery["id"],)).fetchone()
+        self.assertEqual([row[0] for row in persisted], [1000, 2000, 3000])
+        self.assertEqual([row[1] for row in persisted], [0, 0, 0])
+        self.assertEqual([row[2] for row in persisted], expected)
+        self.assertEqual([row[0] for row in freight_events], expected)
+        self.assertEqual(delivery_state, ("allocated", 101))
+
     def test_freight_allocation_uses_actual_value_weights_across_partial_receipts(self):
         suffix = str(time.time_ns())[-12:]
         material_name = "Материал для взвешенного фрахта " + suffix
