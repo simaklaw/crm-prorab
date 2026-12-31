@@ -999,3 +999,29 @@ PR [#29](https://github.com/simakmuslim-source/crm-prorab/pull/29) открыт,
 - После полного зелёного PR CI и `mergeable=true` — squash merge с точным head SHA, затем подтвердить post-merge CI.
 - Далее проверить смешанные нулевые и положительные округлённые receipt values в одной доставке.
 - Не менять production без воспроизводимого дефекта; сохранять закрытые D3 границы и разделение М-11/М-29.
+
+
+## 41. Смешанные нулевые и положительные округлённые веса фрахта — PR #30 (31.12.2026)
+
+PR [#30](https://github.com/simakmuslim-source/crm-prorab/pull/30) squash-merged в `main`.
+
+- Branch: `tests/freight-mixed-zero-positive-values-20261231`.
+- Head перед merge: `489a3521a0bb4cf22a29ba05ca80ae95bbaf2b2e`.
+- Merge commit: `1af90b72286dcecc340cf844ad0a8ad07ca01e46`.
+- PR-event CI: [run 52921577246](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52921577246) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
+- Post-merge push CI: [run 52922751947](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52922751947) — на момент этой записи queued; не считать успешным до повторной проверки.
+- Изменён только `tests/test_v5.py`; production-код не менялся.
+
+### Проверяемый сценарий
+
+Одна физическая доставка содержит три частичные приёмки по цене 0.01 руб./ед. с количествами 0.499, 0.500 и 1.000. Округлённые стоимости приёмок составляют 0, 1 и 1 копейку. Поскольку суммарный стоимостный вес положителен, quantity fallback не применяется. Для фрахта 0.04 руб. ожидается распределение 0 / 2 / 2 копейки. Проверяются API-ответ, сохранённые allocation rows, freight cost events (включая нулевое событие), сумма и состояние доставки.
+
+### Следующий приоритет
+
+- Проверить post-merge CI run 52922751947 до полного завершения всех четырёх jobs.
+- Продолжить аудит фрахта только тестами на воспроизводимые граничные случаи; production менять исключительно при доказанном дефекте.
+- Сохранить закрытые production-границы D3 и разделение М-11 (выдача/snapshot) и М-29 (фактический расход).
+
+### Исправление статуса раздела 40
+
+Раздел 40 выше отражает промежуточный статус на момент предыдущего обновления. PR #29 впоследствии squash-merged в `main` коммитом `4ebfcb000ac4dc826936a22036cc3f1a4e6d1689`; PR CI [run 52920562297](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920562297) и post-merge CI [run 52921439903](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52921439903) завершились успешно во всех четырёх jobs.
