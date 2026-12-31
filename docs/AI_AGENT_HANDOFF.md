@@ -928,7 +928,7 @@ PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) открыт;
 
 - Branch: `tests/freight-equal-remainder-tie-break-20261231`.
 - Head: `2f233ee5a640e3f0964a18b4bc0d039481d5200d`.
-- Push-event CI: [run 52917956386](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917956386) — queued при последней проверке. Получить PR-event run отдельно и дождаться всех четырёх обязательных jobs.
+- PR-event CI: [run 52917968171](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917968171) — все четыре jobs (Python 3.11/3.12/3.13 и Browser E2E) выполнялись при последней проверке.\n- Push-event CI: [run 52917956386](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917956386) — отдельный запуск, не заменяет PR-event gate.
 - Изменён только `tests/test_v5.py`, один интеграционный тест; production-код не менялся.
 
 ### Проверяемый сценарий
