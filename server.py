@@ -10572,10 +10572,9 @@ def create_stock_transfer(h, conn, pid):
             (destination_id, user["company_id"])).fetchone()
         if not source or not destination:
             raise ApiError(404, "Объект-отправитель или объект-получатель не найден")
-        if source["id"] == destination["id"]:
-            raise ApiError(400, "Нельзя переместить материал на тот же объект")
-        if source["archived_at"] or destination["archived_at"]:
-            raise ApiError(409, "Нельзя перемещать материалы на архивный объект или с него")
+        # Сначала разрешаем безопасный повтор уже созданной операции. Иначе
+        # повтор после успешного завершения и архивации объектов ошибочно
+        # возвращал бы 409 вместо подтверждения исходного результата.
         existing = conn.execute(
             "SELECT * FROM stock_transfers WHERE company_id=? AND request_id=?",
             (user["company_id"], request_id)).fetchone()
@@ -10584,6 +10583,10 @@ def create_stock_transfer(h, conn, pid):
                 raise ApiError(409, "Этот request_id уже использован для другого перемещения")
             h.send_json({"id": existing["id"], "status": existing["status"], "duplicate": True})
             return
+        if source["id"] == destination["id"]:
+            raise ApiError(400, "Нельзя переместить материал на тот же объект")
+        if source["archived_at"] or destination["archived_at"]:
+            raise ApiError(409, "Нельзя перемещать материалы на архивный объект или с него")
         material = conn.execute(
             "SELECT * FROM materials WHERE id=? AND project_id=? AND company_id=?",
             (material_id, source["id"], user["company_id"])).fetchone()
