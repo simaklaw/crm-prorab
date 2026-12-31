@@ -3208,6 +3208,52 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 400, error)
 
 
+    def test_m29_excludes_submitted_and_returned_reports(self):
+        import openpyxl
+
+        suffix = str(time.time_ns())[-10:]
+        st, item = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Проверка статусов М-29 " + suffix,
+            "unit": "м2", "qty": "20", "price": "100"})
+        self.assertEqual(st, 201, item)
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал статусов М-29 " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        st, norm = self.owner.json("POST", "/api/projects/1/work-material-norms", {
+            "estimate_item_id": item["id"], "material_id": material["id"],
+            "qty_per_unit": "1.5"})
+        self.assertEqual(st, 200, norm)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": item["id"], "assignee_id": 2,
+            "due_date": "2027-03-01", "plan_qty": "20"})
+        self.assertEqual(st, 200, task)
+
+        report_ids = []
+        for suffix_part in ("submitted", "returned"):
+            request_id = "m29-" + suffix_part + "-" + suffix
+            st, report = self.foreman.json("POST", "/api/reports", {
+                "task_id": task["id"], "qty": "2", "comment": suffix_part,
+                "work_date": "2026-12-30", "request_id": request_id,
+                "material_consumption": [{"material_id": material["id"], "qty": "3"}],
+            })
+            self.assertIn(st, (200, 201), report)
+            report_ids.append(report["id"])
+            if suffix_part == "returned":
+                st, decision = self.owner.json(
+                    "POST", f"/api/reports/{report['id']}/decision", {
+                        "action": "return", "comment": "Требуется уточнить данные"})
+                self.assertEqual(st, 200, decision)
+
+        status, payload, _headers = self.owner.raw(
+            "GET", "/api/projects/1/m29.xlsx?start=2026-12-30&end=2026-12-30")
+        self.assertEqual(status, 200)
+        workbook = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+        self.assertEqual(workbook["Источники"].max_row, 1)
+        self.assertFalse(any(
+            workbook["Источники"].cell(row, 1).value in report_ids
+            for row in range(2, workbook["Источники"].max_row + 1)))
+        self.assertEqual(workbook["М-29"].max_row, 8)
+
     def test_c13_4_identifier_migration_backfills_legacy_rows_stably(self):
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
