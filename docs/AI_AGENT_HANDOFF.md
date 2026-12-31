@@ -1148,3 +1148,14 @@ PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) дополнен чет
 - Функциональный коммит: `d60ee2bf9b8e75b92aca6184e912e33732a9a1c8`.
 - Локальные проверки: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 245 проверок PASS; JavaScript/Python syntax и `git diff --check` — PASS.
 - Обязательный CI для коммита: PR run [52944150890](https://github.com/simaklaw/crm-prorab/actions/runs/52944150890) и push run [52944143301](https://github.com/simaklaw/crm-prorab/actions/runs/52944143301) — Python 3.11/3.12/3.13 и Browser E2E, 4/4 success.
+
+
+## 51. Доступность пустого состояния фильтра закупок — финальный UI-штрих (31.12.2026)
+
+PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) дополнен финальным accessibility-инкрементом перед merge; изменения находятся в draft-ветке.
+
+- Пустой результат фильтра в `static/app.js` теперь имеет `role="status"` и `aria-live="polite"`, поэтому сообщение о отсутствующих заявках объявляется assistive technology.
+- Browser E2E проверяет видимость и роль пустого состояния, а также высоту select фильтра не менее 44 px и отсутствие горизонтального переполнения на 390 px.
+- Функциональный коммит: `53b1712ef295ef5f560ea5a20eedec017a309338`.
+- Локальные проверки: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 247 проверок PASS; JavaScript/Python syntax и `git diff --check` — PASS.
+- Обязательный CI для коммита: PR run [52945976531](https://github.com/simaklaw/crm-prorab/actions/runs/52945976531) и push run [52945966916](https://github.com/simaklaw/crm-prorab/actions/runs/52945966916) — Python 3.11/3.12/3.13 и Browser E2E, 4/4 success.
