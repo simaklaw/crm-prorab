@@ -732,17 +732,21 @@ def main():
             owner.click('#reserve-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("""() => {
-                const card = [...document.querySelectorAll('#tab-body .doc-row')]
-                    .find(el => el.innerText.includes('Кабель для E2E'));
-                return card && card.innerText.includes('резерв: 2') && card.innerText.includes('свободно: 8');
+                const card = [...document.querySelectorAll('#tab-body .stock-material-row')]
+                    .find(el => el.querySelector('.stock-material-main')?.innerText.includes('Кабель для E2E'));
+                const metrics = [...(card?.querySelectorAll('.stock-material-metrics > span') || [])];
+                const value = label => metrics.find(el => el.textContent.includes(label))?.querySelector('b')?.textContent.trim();
+                return value('резерв:')?.startsWith('2') && value('свободно:')?.startsWith('8');
             }""")
             owner.locator(".stock-reservations summary").click()
             owner.once("dialog", lambda dialog: dialog.accept())
             owner.locator(f'button[data-reservation-release]').first.click()
             owner.wait_for_function("""() => {
-                const card = [...document.querySelectorAll('#tab-body .doc-row')]
-                    .find(el => el.innerText.includes('Кабель для E2E'));
-                return card && card.innerText.includes('резерв: 0') && card.innerText.includes('свободно: 10');
+                const card = [...document.querySelectorAll('#tab-body .stock-material-row')]
+                    .find(el => el.querySelector('.stock-material-main')?.innerText.includes('Кабель для E2E'));
+                const metrics = [...(card?.querySelectorAll('.stock-material-metrics > span') || [])];
+                const value = label => metrics.find(el => el.textContent.includes(label))?.querySelector('b')?.textContent.trim();
+                return value('резерв:')?.startsWith('0') && value('свободно:')?.startsWith('10');
             }""")
 
             # Межобъектное перемещение: отправка, состояние «в пути», приёмка.
