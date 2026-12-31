@@ -1,9 +1,9 @@
 # Передача разработки CRM другому ИИ-агенту
 
-Дата среза: 30.12.2026
+Дата среза: 31.12.2026
 Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
 Ветка: `main`  
-Последний функциональный инкремент C13.4: `54d3c0cd11e99681d8c7bdb40c073120b2c0912b` — `feat: capture declared signer identities in OJR section 5`. GitHub CI [52728463705](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463705) — success: Python 3.11/3.12/3.13 и Browser E2E; Pages deploy [52728463660](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463660) — success. Локально: 218 тестов OK (2 ожидаемо пропущены), Browser E2E — 190 PASS; Python compile, `node --check static/app.js` и `git diff --check` — PASS. В CI осталось только предупреждение о переводе `actions/checkout@v4` и `actions/setup-python@v5` с Node.js 20 на Node.js 24; все jobs зелёные.
+Последний проверенный инкремент: PR #12 — защита резервов при межобъектных перемещениях, merge `f4e38f846f0d2e31bfda2b80c1a9175d2fd1d1c7` — `feat: capture declared signer identities in OJR section 5`. GitHub CI [52728463705](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463705) — success: Python 3.11/3.12/3.13 и Browser E2E; Pages deploy [52728463660](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463660) — success. Локально: 218 тестов OK (2 ожидаемо пропущены), Browser E2E — 190 PASS; Python compile, `node --check static/app.js` и `git diff --check` — PASS. В CI осталось только предупреждение о переводе `actions/checkout@v4` и `actions/setup-python@v5` с Node.js 20 на Node.js 24; все jobs зелёные.
 
 В предыдущем инкременте `b9715c48a471bdfc7d58bd495d479bf1ee5704df` завершена необязательная связь раздела 3 с карточкой представителя. CI [52713450764](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450764) и Pages [52713450691](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450691) прошли успешно. Более ранний коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` добавил миграцию 16 и также проходил CI/Pages. В предыдущих запусках встречались не блокирующие предупреждения о переводе actions с Node.js 20 на Node.js 24.
 
@@ -631,3 +631,29 @@ PR [#11](https://github.com/simakmuslim-source/crm-prorab/pull/11) squash-merged
 **Ограничение проверки:** успешный PR CI подтверждает тесты ветки. Отдельный post-merge CI для merge-коммита следует подтвердить после его появления в Actions; не считать PR CI эквивалентом post-merge проверки.
 
 **Следующий приоритет:** проверить взаимодействие активных резервов с перемещением, поведение при частично зарезервированном остатке и гонки конкурентных отправок. Политику отмены перемещения в пути сначала определить и документировать; не добавлять отмену без правил восстановления количества, резервов и себестоимости.
+
+
+## 26. Защита активных резервов при межобъектном перемещении (31.12.2026)
+
+PR [#12](https://github.com/simakmuslim-source/crm-prorab/pull/12) squash-merged в `main`.
+
+- Merge commit: `f4e38f846f0d2e31bfda2b80c1a9175d2fd1d1c7`.
+- PR CI: [run 52900183197](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52900183197) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Push CI ветки PR: [run 52900178856](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52900178856) — все четыре job success.
+- Изменён только `tests/test_stock_transfers.py`; серверная логика не менялась.
+
+### Регрессионный сценарий
+
+Добавлен тест, фиксирующий границу между зарезервированным и свободным складским остатком:
+
+1. На исходном объекте 10 единиц материала, активный резерв — 8.
+2. Попытка переместить 3 единицы отклоняется, поскольку свободно только 2.
+3. Отклонённая операция не создаёт перемещение и не добавляет стоимостных событий. Тест сравнивает количество событий с baseline до попытки, поэтому не зависит от данных, уже созданных fixture.
+4. Перемещение ровно 2 свободных единиц разрешается; резерв 8 остаётся обеспеченным.
+5. После приёмки 2 единицы появляются на объекте-получателе.
+
+### Результат и границы
+
+Проверка закрепляет уже существующую серверную модель `available = balance - reserved` как регрессионный контракт. Не следует трактовать этот тест как изменение механизма резервирования или как реализацию отмены перемещения в пути.
+
+**Следующий приоритет:** продолжить аудит частичных приёмок закупок, возвратов и конкурентных складских операций. Особое внимание — повторным запросам, лимитам количества, стоимости и сохранению резервов. Не добавлять отмену перемещения в пути до документирования правил восстановления количества, резервов и себестоимости.
