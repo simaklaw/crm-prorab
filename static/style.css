@@ -1011,6 +1011,19 @@ tr:hover td { background: #fcfaf5; }
   .stock-cost-ledger-kpi b { font-size:14px; }
   .stock-cost-event-row { gap:8px; }
 }
+.purchase-receive-context {
+  display:grid; gap:5px; margin:0 0 14px; padding:11px 12px;
+  border:1px solid var(--line); border-radius:9px; background:var(--surface-muted);
+}
+.purchase-receive-context > b {
+  color:var(--ink); overflow-wrap:anywhere;
+}
+.purchase-receive-context > span {
+  color:var(--muted); font-size:13px; line-height:1.45;
+}
+.purchase-receive-context > span b {
+  color:var(--ink); font-variant-numeric:tabular-nums;
+}
 .procurement-request-card {
   margin-bottom:12px; padding:16px 18px; border-color:#e3dccf;
 }
@@ -1057,6 +1070,7 @@ tr:hover td { background: #fcfaf5; }
   .procurement-request-card { padding:14px; }
   .procurement-request-card .actions { width:100%; }
   .procurement-request-card .actions .btn { min-height:44px; }
+  .modal-actions .btn { min-height:44px; }
   .project-tabs-heading + .tabs .tab { min-height:44px; }
 }
 

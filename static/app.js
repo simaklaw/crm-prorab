@@ -3210,7 +3210,9 @@ async function renderStockTab(body, data) {
   });
   body.querySelectorAll("[data-purchase-receive]").forEach(b => b.onclick = () => {
     const [requestId, lineId] = b.dataset.purchaseReceive.split(":");
-    openPurchaseReceiveModal(pid, requestId, lineId);
+    const request = requests.find(r => r.id === Number(requestId));
+    const line = request?.lines.find(item => item.id === Number(lineId));
+    if (request && line) openPurchaseReceiveModal(pid, request, line);
   });
 }
 
@@ -3504,14 +3506,22 @@ async function openPurchaseOrderModal(pid, requestId, suppliers = []) {
   };
 }
 
-function openPurchaseReceiveModal(pid, requestId, lineId) {
+function openPurchaseReceiveModal(pid, request, line) {
   const requestIdempotency = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  const requested = Math.max(0, Number(line.qty_milli) || 0);
+  const received = Math.max(0, Number(line.received_milli) || 0);
+  const remaining = Math.max(0, requested - received);
   const m = openModal(`
     <h2>Приёмка поставки</h2>
-    <p class="muted small">Фактическое количество и закупочная цена будут записаны в журнал склада. Частичная поставка допускается.</p>
+    <div class="purchase-receive-context">
+      <b>${esc(line.name_snapshot)}</b>
+      <span>Заказано: ${qty(requested)} ${esc(line.unit_snapshot)} · принято: ${qty(received)} ${esc(line.unit_snapshot)}</span>
+      <span>Остаток к приёмке: <b>${qty(remaining)} ${esc(line.unit_snapshot)}</b></span>
+    </div>
+    <p class="muted small">Фактическое количество и закупочная цена будут записаны в журнал склада. По умолчанию подставлен остаток позиции; для частичной приёмки измените количество.</p>
     <div id="purchase-receive-error"></div>
     <form id="purchase-receive-form">
-      <label>Фактически принято<input name="qty" inputmode="decimal" required></label>
+      <label>Фактически принято, ${esc(line.unit_snapshot)}<input name="qty" inputmode="decimal" value="${esc(qty(remaining))}" required></label>
       <label>Фактическая цена за единицу, ₽<input name="price" inputmode="decimal" required></label>
       <label>Номер физической доставки (необязательно)<input name="delivery_ref" maxlength="100" placeholder="Например, ТТН-154">
         <span class="muted small">Укажите одинаковый номер для всех материалов одной машины/поставки. Если оставить пустым, эта приёмка будет отдельной доставкой.</span></label>
@@ -3523,8 +3533,8 @@ function openPurchaseReceiveModal(pid, requestId, lineId) {
   form.onsubmit = async e => {
     e.preventDefault(); const btn = form.querySelector("button[type=submit]"); busy(btn, true);
     try {
-      await api(`/api/purchase-requests/${requestId}/receive`, { method: "POST", body: {
-        line_id: Number(lineId), qty: form.qty.value, price: form.price.value,
+      await api(`/api/purchase-requests/${request.id}/receive`, { method: "POST", body: {
+        line_id: Number(line.id), qty: form.qty.value, price: form.price.value,
         request_id: requestIdempotency, delivery_ref: form.delivery_ref.value,
       }});
       closeModal(); toast("Поставка принята и оприходована"); renderProject(pid);

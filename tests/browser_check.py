@@ -944,6 +944,12 @@ def main():
             owner.wait_for_selector("[data-purchase-receive]")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
+            receive_form_text = owner.locator(".overlay").inner_text()
+            expect("Кабель для E2E" in receive_form_text
+                   and "Остаток к приёмке: 2 м" in receive_form_text,
+                   "форма приёмки показывает материал и остаток первой позиции")
+            expect(owner.input_value('#purchase-receive-form input[name="qty"]') == "2",
+                   "форма приёмки предзаполняет остаток первой позиции")
             owner.fill('#purchase-receive-form input[name="qty"]', "2")
             owner.fill('#purchase-receive-form input[name="price"]', "100")
             owner.fill('#purchase-receive-form input[name="delivery_ref"]', "E2E-TRUCK-001")
@@ -965,6 +971,28 @@ def main():
                    "сводка закупки считает полностью принятые позиции, не складывая разные единицы измерения")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
+            receive_form_text = owner.locator(".overlay").inner_text()
+            expect("Крепёж для E2E" in receive_form_text
+                   and "Остаток к приёмке: 5 шт" in receive_form_text
+                   and owner.input_value('#purchase-receive-form input[name="qty"]') == "5",
+                   "форма приёмки показывает второй материал, его единицу и остаток")
+            owner.set_viewport_size({"width": 390, "height": 844})
+            mobile_receive_layout = owner.evaluate("""() => {
+                const dialog = document.querySelector('.modal').getBoundingClientRect();
+                const context = document.querySelector('.purchase-receive-context').getBoundingClientRect();
+                const submit = document.querySelector('#purchase-receive-form button[type="submit"]').getBoundingClientRect();
+                return {scrollWidth: document.documentElement.scrollWidth,
+                    viewportWidth: document.documentElement.clientWidth,
+                    dialogRight: dialog.right, contextRight: context.right, submitHeight: submit.height};
+            }""")
+            expect(mobile_receive_layout["scrollWidth"] <= mobile_receive_layout["viewportWidth"]
+                   and mobile_receive_layout["dialogRight"] <= 390
+                   and mobile_receive_layout["contextRight"] <= 390,
+                   "контекстная форма приёмки не создаёт горизонтальную прокрутку на 390px")
+            expect(mobile_receive_layout["submitHeight"] >= 44,
+                   "кнопка оприходования имеет touch-target не менее 44px на мобильном")
+            shot(owner, "purchase-receive-mobile-390")
+            owner.set_viewport_size({"width": 1280, "height": 900})
             owner.fill('#purchase-receive-form input[name="qty"]', "5")
             owner.fill('#purchase-receive-form input[name="price"]', "50")
             owner.fill('#purchase-receive-form input[name="delivery_ref"]', "E2E-TRUCK-001")
