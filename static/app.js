@@ -2978,7 +2978,7 @@ async function renderStockTab(body, data) {
     <div class="toolbar-row">
       ${isOwner ? `<button class="btn btn-primary" id="mat-btn">Добавить материал</button>` : ""}
       <button class="btn btn-ghost" id="purchase-request-btn">Заявка на закупку</button>
-      <span class="muted small">Остаток считается по журналу движений. Приёмка согласованной закупки автоматически создаёт приход на склад.</span>
+      <span class="muted small">Остаток считается по журналу движений; приёмка закупки создаёт складской приход. Выдача и возврат отражают движение на складе, а фактический расход фиксируется отдельно в принятом отчёте прораба и используется в М-29.</span>
     </div>
     ${optionalWarnings.length ? `<p class="muted small" role="status">Часть дополнительных данных не загрузилась (${optionalWarnings.map(esc).join(", ")}). Основные остатки и заявки доступны; повторите открытие раздела позже, чтобы обновить аналитику.</p>` : ""}
     ${isOwner && projectAnalytics ? `
@@ -3021,7 +3021,7 @@ async function renderStockTab(body, data) {
             const statusLabel = r.close_reason === "consumed" || consumed >= Number(r.qty_milli)
               ? "выдача завершена" : r.status === "active" ? "активен" : "освобождён";
             return `<div class="doc-line"><span><b>${qty(r.qty_milli)} ${esc(m.unit)}</b> · ${statusLabel}
-              <div class="muted small">Выдано: ${qty(consumed)} из ${qty(r.qty_milli)} ${esc(m.unit)} · ${r.status === "active" ? `остаток к выдаче: ${qty(remaining)}` : `неиспользовано: ${qty(remaining)}`}</div>
+              <div class="muted small">Выдано всего: ${qty(consumed)} из ${qty(r.qty_milli)} ${esc(m.unit)} · ${r.status === "active" ? `остаток к выдаче: ${qty(remaining)}` : `не выдано: ${qty(remaining)}`}</div>
               ${task ? `<div class="muted small">Задача: ${esc(task.item_name)} · ${esc(task.assignee_name || "")}</div>`
                 : r.task_id ? `<div class="muted small">Задача №${Number(r.task_id)}</div>` : ""}
               <div class="muted small">${esc(r.comment || "Без комментария")} · ${esc(r.created_by_name || "Пользователь")} · ${fmtDate(r.created_at)}</div>
@@ -3038,7 +3038,7 @@ async function renderStockTab(body, data) {
         </details>` : '<p class="muted small">Активных резервов и истории нет.</p>'}
       </div><div class="actions stock-material-actions">
         ${isOwner ? `<button class="btn btn-ok btn-sm" data-move="in:${m.id}">Прямой приход</button><button class="btn btn-ghost btn-sm" data-reserve="${m.id}">Резервировать</button><button class="btn btn-ghost btn-sm" data-inventory-count="${m.id}">Инвентаризация</button><button class="btn btn-ghost btn-sm" data-cost-ledger="${m.id}">Себестоимость</button>` : ""}
-        <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Расход</button>
+        <button class="btn btn-ghost btn-sm" data-move="out:${m.id}">Выдать</button>
         <button class="btn btn-ghost btn-sm" data-move="return:${m.id}">Возврат</button>
         <button class="btn btn-ghost btn-sm" data-m11-history="${m.id}">Выдачи / М-11</button>
       </div></div>`;
@@ -3899,7 +3899,7 @@ async function openStockMoveModal(data, mat, moveType) {
   const foremanReturnQty = openIssues.reduce((sum, issue) => sum + Number(issue.outstanding_milli || 0), 0);
   const noReturnBalance = moveType === "return" && openIssues.length === 0;
   const recipientHint = moveType === "out" && !isOwner
-    ? `<p class="muted small">Расход будет записан на вас как получателя. Владелец сможет сверить остаток по вашей выдаче.</p>`
+    ? `<p class="muted small">Выдача будет записана на вас как получателя. Владелец сможет сверить невозвращённый остаток по вашей выдаче.</p>`
     : moveType === "out" && isOwner
       ? `<p class="muted small">Выберите сотрудника, которому фактически передаётся материал. Каждая выдача будет иметь собственный остаток и историю возвратов.</p>`
       : moveType === "return" && isOwner
