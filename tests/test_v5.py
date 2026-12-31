@@ -3515,6 +3515,22 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, allocated)
         self.assertEqual(sum(row["transport_cost_kop"] for row in allocated["allocations"]), 800)
 
+        # Повтор того же распределения идемпотентен; изменение суммы запрещено.
+        st, repeated_allocation = self.owner.json("POST",
+            f"/api/purchase-deliveries/{delivery_id}/allocate", {"transport_cost": "8.00"})
+        self.assertEqual(st, 200, repeated_allocation)
+        self.assertTrue(repeated_allocation["idempotent"])
+        self.assertEqual(repeated_allocation["transport_cost_kop"], 800)
+        st, changed_allocation = self.owner.json("POST",
+            f"/api/purchase-deliveries/{delivery_id}/allocate", {"transport_cost": "9.00"})
+        self.assertEqual(st, 409, changed_allocation)
+        with sqlite3.connect(self.db) as db:
+            allocation_rows = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(transport_cost_kop),0) "
+                "FROM purchase_delivery_allocations WHERE delivery_id=?",
+                (delivery_id,)).fetchone()
+        self.assertEqual(allocation_rows, (2, 800))
+
         st, stock = self.owner.json("GET", "/api/projects/1/materials")
         self.assertEqual(st, 200, stock)
         stock_row = next(row for row in stock["materials"] if row["id"] == material_id)
