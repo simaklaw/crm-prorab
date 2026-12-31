@@ -961,6 +961,8 @@ def main():
                     && bars[1].getAttribute('aria-valuenow') === '0';
             }""")
             owner.wait_for_function("() => document.querySelectorAll('[data-purchase-receive]').length === 1")
+            expect(owner.locator(".procurement-request-summary").inner_text() == "Полностью принято: 1 из 2 позиций",
+                   "сводка закупки считает полностью принятые позиции, не складывая разные единицы измерения")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
             owner.fill('#purchase-receive-form input[name="qty"]', "5")
@@ -973,6 +975,8 @@ def main():
                 return d.requests.some(r => r.status === "received");
             }""")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Поставка принята')")
+            expect(owner.locator(".procurement-request-summary").inner_text() == "Полностью принято: 2 из 2 позиций",
+                   "после полной приёмки сводка показывает все принятые позиции")
             owner.wait_for_function("""() => {
                 const bars = [...document.querySelectorAll('.purchase-line-progress')];
                 return bars.length === 2 && bars.every(bar => bar.getAttribute('aria-valuenow') === '100');
