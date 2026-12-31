@@ -1790,6 +1790,79 @@ class V5Test(unittest.TestCase):
         finally:
             db.close()
 
+    def test_freight_allocation_uses_actual_value_weights_across_partial_receipts(self):
+        suffix = str(time.time_ns())[-12:]
+        material_name = "Материал для взвешенного фрахта " + suffix
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": material_name, "unit": "шт"})
+        self.assertEqual(st, 201, material)
+
+        st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "purchase-weight-" + suffix,
+            "need_by": "2027-02-01", "comment": "Проверка весового распределения фрахта",
+            "items": [{"material_id": material["id"], "qty": "3"}]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line = created["request"]["lines"][0]
+
+        st, approved = self.owner.json(
+            "POST", f"/api/purchase-requests/{request_id}/decision",
+            {"action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json(
+            "PATCH", f"/api/purchase-requests/{request_id}/order",
+            {"supplier": "ООО Проверка весов", "order_number": "WGT-" + suffix,
+             "expected_delivery": "2027-02-02"})
+        self.assertEqual(st, 200, ordered)
+
+        # Три частичные приёмки одной позиции имеют разную фактическую стоимость:
+        # 100, 200 и 400 рублей. Фрахт 10 рублей распределяется пропорционально
+        # стоимости приёмок, а остаточные копейки — методом наибольших остатков.
+        receipts = []
+        for index, price in enumerate(("100", "200", "400"), start=1):
+            st, received = self.owner.json(
+                "POST", f"/api/purchase-requests/{request_id}/receive",
+                {"line_id": line["id"], "qty": "1", "price": price,
+                 "request_id": f"weight-receipt-{index}-{suffix}",
+                 "delivery_ref": "WEIGHTED-TRUCK-" + suffix})
+            self.assertEqual(st, 201, received)
+            receipts.append(received)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, listed)
+        request = next(row for row in listed["requests"] if row["id"] == request_id)
+        self.assertEqual(len(request["deliveries"]), 1)
+        delivery = request["deliveries"][0]
+        self.assertEqual(delivery["receipt_count"], 3)
+
+        st, allocated = self.owner.json(
+            "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
+            {"transport_cost": "10.00"})
+        self.assertEqual(st, 200, allocated)
+        self.assertEqual(
+            [row["transport_cost_kop"] for row in allocated["allocations"]],
+            [143, 286, 571])
+        self.assertEqual(
+            sum(row["transport_cost_kop"] for row in allocated["allocations"]),
+            1000)
+
+        with sqlite3.connect(self.db) as db:
+            persisted = db.execute(
+                "SELECT receipt_id, transport_cost_kop FROM purchase_delivery_allocations "
+                "WHERE delivery_id=? ORDER BY receipt_id", (delivery["id"],)).fetchall()
+            freight_events = db.execute(
+                "SELECT cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
+                "ORDER BY id", (delivery["id"],)).fetchall()
+            delivery_state = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery["id"],)).fetchone()
+        self.assertEqual([row[1] for row in persisted], [143, 286, 571])
+        self.assertEqual([row[0] for row in freight_events], [143, 286, 571])
+        self.assertEqual(delivery_state, ("allocated", 1000))
+
     def test_versioned_schema_migration_journal_is_created_once_and_rejects_future_version(self):
         db_path = Path(self.tmp) / "schema_migration_journal.sqlite3"
         conn = sqlite3.connect(db_path)
