@@ -969,6 +969,30 @@ def main():
             owner.wait_for_function("() => document.querySelectorAll('[data-purchase-receive]').length === 1")
             expect(owner.locator(".procurement-request-summary").inner_text() == "Полностью принято: 1 из 2 позиций",
                    "сводка закупки считает полностью принятые позиции, не складывая разные единицы измерения")
+            foreman.reload()
+            foreman.wait_for_selector(".foreman-purchase-request")
+            foreman.wait_for_function("""() => {
+                const card = document.querySelector('.foreman-purchase-request');
+                const bars = [...card.querySelectorAll('.purchase-line-progress')];
+                return bars.length === 2 && bars[0].getAttribute('aria-valuenow') === '100'
+                    && bars[1].getAttribute('aria-valuenow') === '0';
+            }""")
+            expect(foreman.locator(".foreman-purchase-request .procurement-request-summary").inner_text()
+                   == "Полностью принято: 1 из 2 позиций",
+                   "мобильный кабинет прораба показывает сводку приёмки заявки")
+            foreman_mobile_layout = foreman.evaluate("""() => {
+                const card = document.querySelector('.foreman-purchase-request');
+                const bars = [...card.querySelectorAll('.purchase-line-progress')];
+                return {scrollWidth: document.documentElement.scrollWidth,
+                    viewportWidth: document.documentElement.clientWidth,
+                    values: bars.map(bar => bar.getAttribute('aria-valuenow')),
+                    text: card.innerText};
+            }""")
+            expect(foreman_mobile_layout["values"] == ["100", "0"]
+                   and foreman_mobile_layout["scrollWidth"] <= foreman_mobile_layout["viewportWidth"]
+                   and "Кабель для E2E" in foreman_mobile_layout["text"]
+                   and "Крепёж для E2E" in foreman_mobile_layout["text"],
+                   "прораб видит построчный прогресс приёмки без горизонтального переполнения на телефоне")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
             receive_form_text = owner.locator(".overlay").inner_text()

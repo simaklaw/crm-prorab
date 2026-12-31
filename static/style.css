@@ -1103,6 +1103,11 @@ tr:hover td { background: #fcfaf5; }
   margin-top:12px; padding-top:10px; border-top:1px solid #eee8dd;
 }
 .foreman-project-card summary { cursor:pointer; font-weight:650; }
+.foreman-purchase-request {
+  align-items:flex-start; padding:12px 0; border-top:1px solid var(--line);
+}
+.foreman-purchase-request > div { width:100%; min-width:0; }
+.foreman-purchase-request .doc-line { align-items:flex-start; }
 .m29-period-field {
   display:inline-flex; align-items:center; gap:7px; margin:0;
   color:var(--muted); font-size:12px; font-weight:650;
@@ -1145,6 +1150,7 @@ tr:hover td { background: #fcfaf5; }
   .foreman-project-card > .row-between { flex-direction:column; }
   .foreman-project-card > .row-between .actions { width:100%; }
   .foreman-project-card > .row-between .actions .btn { flex:1 1 140px; min-height:44px; }
+  .foreman-purchase-request .doc-line { flex-direction:column; gap:4px; }
   .foreman-report-card { padding:15px; }
   .foreman-report-card .voice-box .actions .btn { min-height:44px; }
 }
