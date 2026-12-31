@@ -921,5 +921,38 @@ class StockTransferTests(unittest.TestCase):
 
 
 
+    def test_dispatch_retry_after_successful_transfer_and_archive_is_idempotent(self):
+        status, transfer = self.dispatch("4")
+        self.assertEqual(status, 201, transfer)
+        received_status, received = self.owner.json(
+            "POST", f"/api/stock-transfers/{transfer['id']}/receive")
+        self.assertEqual(received_status, 200, received)
+        self.assertEqual(received["status"], "received")
+
+        source_archive = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/archive",
+            {"reason": "Архивация после завершённого перемещения"})
+        self.assertEqual(source_archive[0], 200, source_archive)
+        destination_archive = self.owner.json(
+            "POST", f"/api/projects/{self.destination_id}/archive",
+            {"reason": "Архивация после завершённого перемещения"})
+        self.assertEqual(destination_archive[0], 200, destination_archive)
+
+        # Клиент мог потерять ответ исходной отправки и повторить запрос уже
+        # после получения груза и последующей архивации обоих объектов.
+        retry_status, retry = self.dispatch("4")
+        self.assertEqual(retry_status, 200, retry)
+        self.assertTrue(retry["duplicate"])
+        self.assertEqual(retry["id"], transfer["id"])
+        self.assertEqual(retry["status"], "received")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM stock_transfers WHERE request_id=?",
+                (self.request_id,)).fetchone()[0], 1)
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE source_type='stock_transfer' "
+                "AND source_id=?", (transfer["id"],)).fetchone()[0], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
