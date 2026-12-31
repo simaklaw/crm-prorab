@@ -883,7 +883,7 @@ PR [#25](https://github.com/simakmuslim-source/crm-prorab/pull/25) открыт.
 
 ### Post-merge CI PR #24
 
-- Основной post-merge CI [run 52916068893](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916068893): Python 3.11/3.12/3.13 success; Browser E2E ещё выполнялся на момент последней проверки.
+- Основной post-merge CI [run 52916068893](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916068893): Python 3.11, 3.12, 3.13 и Browser E2E — все success.
 - После обновления handoff создан дополнительный CI run [52916219601](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916219601) для актуального main; на момент проверки он был queued.
 - Перепроверить оба запуска; не обозначать post-merge CI полностью успешным до Browser E2E success.
 
