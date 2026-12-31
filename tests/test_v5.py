@@ -4476,5 +4476,117 @@ class V5Test(unittest.TestCase):
         self.assertEqual(delivery_state, ("allocated", 1))
 
 
+    def test_freight_allocation_is_isolated_across_multiple_lines_and_deliveries(self):
+        suffix = str(time.time_ns())[-12:]
+        st, material_a = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал доставка A/B 1 " + suffix, "unit": "шт"})
+        self.assertEqual(st, 201, material_a)
+        st, material_b = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал доставка A/B 2 " + suffix, "unit": "шт"})
+        self.assertEqual(st, 201, material_b)
+
+        st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "multi-delivery-freight-" + suffix,
+            "need_by": "2027-02-01",
+            "comment": "Проверка изоляции фрахта по нескольким строкам и доставкам",
+            "items": [
+                {"material_id": material_a["id"], "qty": "2"},
+                {"material_id": material_b["id"], "qty": "2"},
+            ]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        lines = created["request"]["lines"]
+        self.assertEqual(len(lines), 2)
+
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision",
+            {"action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Проверка нескольких доставок",
+                "order_number": "MULTI-" + suffix,
+                "expected_delivery": "2027-02-02"})
+        self.assertEqual(st, 200, ordered)
+
+        receipts = {}
+        for line, price, delivery_ref, key in (
+            (lines[0], "1.00", "MULTI-DELIVERY-A-" + suffix, "a1"),
+            (lines[1], "3.00", "MULTI-DELIVERY-A-" + suffix, "a2"),
+            (lines[0], "2.00", "MULTI-DELIVERY-B-" + suffix, "b1"),
+            (lines[1], "1.00", "MULTI-DELIVERY-B-" + suffix, "b2"),
+        ):
+            st, received = self.owner.json(
+                "POST", f"/api/purchase-requests/{request_id}/receive",
+                {"line_id": line["id"], "qty": "1", "price": price,
+                 "request_id": "multi-freight-" + key + "-" + suffix,
+                 "delivery_ref": delivery_ref})
+            self.assertEqual(st, 201, received)
+            receipts[key] = received
+
+        delivery_a_id = receipts["a1"]["delivery_id"]
+        delivery_b_id = receipts["b1"]["delivery_id"]
+        self.assertNotEqual(delivery_a_id, delivery_b_id)
+        self.assertEqual(receipts["a2"]["delivery_id"], delivery_a_id)
+        self.assertEqual(receipts["b2"]["delivery_id"], delivery_b_id)
+
+        st, allocated_a = self.owner.json(
+            "POST", f"/api/purchase-deliveries/{delivery_a_id}/allocate",
+            {"transport_cost": "1.00"})
+        self.assertEqual(st, 200, allocated_a)
+        st, allocated_b = self.owner.json(
+            "POST", f"/api/purchase-deliveries/{delivery_b_id}/allocate",
+            {"transport_cost": "2.00"})
+        self.assertEqual(st, 200, allocated_b)
+
+        rows_a = allocated_a["allocations"]
+        rows_b = allocated_b["allocations"]
+        self.assertEqual(len(rows_a), 2)
+        self.assertEqual(len(rows_b), 2)
+        self.assertEqual(
+            {row["receipt_id"] for row in rows_a},
+            {receipts["a1"]["id"], receipts["a2"]["id"]})
+        self.assertEqual(
+            {row["receipt_id"] for row in rows_b},
+            {receipts["b1"]["id"], receipts["b2"]["id"]})
+        self.assertEqual(
+            [row["transport_cost_kop"] for row in rows_a], [25, 75])
+        self.assertEqual(
+            [row["transport_cost_kop"] for row in rows_b], [133, 67])
+        self.assertEqual(sum(row["transport_cost_kop"] for row in rows_a), 100)
+        self.assertEqual(sum(row["transport_cost_kop"] for row in rows_b), 200)
+
+        with sqlite3.connect(self.db) as db:
+            persisted_a = db.execute(
+                "SELECT receipt_id, transport_cost_kop FROM purchase_delivery_allocations "
+                "WHERE delivery_id=? ORDER BY receipt_id", (delivery_a_id,)).fetchall()
+            persisted_b = db.execute(
+                "SELECT receipt_id, transport_cost_kop FROM purchase_delivery_allocations "
+                "WHERE delivery_id=? ORDER BY receipt_id", (delivery_b_id,)).fetchall()
+            events_a = db.execute(
+                "SELECT cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
+                "ORDER BY id", (delivery_a_id,)).fetchall()
+            events_b = db.execute(
+                "SELECT cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
+                "ORDER BY id", (delivery_b_id,)).fetchall()
+            states = db.execute(
+                "SELECT id, status, transport_cost_kop FROM purchase_deliveries "
+                "WHERE id IN (?,?) ORDER BY id", (delivery_a_id, delivery_b_id)).fetchall()
+
+        self.assertEqual(sum(row[1] for row in persisted_a), 100)
+        self.assertEqual(sum(row[1] for row in persisted_b), 200)
+        self.assertEqual([row[0] for row in events_a], [25, 75])
+        self.assertEqual([row[0] for row in events_b], [133, 67])
+        self.assertEqual(
+            {row[0]: (row[1], row[2]) for row in states},
+            {delivery_a_id: ("allocated", 100), delivery_b_id: ("allocated", 200)})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
