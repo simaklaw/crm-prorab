@@ -864,3 +864,26 @@ Post-merge workflow для merge commit `400d6fb157614d2cc079f001a70ee04f4ca2d1a
 - Не делать вывод о межпроцессной/межсерверной конкуренции по тестам независимых HTTP-клиентов в одном тестовом серверном процессе.
 - Сохранить закрытые production-границы D3 и не смешивать М-11 с М-29.
 
+
+
+## 36. Взвешенное распределение фрахта по частичным приёмкам — PR #25 (31.12.2026)
+
+PR [#25](https://github.com/simakmuslim-source/crm-prorab/pull/25) открыт.
+
+- Branch: `tests/freight-allocation-weighted-partial-receipts-20261231`.
+- Head: `b6e05462bd957a25617bd50b3af301c063f30078`.
+- CI run: [52916219601](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916219601) queued на момент обновления handoff.
+- Изменён только `tests/test_v5.py`, добавлен один интеграционный тест; production-код не менялся.
+
+### Проверяемый сценарий
+
+Одна позиция заказа принимается тремя частичными приёмками по одной единице с фактическими ценами 100, 200 и 400 рублей. Все приёмки относятся к одной физической доставке. Для фрахта 10.00 ожидается распределение 142 / 286 / 572 копейки пропорционально фактической стоимости приёмок, с методом наибольших остатков. Проверяются API-ответ, сохранённые allocation rows, freight cost events и сумма доставки 1 000 копеек.
+
+**Merge gate:** не сливать PR #25 до успешных Python 3.11, 3.12, 3.13 и Browser E2E.
+
+### Post-merge CI PR #24
+
+- Основной post-merge CI [run 52916068893](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916068893): Python 3.11/3.12/3.13 success; Browser E2E ещё выполнялся на момент проверки.
+- После обновления handoff создан дополнительный CI run [52916219601](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916219601) для актуального main; на момент проверки он был queued.
+- Перепроверить оба запуска; не обозначать post-merge CI полностью успешным до Browser E2E success.
+
