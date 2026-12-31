@@ -3585,7 +3585,13 @@ class V5Test(unittest.TestCase):
         st, allocation = self.owner.json("POST",
             f"/api/purchase-deliveries/{delivery_id}/allocate", {"transport_cost": "12.00"})
         self.assertEqual(st, 200, allocation)
-        self.assertEqual(allocation["status"], "allocated")
+        # API response intentionally exposes the allocation result without a status field;
+        # verify the persisted delivery state as the source of truth.
+        with sqlite3.connect(self.db) as db:
+            allocated_delivery = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery_id,)).fetchone()
+        self.assertEqual(allocated_delivery, ("allocated", 1200))
 
         with sqlite3.connect(self.db) as db:
             before = {
