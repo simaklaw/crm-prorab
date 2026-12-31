@@ -1195,5 +1195,73 @@ class StockTransferTests(unittest.TestCase):
             self.assertEqual(material["available_milli"], 3000)
 
 
+    def test_concurrent_reservation_and_transfer_cannot_both_consume_free_stock(self):
+        reservation_path = (
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations"
+        )
+        barrier = threading.Barrier(2)
+
+        def reserve():
+            client = Client(self.base)
+            client.cookie = self.owner.cookie
+            barrier.wait(timeout=10)
+            return client.json("POST", reservation_path, {
+                "qty": "8", "request_id": "concurrent-reserve-transfer-01",
+                "comment": "Резерв под запланированные работы",
+            })
+
+        def transfer():
+            client = Client(self.base)
+            client.cookie = self.owner.cookie
+            barrier.wait(timeout=10)
+            return client.json("POST", f"/api/projects/{self.source_id}/stock-transfers", {
+                "destination_project_id": self.destination_id,
+                "material_id": self.material_id, "qty": "7",
+                "request_id": "concurrent-transfer-reserve-01",
+                "comment": "Проверка конкуренции с резервом",
+            })
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            reserve_future = pool.submit(reserve)
+            transfer_future = pool.submit(transfer)
+            reserve_result = reserve_future.result(timeout=30)
+            transfer_result = transfer_future.result(timeout=30)
+
+        self.assertEqual(sorted([reserve_result[0], transfer_result[0]]), [201, 400])
+        source = next(
+            row for row in self.materials(self.source_id)
+            if row["id"] == self.material_id
+        )
+        with sqlite3.connect(self.db) as db:
+            reservation_count = db.execute(
+                "SELECT COUNT(*) FROM stock_reservations WHERE material_id=? AND status='active'",
+                (self.material_id,),
+            ).fetchone()[0]
+            transfer_count = db.execute(
+                "SELECT COUNT(*) FROM stock_transfers WHERE source_material_id=?",
+                (self.material_id,),
+            ).fetchone()[0]
+            transfer_event_count = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events "
+                "WHERE material_id=? AND event_type='transfer_out'",
+                (self.material_id,),
+            ).fetchone()[0]
+
+        if reserve_result[0] == 201:
+            self.assertEqual(reservation_count, 1)
+            self.assertEqual(transfer_count, 0)
+            self.assertEqual(transfer_event_count, 0)
+            self.assertEqual(source["balance_milli"], 10000)
+            self.assertEqual(source["reserved_milli"], 8000)
+            self.assertEqual(source["available_milli"], 2000)
+        else:
+            self.assertEqual(reservation_count, 0)
+            self.assertEqual(transfer_count, 1)
+            self.assertEqual(transfer_event_count, 1)
+            self.assertEqual(source["balance_milli"], 3000)
+            self.assertEqual(source["reserved_milli"], 0)
+            self.assertEqual(source["available_milli"], 3000)
+
+
 if __name__ == "__main__":
     unittest.main()
