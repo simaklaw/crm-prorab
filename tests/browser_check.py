@@ -721,7 +721,7 @@ def main():
             owner.wait_for_selector('button[data-move^="out:"]')
             expect(owner.locator(f'button[data-move="out:{material_id}"]').inner_text().strip() == "Выдать",
                    "складская кнопка обозначает выдачу, а не фактический расход")
-            expect("фактический расход фиксируется отдельно" in owner.locator("#tab-body .stock-guidance").inner_text().lower(),
+            expect("фактический расход фиксируется отдельно" in (owner.locator("#tab-body .stock-guidance").text_content() or "").lower(),
                    "раздел снабжения объясняет отличие складского движения от фактического расхода")
 
             # Резерв создаётся из интерфейса, отражается в свободном остатке и освобождается.
