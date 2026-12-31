@@ -3461,6 +3461,96 @@ class V5Test(unittest.TestCase):
         self.assertEqual(receipt_event_count, 2)
         self.assertEqual(move_count, 2)
 
+    def test_late_freight_allocation_after_issue_rolls_back_everything(self):
+        suffix = str(time.time_ns())[-12:]
+        material_name = "Материал поздней доставки " + suffix
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": material_name, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        material_id = material["id"]
+
+        st, created = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "late-fr-pr-" + suffix, "need_by": "2027-03-10",
+            "comment": "Проверка запрета позднего распределения",
+            "items": [{"material_id": material_id, "qty": "5"}],
+        })
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line_id = created["request"]["lines"][0]["id"]
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision", {"action": "approve"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Поздняя доставка", "order_number": "LATE-" + suffix,
+                "expected_delivery": "2027-03-11"})
+        self.assertEqual(st, 200, ordered)
+        st, receipt = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/receive", {
+                "line_id": line_id, "qty": "5", "price": "100",
+                "request_id": "late-fr-rc-" + suffix, "delivery_ref": "LATE-TRUCK-" + suffix})
+        self.assertEqual(st, 201, receipt)
+        delivery_id = receipt["delivery_id"]
+
+        # Физическая выдача до распределения фрахта должна блокировать операцию.
+        st, estimate = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Работа поздней доставки " + suffix,
+            "unit": "м2", "qty": "5", "price": "100"})
+        self.assertEqual(st, 201, estimate)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": estimate["id"], "assignee_id": 2,
+            "due_date": "2027-03-12", "plan_qty": "5"})
+        self.assertEqual(st, 200, task)
+        st, reservation = self.owner.json("POST",
+            f"/api/projects/1/materials/{material_id}/reservations", {
+                "request_id": "late-fr-rsv-" + suffix, "qty": "2",
+                "task_id": task["id"], "comment": "Для проверки позднего фрахта"})
+        self.assertEqual(st, 201, reservation)
+        foreman_id = self.foreman.json("GET", "/api/me")[1]["user"]["id"]
+        st, issued = self.owner.json("POST",
+            f"/api/stock-reservations/{reservation['id']}/consume", {
+                "request_id": "late-fr-iss-" + suffix, "qty": "1",
+                "issued_to_user_id": foreman_id, "comment": "Выдача до фрахта"})
+        self.assertEqual(st, 201, issued)
+
+        with sqlite3.connect(self.db) as db:
+            before_allocations = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(transport_cost_kop),0) "
+                "FROM purchase_delivery_allocations WHERE delivery_id=?", (delivery_id,)).fetchone()
+            before_freight_events = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?)",
+                (delivery_id,)).fetchone()[0]
+            before_delivery = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery_id,)).fetchone()
+        self.assertEqual(before_allocations, (0, 0))
+        self.assertEqual(before_freight_events, 0)
+        self.assertEqual(before_delivery, ("open", 0))
+
+        st, rejected = self.owner.json("POST",
+            f"/api/purchase-deliveries/{delivery_id}/allocate", {"transport_cost": "12.00"})
+        self.assertEqual(st, 409, rejected)
+
+        # Проверяем полный rollback: ни строки распределения, ни cost event,
+        # ни смены статуса/суммы доставки после отказа.
+        with sqlite3.connect(self.db) as db:
+            after_allocations = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(transport_cost_kop),0) "
+                "FROM purchase_delivery_allocations WHERE delivery_id=?", (delivery_id,)).fetchone()
+            after_freight_events = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?)",
+                (delivery_id,)).fetchone()[0]
+            after_delivery = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery_id,)).fetchone()
+        self.assertEqual(after_allocations, (0, 0))
+        self.assertEqual(after_freight_events, 0)
+        self.assertEqual(after_delivery, ("open", 0))
+
     def test_purchase_receipt_reservation_return_and_m29_actual_usage_chain(self):
         import openpyxl
 
