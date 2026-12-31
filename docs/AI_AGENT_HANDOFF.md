@@ -903,7 +903,7 @@ PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) squash-merged
 - Head перед merge: `6523102407974ec073b47910245632ac58ae58e3`.
 - Merge commit: `3fd7ba45f67e7bac9a33a537f3cc2f63c70bcfff`.
 - PR CI: [run 52917488993](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917488993) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
-- Post-merge push CI: [run 52917862767](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917862767) — queued при последней проверке; дождаться результата, не считать PR CI заменой post-merge CI.
+- Post-merge push CI: [run 52917862767](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917862767) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
 - Изменён только `tests/test_v5.py`, один интеграционный тест; production-код не менялся.
 - Первая версия теста пыталась отправить цену 0; API корректно отклонил запрос (400). Валидация не менялась. Исправленная версия вызывает quantity fallback без обхода API и без прямого изменения БД.
 
@@ -924,19 +924,29 @@ PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) squash-merged
 
 ## 38. Детерминированное разрешение равных остатков при распределении фрахта — PR #27 (31.12.2026)
 
-PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) открыт; ожидает CI.
+PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) squash-merged в `main`.
 
 - Branch: `tests/freight-equal-remainder-tie-break-20261231`.
-- Head: `2f233ee5a640e3f0964a18b4bc0d039481d5200d`.
-- PR-event CI: [run 52917968171](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917968171) — все четыре jobs (Python 3.11/3.12/3.13 и Browser E2E) выполнялись при последней проверке.\n- Push-event CI: [run 52917956386](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917956386) — отдельный запуск, не заменяет PR-event gate.
+- Head перед merge: `2f233ee5a640e3f0964a18b4bc0d039481d5200d`.
+- Merge commit: `d11458961012c2203f31e4d06de26ec6fe22c387`.
+- PR-event CI: [run 52917968171](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917968171) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
+- Push-event CI [run 52917956386](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917956386) — отдельный запуск, не заменяет PR-event gate.
 - Изменён только `tests/test_v5.py`, один интеграционный тест; production-код не менялся.
+- Перед merge ветка отставала от `main` на два документационных коммита; GitHub повторно подтвердил `mergeable=true`, конфликтов при squash merge не было.
 
 ### Проверяемый сценарий
 
 Одна позиция закупки принимается тремя частичными приёмками с равными количествами и равными фактическими ценами. При фрахте 0.01 рубля все три стоимостных веса и остатка деления равны. Тест проверяет, что единственная остаточная копейка назначается приёмке с наименьшим receipt ID (детерминированный tie-break), остальные получают ноль. Сверяются порядок receipt IDs в API, сохранённые allocation rows, freight cost events (включая нулевые значения) и итог доставки.
 
-**Merge gate:** Python 3.11, 3.12, 3.13 и Browser E2E должны завершиться success на актуальном head.
+### Post-merge CI
 
-### Post-merge CI PR #26
+Для merge commit `d11458961012c2203f31e4d06de26ec6fe22c387` push-event workflow пока не вернул запуск в GitHub Actions API. Не считать post-merge CI подтверждённым; перепроверить отдельно. PR CI выше полностью зелёный и merge gate выполнен.
 
-PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) merged в `main`, merge commit `3fd7ba45f67e7bac9a33a537f3cc2f63c70bcfff`. PR CI [run 52917488993](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917488993): все четыре jobs success. Post-merge push CI [run 52917862767](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917862767): Python 3.11/3.12/3.13 success; Browser E2E ещё выполнялся при последней проверке.
+### Следующий приоритет аудита фрахта
+
+- Проверить нулевой фрахт (0 коп.) и большое число частичных приёмок/копеек, включая точное схождение суммы.
+- Проверить распределение в закупке с несколькими строками и несколькими доставками: подтвердить границы группировки, фактические веса, отсутствие перекрёстного распределения и точное суммирование.
+- Проверить смешанные количества/цены и случаи, когда часть receipt value округляется до нуля, а часть положительна.
+- Сначала добавлять воспроизводимый регрессионный тест; production-код менять только при доказанном дефекте.
+- Сохранять закрытые production-границы D3; не смешивать М-11 (выдача/snapshot) и М-29 (фактический расход).
+
