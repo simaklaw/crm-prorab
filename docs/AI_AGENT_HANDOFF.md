@@ -884,7 +884,7 @@ PR [#25](https://github.com/simakmuslim-source/crm-prorab/pull/25) squash-merged
 
 ### Post-merge CI
 
-На момент последней проверки GitHub Actions API для merge commit `e32660a27af9decf93687b4adf1c0ef57c2d5a33` не вернул workflow runs. **Post-merge CI пока не подтверждён**; проверить отдельно, не считать PR CI его заменой.
+Post-merge CI подтверждён: [run 52916840640](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916840640) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
 
 ### Следующий приоритет
 
