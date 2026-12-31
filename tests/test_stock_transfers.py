@@ -141,7 +141,15 @@ class StockTransferTests(unittest.TestCase):
         source = next(m for m in self.materials(self.source_id) if m["id"] == self.material_id)
         self.assertEqual(source["balance_milli"], 6000)
         self.assertEqual(source["transferred_out_kop"], 40000)
-        self.assertEqual(self.owner.json("POST", f"/api/stock-transfers/{result['id']}/receive")[0], 409)
+        retry_status, retry = self.owner.json(
+            "POST", f"/api/stock-transfers/{result['id']}/receive")
+        self.assertEqual(retry_status, 200, retry)
+        self.assertTrue(retry["idempotent"])
+        self.assertEqual(retry["balance_milli"], 4000)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE source_type='stock_transfer' "
+                "AND source_id=? AND event_type='transfer_in'", (result["id"],)).fetchone()[0], 1)
         history = self.owner.json("GET", f"/api/projects/{self.source_id}/stock-transfers")[1]["transfers"]
         row = next(t for t in history if t["id"] == result["id"])
         self.assertEqual([x["event"] for x in row["history"]], ["dispatched", "received"])
