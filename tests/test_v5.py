@@ -3156,6 +3156,18 @@ class V5Test(unittest.TestCase):
         st, material = self.owner.json("POST", "/api/projects/1/materials", {
             "name": "Раствор М-29 " + suffix, "unit": "кг"})
         self.assertEqual(st, 201, material)
+        st, receipt = self.owner.json(
+            "POST", f"/api/projects/1/materials/{material['id']}/moves", {
+                "move_type": "in", "qty": "100", "price": "12.50",
+                "comment": "Поступление для проверки разделения выдачи и расхода",
+                "request_id": "m29-in-" + suffix})
+        self.assertIn(st, (200, 201), receipt)
+        st, issue = self.foreman.json(
+            "POST", f"/api/projects/1/materials/{material['id']}/moves", {
+                "move_type": "out", "qty": "40",
+                "comment": "Выдача прорабу — не фактический расход",
+                "request_id": "m29-out-" + suffix})
+        self.assertIn(st, (200, 201), issue)
         st, norm = self.owner.json("POST", "/api/projects/1/work-material-norms", {
             "estimate_item_id": item["id"], "material_id": material["id"], "qty_per_unit": "2.5"})
         self.assertEqual(st, 200, norm)
