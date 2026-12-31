@@ -3,7 +3,9 @@
 Дата среза: 31.12.2026
 Репозиторий: https://github.com/simaklaw/crm-prorab
 Ветка: `main`
-Последний завершённый функциональный инкремент: PR #31 — атомарный rollback фрахта при нескольких приёмках, merge `a17e88d1940c79563c275b259405b41c4e4e63d1`; post-merge CI [52923296114](https://github.com/simaklaw/crm-prorab/actions/runs/52923296114) — 4/4 success. Последующий UI-инкремент складской вкладки на `main` (`static/app.js`, `static/style.css`, `tests/browser_check.py`) завершён коммитом `f006d2d4a18042473ed6671f424e936663170dc2`; CI [52924111994](https://github.com/simaklaw/crm-prorab/actions/runs/52924111994) — 4/4 success (Python 3.11/3.12/3.13 и Browser E2E). Следующий UI-инкремент — отдельные визуальные показатели физического остатка, резерва и свободного остатка в карточках материалов: коммит `3884e12bbcfd47de21d83f1ef4cf85fda81a2129`; CI [52925470576](https://github.com/simaklaw/crm-prorab/actions/runs/52925470576) — 4/4 success.
+Актуальная база `main`: merge `4085848e4a2ecdbab6316a2e771111e6501765ef` (PR #32 — улучшение приёмки закупок и мобильного интерфейса); post-merge CI [52947267814](https://github.com/simaklaw/crm-prorab/actions/runs/52947267814) — 4/4 success, Pages [52947267812](https://github.com/simaklaw/crm-prorab/actions/runs/52947267812) — success. Открытых PR на момент среза нет; PR #21 закрыт как устаревший дубликат.
+
+Для следующего агента в первую очередь откройте [Полный отчет](PROJECT_REPORT.md) и [Инструкцию для ИИ-агента](AI_AGENT_GUIDE.md). Ниже сохранена подробная историческая передача.
 
 В предыдущем инкременте `b9715c48a471bdfc7d58bd495d479bf1ee5704df` завершена необязательная связь раздела 3 с карточкой представителя. CI [52713450764](https://github.com/simaklaw/crm-prorab/actions/runs/52713450764) и Pages [52713450691](https://github.com/simaklaw/crm-prorab/actions/runs/52713450691) прошли успешно. Более ранний коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` добавил миграцию 16 и также проходил CI/Pages. В предыдущих запусках встречались не блокирующие предупреждения о переводе actions с Node.js 20 на Node.js 24.
 
