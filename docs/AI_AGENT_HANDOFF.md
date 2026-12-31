@@ -952,12 +952,14 @@ PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) squash-merged
 
 ## 39. Нулевой фрахт и масштабирование распределения на 64 частичные приёмки — PR #28 (31.12.2026)
 
-PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) открыт; ожидает обязательные CI checks.
+PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) squash-merged в `main`.
 
 - Branch: `tests/freight-zero-and-many-receipts-20261231`.
-- Head: `1ceb80720bbf2a4a3ea6d60cfbb1afffbca37315`.
-- PR-event CI: [run 52919058036](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919058036) — Python 3.11/3.12/3.13 success; Browser E2E выполняется.
-- Push-event CI: [run 52919043227](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919043227) — Python 3.11/3.12/3.13 success; Browser E2E выполняется. Это отдельный запуск, не заменяет PR-event gate.
+- Head перед merge: `1ceb80720bbf2a4a3ea6d60cfbb1afffbca37315`.
+- Merge commit: `06eeaf8d9fd8227632cff9b3933550095b3683c5`.
+- PR-event CI: [run 52919058036](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919058036) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
+- Push-event CI: [run 52919043227](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919043227) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
+- Post-merge workflow для merge commit пока не появился в GitHub Actions API; не считать post-merge CI проверенным до отдельного подтверждения.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверяемые сценарии
@@ -965,4 +967,10 @@ PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) открыт;
 1. **Нулевой фрахт:** распределение `0.00` по двум приёмкам создаёт нулевые allocation rows и freight cost events, закрывает доставку как `allocated`; повтор с той же суммой идемпотентен, изменение суммы после распределения отклоняется (409).
 2. **64 частичные приёмки:** одинаковые веса, фрахт `0.01`; проверяется создание 64 allocation rows и 64 freight events, детерминированное назначение единственной копейки приёмке с наименьшим receipt ID, сумма распределения ровно 1 копейка.
 
-**Merge gate:** Python 3.11, 3.12, 3.13 и Browser E2E должны завершиться success на актуальном head. Не сливать до завершения всех четырёх jobs.
+### Следующий приоритет аудита
+
+- Дождаться и проверить post-merge CI для commit `06eeaf8d9fd8227632cff9b3933550095b3683c5`.
+- Проверить закупку с несколькими строками и несколькими доставками: границы группировки, фактические веса, отсутствие перекрёстного распределения и точное суммирование.
+- Проверить смешанные количества/цены и случаи, когда часть receipt value округляется до нуля, а часть положительна.
+- Сначала добавлять воспроизводимый регрессионный тест; production-код менять только при доказанном дефекте.
+- Сохранять закрытые production-границы D3; не смешивать М-11 (выдача/snapshot) и М-29 (фактический расход).
