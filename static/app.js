@@ -3108,6 +3108,9 @@ async function renderStockTab(body, data) {
           <b>Заявка №${r.id}</b><span class="badge">${esc(statusLabels[r.status] || r.status)}</span>
         </div>
         <div class="muted small">Автор: ${esc(r.requested_by_name || "")} · требуется к ${esc(r.need_by)}</div>
+        <div class="procurement-request-summary" aria-label="Сводка приёмки">
+          Полностью принято: ${r.lines.filter(line => Number(line.qty_milli) > 0 && Number(line.received_milli) >= Number(line.qty_milli)).length} из ${r.lines.length} позиций
+        </div>
         ${r.lines.map(line => {
           const requested = Math.max(0, Number(line.qty_milli) || 0);
           const received = Math.max(0, Number(line.received_milli) || 0);
