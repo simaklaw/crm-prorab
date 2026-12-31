@@ -1025,3 +1025,32 @@ PR [#30](https://github.com/simakmuslim-source/crm-prorab/pull/30) squash-merged
 ### Исправление статуса раздела 40
 
 Раздел 40 выше отражает промежуточный статус на момент предыдущего обновления. PR #29 впоследствии squash-merged в `main` коммитом `4ebfcb000ac4dc826936a22036cc3f1a4e6d1689`; PR CI [run 52920562297](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920562297) и post-merge CI [run 52921439903](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52921439903) завершились успешно во всех четырёх jobs.
+
+
+## 42. Атомарный rollback фрахта при нескольких приёмках — PR #31 (31.12.2026)
+
+PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged в `main`.
+
+- Branch: `tests/freight-multi-receipt-atomic-rollback-20261231`.
+- Head перед merge: `7c40e4d03ad7e267d4551489924290d05c6ad472`.
+- Merge commit: `a17e88d1940c79563c275b259405b41c4e4e63d1`.
+- PR-event CI [run 52922968953](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52922968953): Python 3.11/3.12/3.13 и Browser E2E — 4/4 success.
+- Push-event CI [run 52922952465](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52922952465): Python 3.11/3.12/3.13 и Browser E2E — 4/4 success.
+- Post-merge push CI [run 52923296114](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923296114): queued на момент записи; проверить до завершения, не считать успешным.
+- Изменён только `tests/test_v5.py`; production-код не менялся.
+
+### Проверяемый сценарий
+
+Одна физическая доставка содержит две приёмки разных материалов. Первая приёмка пригодна для распределения фрахта, вторая уже частично выдана. При обработке первой приёмки создаются allocation row и freight cost event; вторая должна вызвать HTTP 409. Тест проверяет, что транзакция полностью откатывает частичные записи: allocation rows = 0, freight events = 0, delivery остаётся `open` с транспортной стоимостью 0.
+
+### Следующий приоритет
+
+- Проверить post-merge CI run 52923296114 до полного завершения четырёх jobs.
+- Продолжать тестовый аудит транзакционной атомарности фрахта, только если найден новый сценарий с самостоятельной ценностью.
+- Затем переключиться с исчерпывания узких freight edge cases на общий аудит снабжения/склада и UX, не меняя production-код без воспроизводимого дефекта.
+- Сохранять закрытые production-границы D3 и разделение М-11 (выдача/snapshot) и М-29 (фактический расход).
+
+### Исправление статусов разделов 40–41
+
+- PR #29 (раздел 40) merged: `4ebfcb000ac4dc826936a22036cc3f1a4e6d1689`; PR CI run 52920562297 и post-merge CI run 52921439903 завершились 4/4 success.
+- PR #30 (раздел 41) merged: `1af90b72286dcecc340cf844ad0a8ad07ca01e46`; PR CI run 52921577246 и post-merge CI run 52922751947 завершились 4/4 success.
