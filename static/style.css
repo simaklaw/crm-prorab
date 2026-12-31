@@ -1457,3 +1457,27 @@ tr:hover td { background: #fcfaf5; }
   .dadata-result { align-items: stretch; flex-direction: column; }
   .dadata-result .btn { width: 100%; min-height: 44px; }
 }
+
+
+/* Stock guidance: keep primary actions visible and explanations progressive. */
+.stock-guidance {
+  margin: 4px 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+.stock-guidance summary {
+  display:flex;
+  align-items:center;
+  min-height:44px;
+  color:var(--muted);
+  font-size:13px;
+  font-weight:650;
+  cursor:pointer;
+}
+.stock-guidance p {
+  max-width:900px;
+  margin:4px 0 6px;
+  line-height:1.55;
+}
