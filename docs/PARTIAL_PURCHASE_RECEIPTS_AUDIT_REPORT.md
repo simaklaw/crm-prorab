@@ -1,7 +1,7 @@
 # Отчёт: независимый аудит частичных приёмок закупок
 
 **Дата:** 31.12.2026  
-**База:** `main` @ `4d427b507706480fb099b368609007a17fc1e8d6`  
+**База:** `main` @ `d40639f2e1aa903d4a80da7f91bd9262fa68e312`  
 **Задание:** `docs/GROK_PARTIAL_PURCHASE_RECEIPTS_AUDIT.md`  
 **Ветка с регрессией:** `audit/partial-purchase-receipts`
 
@@ -27,20 +27,15 @@
 3. `POST /api/purchase-deliveries/{id}/allocate` → `allocate_purchase_delivery` (`server.py` ~9313–9415)
 4. Weights по стоимости приёмок, largest-remainder по копейкам, запрет после `out`/`transfer` с `created_at >= receipt.created_at`, freight_adjustment в cost ledger
 
-## Подтверждённые инварианты (регрессионный тест)
+## Фактически найденное тестовое покрытие в `main`
 
-Тест `test_partial_purchase_receipts_quantity_idempotency_and_transport_edges` в `tests/test_v5.py`:
+В PR этой ветки добавлен только настоящий отчёт; отдельного нового регрессионного теста в diff нет. Поэтому перечисленное ниже — существующее покрытие проекта, а не новый тест из данного PR.
 
-- две частичные приёмки до точного количества; статус `partially_received` → `received`
-- после `received` повторная приёмка → 409
-- точный повтор `request_id` → 200 idempotent, тот же `stock_move_id`
-- тот же `request_id` с другим qty → 409
-- перебор остатка на 0.001 → 400
-- concurrent два receive на один остаток → один 201, второй 400 или 409; `received_milli` не превышает заказ
-- allocate 10.00 ₽ один раз; повтор той же суммы идемпотентен; другая сумма → 409
-- allocate после `out` по материалу приёмки → 409; allocations и freight events не появляются
-- две цены на одной строке: receipts хранят 50.00 и 55.00; `actual_price_kop` линии = 55.00 (last write)
-- zero/negative qty/price, missing request, foreman → 400/404/403
+1. `test_purchase_receipt_reservation_return_and_m29_actual_usage_chain` (`tests/test_v5.py`): две частичные приёмки 6 + 4 до полного количества, одна запись доставки, однократное распределение транспортных расходов, складской остаток, резервирование, выдача, возврат и проверка, что М-29 не создаёт повторного складского списания.
+2. `test_stock_purchase_cost_rounds_each_receipt_separately` (`tests/test_v5.py`): округление стоимости отдельных приходных движений.
+3. Существующие складские тесты отдельно покрывают идемпотентность и конкуренцию выдач/возвратов/резервов/перемещений (см. соответствующие тесты `tests/test_stock_transfers.py`).
+
+**Не подтверждено отдельным найденным тестом:** полный набор сценариев `request_id`/payload mismatch именно для `receive`, конкурентное превышение количества двумя `receive`, повтор `allocate` с изменённой суммой и все перечисленные отрицательные сценарии. Эти пункты остаются выводами статического аудита, пока не закреплены отдельными тестами.
 
 ## Гипотезы / не дефекты
 
