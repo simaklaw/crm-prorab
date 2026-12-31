@@ -4668,5 +4668,118 @@ class V5Test(unittest.TestCase):
         self.assertEqual(delivery_state, ("allocated", 4))
 
 
+    def test_late_freight_allocation_rolls_back_prior_receipts_in_multi_material_delivery(self):
+        suffix = str(time.time_ns())[-12:]
+        st, material_a = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал без выдачи для rollback " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material_a)
+        st, material_b = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал с выдачей для rollback " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material_b)
+
+        st, created = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "multi-rollback-pr-" + suffix,
+            "need_by": "2027-03-10",
+            "comment": "Атомарный rollback нескольких приёмок одной доставки",
+            "items": [
+                {"material_id": material_a["id"], "qty": "5"},
+                {"material_id": material_b["id"], "qty": "5"},
+            ]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line_a, line_b = created["request"]["lines"]
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision", {"action": "approve"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Атомарный rollback",
+                "order_number": "MULTI-ROLLBACK-" + suffix,
+                "expected_delivery": "2027-03-11"})
+        self.assertEqual(st, 200, ordered)
+
+        delivery_ref = "MULTI-ROLLBACK-TRUCK-" + suffix
+        receive_path = f"/api/purchase-requests/{request_id}/receive"
+        st, receipt_a = self.owner.json("POST", receive_path, {
+            "line_id": line_a["id"], "qty": "5", "price": "100",
+            "request_id": "multi-rollback-rc-a-" + suffix,
+            "delivery_ref": delivery_ref})
+        self.assertEqual(st, 201, receipt_a)
+        st, receipt_b = self.owner.json("POST", receive_path, {
+            "line_id": line_b["id"], "qty": "5", "price": "100",
+            "request_id": "multi-rollback-rc-b-" + suffix,
+            "delivery_ref": delivery_ref})
+        self.assertEqual(st, 201, receipt_b)
+        self.assertEqual(receipt_a["delivery_id"], receipt_b["delivery_id"])
+        delivery_id = receipt_a["delivery_id"]
+
+        # Выдаём только второй материал. При распределении первая приёмка
+        # успеет получить allocation row/event, а вторая должна вызвать 409.
+        st, estimate = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Работа для атомарного rollback " + suffix,
+            "unit": "м2", "qty": "5", "price": "100"})
+        self.assertEqual(st, 201, estimate)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": estimate["id"], "assignee_id": 2,
+            "due_date": "2027-03-12", "plan_qty": "5"})
+        self.assertEqual(st, 200, task)
+        st, reservation = self.owner.json("POST",
+            f"/api/projects/1/materials/{material_b['id']}/reservations", {
+                "request_id": "multi-rollback-rsv-" + suffix,
+                "qty": "2", "task_id": task["id"],
+                "comment": "Выдача второго материала до фрахта"})
+        self.assertEqual(st, 201, reservation)
+        foreman_id = self.foreman.json("GET", "/api/me")[1]["user"]["id"]
+        st, issued = self.owner.json("POST",
+            f"/api/stock-reservations/{reservation['id']}/consume", {
+                "request_id": "multi-rollback-issue-" + suffix,
+                "qty": "1", "issued_to_user_id": foreman_id,
+                "comment": "Выдача второго материала до фрахта"})
+        self.assertEqual(st, 201, issued)
+
+        with sqlite3.connect(self.db) as db:
+            before = {
+                "allocations": db.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(transport_cost_kop),0) "
+                    "FROM purchase_delivery_allocations WHERE delivery_id=?",
+                    (delivery_id,)).fetchone(),
+                "freight_events": db.execute(
+                    "SELECT COUNT(*) FROM stock_cost_events "
+                    "WHERE event_type='freight_adjustment' "
+                    "AND source_type='purchase_delivery_allocation' "
+                    "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?)",
+                    (delivery_id,)).fetchone()[0],
+                "delivery": db.execute(
+                    "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                    (delivery_id,)).fetchone(),
+            }
+        self.assertEqual(before, {
+            "allocations": (0, 0), "freight_events": 0, "delivery": ("open", 0)})
+
+        st, rejected = self.owner.json("POST",
+            f"/api/purchase-deliveries/{delivery_id}/allocate",
+            {"transport_cost": "10.00"})
+        self.assertEqual(st, 409, rejected)
+
+        # Ошибка на второй приёмке обязана откатить уже обработанную первую.
+        with sqlite3.connect(self.db) as db:
+            after = {
+                "allocations": db.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(transport_cost_kop),0) "
+                    "FROM purchase_delivery_allocations WHERE delivery_id=?",
+                    (delivery_id,)).fetchone(),
+                "freight_events": db.execute(
+                    "SELECT COUNT(*) FROM stock_cost_events "
+                    "WHERE event_type='freight_adjustment' "
+                    "AND source_type='purchase_delivery_allocation' "
+                    "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?)",
+                    (delivery_id,)).fetchone()[0],
+                "delivery": db.execute(
+                    "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                    (delivery_id,)).fetchone(),
+            }
+        self.assertEqual(after, before)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
