@@ -796,7 +796,7 @@ PR [#19](https://github.com/simakmuslim-source/crm-prorab/pull/19) squash-merged
 
 - Merge commit: `27564842431d8b3a5cafb259f8a97515fa60fb57`.
 - PR CI: [run 52909274802](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909274802) — Python 3.11, 3.12, 3.13 и Browser E2E success.
-- Post-merge CI: [run 52909688008](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909688008) — Python 3.11, 3.12, 3.13 success; Browser E2E ещё выполняется на момент последней проверки.
+- Post-merge CI: [run 52909688008](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909688008) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверенные сценарии
@@ -811,13 +811,37 @@ PR [#19](https://github.com/simakmuslim-source/crm-prorab/pull/19) squash-merged
 
 ## 34. Идемпотентность распределения транспортных расходов — PR #20 (31.12.2026)
 
-Открыт PR [#20](https://github.com/simakmuslim-source/crm-prorab/pull/20), ветка `tests/purchase-delivery-allocation-idempotency-20261231`.
+PR [#20](https://github.com/simakmuslim-source/crm-prorab/pull/20) squash-merged в `main`.
 
-- Head: `fd1e5b29672ce2aecf2703e7e63231be4f779263`.
-- Изменён только интеграционный тест в `tests/test_v5.py`; production-код не меняется.
-- Проверяется повтор распределения той же суммы (идемпотентный успех), повтор с другой суммой (409), а также неизменность ledger: ровно две строки распределения на общую сумму 800 копеек для двух приёмок.
-- CI runs: [PR run 52909774763](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909774763) и push run [52909762425](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909762425) — выполняются; не мержить до завершения всех required checks.
+- Merge commit: `615bd16eeb3e3fe475ccfeb635af637793720af1`.
+- PR CI: runs [52909774763](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909774763) и [52909762425](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909762425) — required checks success.
+- Post-merge CI: [run 52910160570](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52910160570) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Изменён только интеграционный тест в `tests/test_v5.py`; production-код не менялся.
 
-Production-правило обработчика `allocate_purchase_delivery` проверено чтением кода: повтор уже распределённой доставки с той же суммой возвращает идемпотентный результат; иная сумма отклоняется с 409. Тест закрепляет это поведение и отсутствие дублирующих ledger rows.
+### Проверенные сценарии
 
-**Следующий приоритет:** проверить негативный сценарий позднего распределения доставки после фактической выдачи/перемещения материала, включая rollback созданных allocation rows и cost events. Не менять production-логику без воспроизводимого теста, показывающего дефект.
+- Повтор распределения той же суммы возвращает идемпотентный успех.
+- Повтор с другой суммой отклоняется с HTTP 409.
+- Ledger остаётся неизменным: ровно две строки распределения на общую сумму 800 копеек для двух приёмок.
+
+## 35. Транзакционный rollback позднего распределения транспортных расходов — PR #22 (31.12.2026)
+
+PR [#22](https://github.com/simakmuslim-source/crm-prorab/pull/22) squash-merged в `main`.
+
+- Merge commit: `c011229793968e545e00aaf236f92bb49364f6a0`.
+- PR CI: [run 52911496701](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52911496701) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Изменён только `tests/test_v5.py`, +90 строк; production-код не менялся.
+- Post-merge workflow для merge SHA ещё не был возвращён GitHub connector при последней проверке; не считать post-merge CI подтверждённым до отдельной проверки.
+
+### Проверенный сценарий
+
+После приёмки 5 единиц материала выполняется резервирование 2 единиц и фактическая выдача 1 единицы. Позднее распределение транспортных расходов на 12.00 отклоняется с HTTP 409. Тест сверяет состояние до и после попытки: ноль allocation rows, ноль freight_adjustment events, статус доставки остаётся `open`, транспортная сумма — 0. Это подтверждает транзакционный rollback для ветви фактического списания.
+
+### Границы и следующий приоритет
+
+- Отдельно проверить ветвь блокировки распределения после межобъектного перемещения: `transferred_after_receipt`.
+- Проверить запрет дополнительной частичной приёмки в уже распределённую доставку (обработчик уже содержит 409 guard; требуется регрессионный тест).
+- Не менять production-код без воспроизводимого теста, показывающего дефект.
+- Не делать вывод о межпроцессной/межсерверной конкуренции по тестам независимых HTTP-клиентов в одном тестовом серверном процессе.
+- Сохранить закрытые production-границы D3 и не смешивать М-11 с М-29.
+
