@@ -1123,3 +1123,15 @@ PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) дополнен вто
 - Локальные проверки: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 241 проверка PASS; JavaScript/Python syntax и `git diff --check` — PASS.
 - Обязательный CI для коммита: PR run [52939033807](https://github.com/simaklaw/crm-prorab/actions/runs/52939033807) и push run [52939028470](https://github.com/simaklaw/crm-prorab/actions/runs/52939028470) — Python 3.11/3.12/3.13 и Browser E2E, 4/4 success.
 - Серверный API, права доступа, складские операции и финансовые расчёты не изменялись; разделение М-11 и М-29 сохранено.
+
+
+## 49. Автоматическая подстановка открытой доставки — UI инкремент (31.12.2026)
+
+PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) дополнен третьим законченным UI-этапом; изменения по-прежнему находятся в draft-ветке и не слиты в `main`.
+
+- В `openPurchaseReceiveModal` (`static/app.js`) из уже загруженных `request.deliveries` выбирается последний открытый `delivery_ref` и подставляется в поле формы. Поле остаётся редактируемым: для новой поставки его можно очистить, а пустое значение по-прежнему создаёт отдельную доставку.
+- Повторный ввод номера для следующей позиции больше не требуется. Серверный контракт, группировка приёмок, распределение фрахта и складские алгоритмы не изменялись.
+- Browser E2E принимает вторую позицию без ручного ввода `delivery_ref` и дополнительно проверяет, что обе позиции попадают в одну доставку и дальнейшее распределение фрахта работает прежним образом.
+- Функциональный коммит: `5b35d6ec5720fab9041f43ee4441d42ffe239092`.
+- Локальные проверки: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 242 проверки PASS; JavaScript/Python syntax и `git diff --check` — PASS.
+- Обязательный CI для коммита: PR run [52941219510](https://github.com/simaklaw/crm-prorab/actions/runs/52941219510) и push run [52941213514](https://github.com/simaklaw/crm-prorab/actions/runs/52941213514) — Python 3.11/3.12/3.13 и Browser E2E, 4/4 success.
