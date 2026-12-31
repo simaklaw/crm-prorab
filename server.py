@@ -10655,8 +10655,13 @@ def receive_stock_transfer(h, conn, tid):
             (int(tid), user["company_id"])).fetchone()
         if not row:
             raise ApiError(404, "Перемещение не найдено")
+        if row["status"] == "received":
+            h.send_json({"id": row["id"], "status": "received", "idempotent": True,
+                         "destination_material_id": row["destination_material_id"],
+                         "balance_milli": _material_balance(conn, row["destination_material_id"])})
+            return
         if row["status"] != "in_transit":
-            raise ApiError(409, "Перемещение уже принято")
+            raise ApiError(409, "Перемещение нельзя принять в текущем статусе")
         if row["source_archived"] or row["destination_archived"]:
             raise ApiError(409, "Нельзя принять перемещение: один из объектов находится в архиве")
         event_at = now_iso()
