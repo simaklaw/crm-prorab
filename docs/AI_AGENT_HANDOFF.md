@@ -959,7 +959,7 @@ PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) squash-merged
 - Merge commit: `06eeaf8d9fd8227632cff9b3933550095b3683c5`.
 - PR-event CI: [run 52919058036](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919058036) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
 - Push-event CI: [run 52919043227](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919043227) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
-- Post-merge workflow для merge commit пока не появился в GitHub Actions API; не считать post-merge CI проверенным до отдельного подтверждения.
+- Post-merge push CI [run 52920129265](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920129265) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверяемые сценарии
@@ -974,3 +974,28 @@ PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) squash-merged
 - Проверить смешанные количества/цены и случаи, когда часть receipt value округляется до нуля, а часть положительна.
 - Сначала добавлять воспроизводимый регрессионный тест; production-код менять только при доказанном дефекте.
 - Сохранять закрытые production-границы D3; не смешивать М-11 (выдача/snapshot) и М-29 (фактический расход).
+
+## 40. Изоляция фрахта по нескольким строкам и доставкам — PR #29 (31.12.2026)
+
+PR [#29](https://github.com/simakmuslim-source/crm-prorab/pull/29) открыт, не сливать до прохождения всех четырёх обязательных PR-event checks.
+
+- Branch: `tests/freight-multiple-lines-multiple-deliveries-20261231`.
+- Первоначальный head: `d40c635add39adff81f37f75f61f973adfef6d6f`; CI выявил три проблемы тестов.
+- Исправленный head: `904fa775f9602756dbe1876c37a7ca7f8b38a023`.
+- Изменён только `tests/test_v5.py`; production-код не менялся.
+- Первоначальные PR CI [run 52920349428](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920349428) и push CI [run 52920336729](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920336729) выявили:
+  1. В allocation API используется поле `receipt_id`, а не `id`; глобальная замена поля затронула два ранее добавленных теста tie-break/64 receipts.
+  2. Новый тест пытался принять материалы до согласования заявки и оформления заказа; receive API корректно вернул 409.
+- Исправление: файл тестов восстановлен из актуального `main` (включая PR #27/#28) без побочных замен; новый сценарий теперь выполняет decision approve и PATCH order перед приёмкой, сравнивает allocation `receipt_id` с receipt API `id`.
+- Исправленный push CI [run 52920556586](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920556586) и PR CI [run 52920562297](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920562297) запущены; на момент обновления handoff все jobs ещё выполнялись/ожидали запуска. Не считать checks успешными до повторной проверки.
+
+### Сценарий
+
+Одна заявка содержит две строки материалов. Каждая строка частично принимается в две отдельные физические доставки; каждая доставка содержит приёмки обеих строк. Фрахт распределяется отдельно: доставка A — 100 коп. по весам 100:300 (25/75), доставка B — 200 коп. по весам 200:100 (133/67). Проверяются состав allocation rows, сумма, cost events и delivery status/total без перекрёстного включения receipt из другой доставки.
+
+### Следующий шаг
+
+- Проверить исправленные PR-event и push-event CI; при падении извлечь конкретный traceback и исправить только тест.
+- После полного зелёного PR CI и `mergeable=true` — squash merge с точным head SHA, затем подтвердить post-merge CI.
+- Далее проверить смешанные нулевые и положительные округлённые receipt values в одной доставке.
+- Не менять production без воспроизводимого дефекта; сохранять закрытые D3 границы и разделение М-11/М-29.
