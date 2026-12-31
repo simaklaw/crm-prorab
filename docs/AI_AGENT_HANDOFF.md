@@ -1135,3 +1135,16 @@ PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) дополнен тре
 - Функциональный коммит: `5b35d6ec5720fab9041f43ee4441d42ffe239092`.
 - Локальные проверки: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 242 проверки PASS; JavaScript/Python syntax и `git diff --check` — PASS.
 - Обязательный CI для коммита: PR run [52941219510](https://github.com/simaklaw/crm-prorab/actions/runs/52941219510) и push run [52941213514](https://github.com/simaklaw/crm-prorab/actions/runs/52941213514) — Python 3.11/3.12/3.13 и Browser E2E, 4/4 success.
+
+
+## 50. Фильтр активных и завершённых закупок — UI инкремент (31.12.2026)
+
+PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) дополнен четвёртым законченным UI-этапом; изменения по-прежнему находятся в draft-ветке и не слиты в `main`.
+
+- В разделе владельца «Заявки и закупки» добавлен доступный select «Все заявки / Активные / Завершённые». Фильтр работает локально по `data-purchase-status`, не отправляет новые API-запросы и не меняет статусы или данные.
+- Активные статусы включают pending, approved, ordered и partially_received; received/rejected относятся к завершённым. При пустом результате показывается отдельное сообщение, а возврат к «Все заявки» восстанавливает карточки.
+- Добавлены адаптивные стили фильтра: на мобильном select занимает доступную ширину и имеет touch-target не менее 44 px.
+- Browser E2E проверяет скрытие завершённой заявки в активном фильтре, показ в завершённых и возврат к полному списку без потери данных.
+- Функциональный коммит: `d60ee2bf9b8e75b92aca6184e912e33732a9a1c8`.
+- Локальные проверки: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 245 проверок PASS; JavaScript/Python syntax и `git diff --check` — PASS.
+- Обязательный CI для коммита: PR run [52944150890](https://github.com/simaklaw/crm-prorab/actions/runs/52944150890) и push run [52944143301](https://github.com/simaklaw/crm-prorab/actions/runs/52944143301) — Python 3.11/3.12/3.13 и Browser E2E, 4/4 success.
