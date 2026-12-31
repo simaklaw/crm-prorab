@@ -963,6 +963,13 @@ class StockTransferTests(unittest.TestCase):
         )
         self.assertEqual(reservation_status, 201, reservation)
 
+        # В fixture уже могут существовать стоимостные события. Проверяем,
+        # что отклонённая операция не добавляет новых событий.
+        with sqlite3.connect(self.db) as db:
+            cost_events_before = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE source_type='stock_transfer'"
+            ).fetchone()[0]
+
         # Из 10 единиц только 2 свободны: попытка переместить 3 не должна
         # затронуть ни физический остаток, ни резерв, ни регистры стоимости.
         blocked_status, blocked = self.dispatch("3", "transfer-reserve-block-01")
@@ -982,7 +989,7 @@ class StockTransferTests(unittest.TestCase):
                 ("transfer-reserve-block-01",)).fetchone()[0], 0)
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM stock_cost_events WHERE source_type='stock_transfer'"
-            ).fetchone()[0], 0)
+            ).fetchone()[0], cost_events_before)
 
         # Перемещение ровно свободного остатка допустимо; резерв остаётся
         # обеспеченным и не превращается в отрицательный доступный остаток.
