@@ -940,7 +940,7 @@ PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) squash-merged
 
 ### Post-merge CI
 
-Для merge commit `d11458961012c2203f31e4d06de26ec6fe22c387` запущен post-merge push CI [run 52918808549](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52918808549): Python 3.11/3.12/3.13 — success, Browser E2E выполнялся при последней проверке. Не считать post-merge CI полностью зелёным до завершения Browser E2E. PR CI выше полностью зелёный и merge gate выполнен.
+Для merge commit `d11458961012c2203f31e4d06de26ec6fe22c387` post-merge push CI [run 52918808549](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52918808549) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success. PR CI выше полностью зелёный и merge gate выполнен.
 
 ### Следующий приоритет аудита фрахта
 
@@ -956,8 +956,8 @@ PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) открыт;
 
 - Branch: `tests/freight-zero-and-many-receipts-20261231`.
 - Head: `1ceb80720bbf2a4a3ea6d60cfbb1afffbca37315`.
-- PR-event CI: [run 52919058036](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919058036) — все четыре jobs выполнялись при последней проверке.
-- Push-event CI: [run 52919043227](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919043227) — отдельный запуск, не заменяет PR-event gate.
+- PR-event CI: [run 52919058036](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919058036) — Python 3.11/3.12/3.13 success; Browser E2E выполняется.
+- Push-event CI: [run 52919043227](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919043227) — Python 3.11/3.12/3.13 success; Browser E2E выполняется. Это отдельный запуск, не заменяет PR-event gate.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверяемые сценарии
