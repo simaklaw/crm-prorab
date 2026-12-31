@@ -3840,5 +3840,121 @@ class V5Test(unittest.TestCase):
             conn.close()
 
 
+
+    def test_late_purchase_delivery_allocation_rolls_back_all_prior_receipt_changes(self):
+        suffix = str(time.time_ns())[-12:]
+        st, material_a = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал без выдачи " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material_a)
+        st, material_b = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал с выдачей " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material_b)
+
+        delivery_ref = "LATE-TRUCK-" + suffix
+        st, created = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "late-allocation-pr-" + suffix,
+            "need_by": "2027-03-10", "comment": "Проверка rollback позднего распределения",
+            "items": [
+                {"material_id": material_a["id"], "qty": "5"},
+                {"material_id": material_b["id"], "qty": "5"},
+            ],
+        })
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        lines = created["request"]["lines"]
+        self.assertEqual(len(lines), 2)
+
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision", {
+                "action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Тест поздней доставки",
+                "order_number": "LATE-" + suffix,
+                "expected_delivery": "2027-03-11",
+            })
+        self.assertEqual(st, 200, ordered)
+
+        for index, line in enumerate(lines):
+            st, receipt = self.owner.json(
+                "POST", f"/api/purchase-requests/{request_id}/receive", {
+                    "line_id": line["id"], "qty": "5", "price": "120",
+                    "request_id": f"late-receipt-{index}-" + suffix,
+                    "delivery_ref": delivery_ref,
+                })
+            self.assertEqual(st, 201, receipt)
+
+        st, requests = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, requests)
+        request = next(row for row in requests["requests"] if row["id"] == request_id)
+        delivery = next(row for row in request["deliveries"] if row["delivery_ref"] == delivery_ref)
+        delivery_id = delivery["id"]
+
+        # Выдача только второго материала после обеих приёмок. Первый receipt
+        # успеет создать allocation и freight cost event до отказа на втором.
+        st, issue = self.foreman.json(
+            "POST", f"/api/projects/1/materials/{material_b['id']}/moves", {
+                "request_id": "late-issue-" + suffix,
+                "move_type": "out", "qty": "1",
+                "comment": "Выдано до распределения транспортных расходов",
+            })
+        self.assertEqual(st, 201, issue)
+
+        material_ids = (material_a["id"], material_b["id"])
+        with sqlite3.connect(self.db) as db:
+            events_before = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE material_id IN (?,?)",
+                material_ids).fetchone()[0]
+            audit_before = db.execute(
+                "SELECT COUNT(*) FROM audit_events WHERE action='purchase_transport_allocated' "
+                "AND entity='purchase_delivery' AND entity_id=?",
+                (delivery_id,)).fetchone()[0]
+            history_before = db.execute(
+                "SELECT COUNT(*) FROM purchase_request_history "
+                "WHERE purchase_request_id=? AND action='transport_allocated'",
+                (request_id,)).fetchone()[0]
+
+        st, rejected = self.owner.json(
+            "POST", f"/api/purchase-deliveries/{delivery_id}/allocate", {
+                "transport_cost": "8.00"})
+        self.assertEqual(st, 409, rejected)
+
+        with sqlite3.connect(self.db) as db:
+            allocation_rows = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(transport_cost_kop),0) "
+                "FROM purchase_delivery_allocations WHERE delivery_id=?",
+                (delivery_id,)).fetchone()
+            delivery_state = db.execute(
+                "SELECT status, transport_cost_kop, allocated_at "
+                "FROM purchase_deliveries WHERE id=?", (delivery_id,)).fetchone()
+            events_after = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE material_id IN (?,?)",
+                material_ids).fetchone()[0]
+            freight_events = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?)",
+                (delivery_id,)).fetchone()[0]
+            audit_after = db.execute(
+                "SELECT COUNT(*) FROM audit_events WHERE action='purchase_transport_allocated' "
+                "AND entity='purchase_delivery' AND entity_id=?",
+                (delivery_id,)).fetchone()[0]
+            history_after = db.execute(
+                "SELECT COUNT(*) FROM purchase_request_history "
+                "WHERE purchase_request_id=? AND action='transport_allocated'",
+                (request_id,)).fetchone()[0]
+            issue_count = db.execute(
+                "SELECT COUNT(*) FROM stock_moves WHERE material_id=? AND move_type='out'",
+                (material_b["id"],)).fetchone()[0]
+
+        self.assertEqual(allocation_rows, (0, 0))
+        self.assertEqual(delivery_state, ("open", 0, None))
+        self.assertEqual(events_after, events_before)
+        self.assertEqual(freight_events, 0)
+        self.assertEqual(audit_after, audit_before)
+        self.assertEqual(history_after, history_before)
+        self.assertEqual(issue_count, 1)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
