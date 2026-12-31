@@ -3019,13 +3019,13 @@ async function renderStockTab(body, data) {
             const remaining = Math.max(0, Number(r.qty_milli || 0) - consumed);
             const task = (data.tasks || []).find(t => Number(t.id) === Number(r.task_id));
             const statusLabel = r.close_reason === "consumed" || consumed >= Number(r.qty_milli)
-              ? "израсходован" : r.status === "active" ? "активен" : "освобождён";
+              ? "выдача завершена" : r.status === "active" ? "активен" : "освобождён";
             return `<div class="doc-line"><span><b>${qty(r.qty_milli)} ${esc(m.unit)}</b> · ${statusLabel}
               <div class="muted small">Выдано: ${qty(consumed)} из ${qty(r.qty_milli)} ${esc(m.unit)} · ${r.status === "active" ? `остаток к выдаче: ${qty(remaining)}` : `неиспользовано: ${qty(remaining)}`}</div>
               ${task ? `<div class="muted small">Задача: ${esc(task.item_name)} · ${esc(task.assignee_name || "")}</div>`
                 : r.task_id ? `<div class="muted small">Задача №${Number(r.task_id)}</div>` : ""}
               <div class="muted small">${esc(r.comment || "Без комментария")} · ${esc(r.created_by_name || "Пользователь")} · ${fmtDate(r.created_at)}</div>
-              ${r.released_at ? `<div class="muted small">${r.close_reason === "consumed" ? "Полностью израсходован" : "Освобождён"}: ${fmtDate(r.released_at)}</div>` : ""}
+              ${r.released_at ? `<div class="muted small">${r.close_reason === "consumed" ? "Выдача завершена" : "Освобождён"}: ${fmtDate(r.released_at)}</div>` : ""}
               ${r.issues && r.issues.length ? `<details class="reservation-issues"><summary>Выдачи (${r.issues.length})</summary>
                 ${r.issues.map(issue => `<div class="muted small">№${issue.id} · ${qty(issue.qty_milli)} ${esc(m.unit)} → ${esc(issue.issued_to_user_name || "получатель не указан")} · ${esc(issue.created_by_name || "Пользователь")} · ${fmtDate(issue.created_at)}${issue.comment ? " · " + esc(issue.comment) : ""}</div>`).join("")}
               </details>` : ""}

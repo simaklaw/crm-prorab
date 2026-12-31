@@ -1143,7 +1143,7 @@ def main():
             owner.wait_for_function("""() => {
                 const card = [...document.querySelectorAll('#tab-body .doc-row')]
                     .find(el => el.textContent.includes('Материал для резерва E2E'));
-                return card && card.textContent.includes('израсходован')
+                return card && card.textContent.includes('выдача завершена')
                     && card.textContent.includes('Выдано: 2 из 2');
             }""")
             reservation_card = owner.locator("#tab-body .doc-row").filter(
@@ -1151,8 +1151,8 @@ def main():
             reservation_details = reservation_card.locator("details.stock-reservations")
             reservation_details.locator("summary").first.click()
             final_reservation_text = reservation_details.inner_text()
-            expect("израсходован" in final_reservation_text and "Выдано: 2 из 2" in final_reservation_text,
-                   "полное потребление переводит резерв в состояние «израсходован»")
+            expect("выдача завершена" in final_reservation_text and "Выдано: 2 из 2" in final_reservation_text,
+                   "полная выдача закрывает резерв, не подтверждая фактический расход")
             expect(reservation_details.locator("button[data-reservation-consume]").count() == 0,
                    "после полного потребления кнопка выдачи больше не показывается")
             issue_state = owner.evaluate("""async args => {

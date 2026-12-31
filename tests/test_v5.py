@@ -2646,6 +2646,146 @@ class V5Test(unittest.TestCase):
         self.assertEqual(mat["balance_milli"], 20000)
         self.assertFalse(mat["low_stock"])
 
+    def test_stock_reservation_issue_return_release_cycle_preserves_other_reservations(self):
+        st, material_data = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал для сквозного теста резервов", "unit": "шт"})
+        self.assertEqual(st, 201, material_data)
+        material_id = material_data["id"]
+        material_path = f"/api/projects/1/materials/{material_id}"
+
+        inbound = {"request_id": "res-cycle-in-01", "move_type": "in",
+                   "qty": "12", "price": "100"}
+        st, received = self.owner.json("POST", material_path + "/moves", inbound)
+        self.assertEqual(st, 201, received)
+        self.assertEqual(received["balance_milli"], 12000)
+
+        # Резервирование и выдача из резерва доступны только владельцу.
+        st, denied = self.foreman.json("POST", material_path + "/reservations", {
+            "request_id": "res-cycle-forbid", "qty": "1"})
+        self.assertEqual(st, 403, denied)
+
+        st, reserve_a = self.owner.json("POST", material_path + "/reservations", {
+            "request_id": "res-cycle-res-a", "qty": "8", "comment": "Резерв А"})
+        self.assertEqual(st, 201, reserve_a)
+        st, reserve_b = self.owner.json("POST", material_path + "/reservations", {
+            "request_id": "res-cycle-res-b", "qty": "4", "comment": "Резерв Б"})
+        self.assertEqual(st, 201, reserve_b)
+        reservation_a_id = reserve_a["id"]
+        reservation_b_id = reserve_b["id"]
+
+        st, ledger = self.foreman.json("GET", material_path + "/reservations")
+        self.assertEqual(st, 200, ledger)
+        self.assertEqual(ledger["reserved_milli"], 12000)
+        self.assertEqual(ledger["available_milli"], 0)
+
+        # Обычная выдача не может забрать материал, закреплённый за резервами.
+        st, blocked = self.foreman.json("POST", material_path + "/moves", {
+            "request_id": "res-cycle-ordinary-block", "move_type": "out", "qty": "1"})
+        self.assertEqual(st, 400, blocked)
+        foreman_id = self.foreman.json("GET", "/api/me")[1]["user"]["id"]
+        st, denied = self.foreman.json("POST", f"/api/stock-reservations/{reservation_a_id}/consume", {
+            "request_id": "res-cycle-consume-forbid", "qty": "1",
+            "issued_to_user_id": foreman_id})
+        self.assertEqual(st, 403, denied)
+
+        consume_body = {"request_id": "res-cycle-consume-a1", "qty": "3",
+                        "issued_to_user_id": foreman_id, "comment": "Частичная выдача"}
+        st, consumed = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation_a_id}/consume", consume_body)
+        self.assertEqual(st, 201, consumed)
+        self.assertEqual(consumed["consumed_milli"], 3000)
+        self.assertEqual(consumed["remaining_milli"], 5000)
+        self.assertEqual(consumed["available_milli"], 0)
+
+        # Повтор той же операции идемпотентен; повторное использование ключа с иным payload запрещено.
+        st, duplicate = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation_a_id}/consume", consume_body)
+        self.assertEqual(st, 200, duplicate)
+        self.assertTrue(duplicate["duplicate"])
+        self.assertEqual(duplicate["id"], consumed["id"])
+        changed_consume = {**consume_body, "qty": "4"}
+        st, conflict = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation_a_id}/consume", changed_consume)
+        self.assertEqual(st, 409, conflict)
+
+        # Возврат привязан к конкретной выдаче и восстанавливает физический остаток,
+        # но не превращает выдачу обратно в фактический расход или новый резерв.
+        st, issues = self.foreman.json("GET", material_path + "/moves")
+        self.assertEqual(st, 200, issues)
+        self.assertEqual(len(issues["open_issues"]), 1)
+        issue_id = issues["open_issues"][0]["issue_move_id"]
+        return_body = {"request_id": "res-cycle-return-a1", "move_type": "return",
+                       "qty": "1", "return_of_move_id": issue_id}
+        st, returned = self.foreman.json("POST", material_path + "/moves", return_body)
+        self.assertEqual(st, 201, returned)
+        self.assertEqual(returned["balance_milli"], 10000)
+        st, issues = self.foreman.json("GET", material_path + "/moves")
+        self.assertEqual(issues["open_issues"][0]["outstanding_milli"], 2000)
+
+        st, ledger = self.owner.json("GET", material_path + "/reservations")
+        self.assertEqual(st, 200, ledger)
+        self.assertEqual(ledger["reserved_milli"], 9000)
+        self.assertEqual(ledger["available_milli"], 1000)
+        reservation_a = next(x for x in ledger["reservations"] if x["id"] == reservation_a_id)
+        self.assertEqual(reservation_a["consumed_milli"], 3000)
+
+        # Инвентаризация не может уменьшить физический остаток ниже суммы активных резервов.
+        st, blocked = self.owner.json("POST", material_path + "/inventory-adjustments", {
+            "request_id": "res-cycle-count-block", "counted_qty": "8",
+            "reason": "Проверка ограничения", "comment": "Ниже зарезервированного объёма"})
+        self.assertEqual(st, 409, blocked)
+        st, ledger = self.owner.json("GET", material_path + "/reservations")
+        self.assertEqual(ledger["reserved_milli"], 9000)
+        self.assertEqual(ledger["available_milli"], 1000)
+
+        # Освобождение выдаёт свободный остаток обратно в общий пул; операция идемпотентна.
+        st, released_a = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation_a_id}/release", {})
+        self.assertEqual(st, 200, released_a)
+        self.assertEqual(released_a["released_milli"], 5000)
+        self.assertEqual(released_a["available_milli"], 6000)
+        st, duplicate_release = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation_a_id}/release", {})
+        self.assertEqual(st, 200, duplicate_release)
+        self.assertTrue(duplicate_release["idempotent"])
+
+        st, issued_from_free = self.foreman.json("POST", material_path + "/moves", {
+            "request_id": "res-cycle-ordinary-01", "move_type": "out", "qty": "6"})
+        self.assertEqual(st, 201, issued_from_free)
+        self.assertEqual(issued_from_free["balance_milli"], 4000)
+        st, ledger = self.owner.json("GET", material_path + "/reservations")
+        self.assertEqual(ledger["reserved_milli"], 4000)
+        self.assertEqual(ledger["available_milli"], 0)
+
+        st, released_b = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation_b_id}/release", {})
+        self.assertEqual(st, 200, released_b)
+        self.assertEqual(released_b["released_milli"], 4000)
+        self.assertEqual(released_b["available_milli"], 4000)
+        st, duplicate_release_b = self.owner.json(
+            "POST", f"/api/stock-reservations/{reservation_b_id}/release", {})
+        self.assertEqual(st, 200, duplicate_release_b)
+        self.assertTrue(duplicate_release_b["idempotent"])
+
+        # Полная выдача закрывает резерв, но статус не следует трактовать как фактическое потребление.
+        st, reserve_c = self.owner.json("POST", material_path + "/reservations", {
+            "request_id": "res-cycle-res-c", "qty": "4"})
+        self.assertEqual(st, 201, reserve_c)
+        st, consumed_c = self.owner.json(
+            "POST", f"/api/stock-reservations/{reserve_c['id']}/consume", {
+                "request_id": "res-cycle-consume-c", "qty": "4",
+                "issued_to_user_id": foreman_id})
+        self.assertEqual(st, 201, consumed_c)
+        self.assertEqual(consumed_c["status"], "consumed")
+        self.assertEqual(consumed_c["remaining_milli"], 0)
+        st, final_ledger = self.owner.json("GET", material_path + "/reservations")
+        self.assertEqual(st, 200, final_ledger)
+        closed_c = next(x for x in final_ledger["reservations"] if x["id"] == reserve_c["id"])
+        self.assertEqual(closed_c["close_reason"], "consumed")
+        self.assertEqual(closed_c["consumed_milli"], 4000)
+        self.assertEqual(final_ledger["reserved_milli"], 0)
+        self.assertEqual(final_ledger["available_milli"], 0)
+
     def test_stock_purchase_cost_rounds_each_receipt_separately(self):
         st, material = self.owner.json("POST", "/api/projects/1/materials", {
             "name": "Микрозакупка для проверки округления", "unit": "шт"})
