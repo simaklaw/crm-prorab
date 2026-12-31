@@ -3443,8 +3443,9 @@ class V5Test(unittest.TestCase):
                 "FROM purchase_receipts WHERE purchase_request_id=?",
                 (request_id,)).fetchone()
             move_count = db.execute(
-                "SELECT COUNT(*) FROM stock_moves WHERE request_id LIKE ?",
-                ("purchase-receipt-%",)).fetchone()[0]
+                "SELECT COUNT(*) FROM stock_moves WHERE id IN "
+                "(SELECT stock_move_id FROM purchase_receipts WHERE purchase_request_id=?)",
+                (request_id,)).fetchone()[0]
             receipt_event_count = db.execute(
                 "SELECT COUNT(*) FROM stock_cost_events "
                 "WHERE source_type='stock_move' AND source_id IN "
