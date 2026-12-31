@@ -2917,6 +2917,23 @@ function purchaseHistoryMarkup(history) {
   </details>`;
 }
 
+function purchaseRequestProgressMarkup(lines = []) {
+  const fullyReceived = lines.filter(line => Number(line.qty_milli) > 0 && Number(line.received_milli) >= Number(line.qty_milli)).length;
+  return `
+    <div class="procurement-request-summary" aria-label="Сводка приёмки">
+      Полностью принято: ${fullyReceived} из ${lines.length} позиций
+    </div>
+    ${lines.map(line => {
+      const requested = Math.max(0, Number(line.qty_milli) || 0);
+      const received = Math.max(0, Number(line.received_milli) || 0);
+      const progress = requested > 0 ? Math.min(100, Math.round(received / requested * 100)) : 0;
+      return `<div class="purchase-line-progress-wrap">
+        <div class="doc-line"><span>${esc(line.name_snapshot)} — ${qty(requested)} ${esc(line.unit_snapshot)}</span><span class="muted small">Принято: ${qty(received)} / ${qty(requested)} ${esc(line.unit_snapshot)}</span></div>
+        <div class="purchase-line-progress" role="progressbar" aria-label="Приёмка позиции: ${progress}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span style="width:${progress}%"></span></div>
+      </div>`;
+    }).join("")}`;
+}
+
 async function renderStockTab(body, data) {
   const pid = data.project.id;
   const isOwner = state.me && state.me.role === "owner";
@@ -3101,25 +3118,23 @@ async function renderStockTab(body, data) {
       </div>`).join("") : '<p class="muted small">Аналитика появится после первых приёмок закупок.</p>'}
       ${analytics.length > 100 || analyticsTruncated ? '<p class="muted small">Показаны первые 100 сравнений по последним 1 000 приёмкам.</p>' : ""}
     </details>` : ""}
-    <h3>Заявки и закупки</h3>
+    <div class="row-between procurement-requests-heading">
+      <h3>Заявки и закупки</h3>
+      ${requests.length ? `<label class="purchase-request-filter">Показать
+        <select id="purchase-request-filter">
+          <option value="all">Все заявки</option>
+          <option value="active">Активные</option>
+          <option value="closed">Завершённые</option>
+        </select>
+      </label>` : ""}
+    </div>
     ${requests.length ? requests.map(r => `
-      <div class="card procurement-request-card">
+      <div class="card procurement-request-card" data-purchase-status="${esc(r.status)}">
         <div class="row-between">
           <b>Заявка №${r.id}</b><span class="badge">${esc(statusLabels[r.status] || r.status)}</span>
         </div>
         <div class="muted small">Автор: ${esc(r.requested_by_name || "")} · требуется к ${esc(r.need_by)}</div>
-        <div class="procurement-request-summary" aria-label="Сводка приёмки">
-          Полностью принято: ${r.lines.filter(line => Number(line.qty_milli) > 0 && Number(line.received_milli) >= Number(line.qty_milli)).length} из ${r.lines.length} позиций
-        </div>
-        ${r.lines.map(line => {
-          const requested = Math.max(0, Number(line.qty_milli) || 0);
-          const received = Math.max(0, Number(line.received_milli) || 0);
-          const progress = requested > 0 ? Math.min(100, Math.round(received / requested * 100)) : 0;
-          return `<div class="purchase-line-progress-wrap">
-            <div class="doc-line"><span>${esc(line.name_snapshot)} — ${qty(line.qty_milli)} ${esc(line.unit_snapshot)}</span><span class="muted small">Принято: ${qty(line.received_milli)} / ${qty(line.qty_milli)}</span></div>
-            <div class="purchase-line-progress" role="progressbar" aria-label="Приёмка позиции: ${progress}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span style="width:${progress}%"></span></div>
-          </div>`;
-        }).join("")}
+        ${purchaseRequestProgressMarkup(r.lines)}
         ${r.comment ? `<p class="small">${esc(r.comment)}</p>` : ""}
         ${r.decision_comment ? `<p class="small muted">Решение: ${esc(r.decision_comment)}</p>` : ""}
         ${r.supplier ? `<p class="small muted">Поставщик: ${esc(r.supplier)} · заказ №${esc(r.order_number)} · поставка: ${esc(r.expected_delivery || "не указана")}</p>` : ""}
@@ -3134,7 +3149,20 @@ async function renderStockTab(body, data) {
         </div>
       </div>`).join("")
       : `<div class="card empty"><p>Заявок на закупку пока нет.</p></div>`}
+    <p class="muted small hidden" id="purchase-request-filter-empty" role="status" aria-live="polite">В выбранном фильтре заявок нет.</p>
     `;
+  const purchaseRequestFilter = body.querySelector("#purchase-request-filter");
+  if (purchaseRequestFilter) purchaseRequestFilter.onchange = () => {
+    const filter = purchaseRequestFilter.value;
+    let visible = 0;
+    body.querySelectorAll(".procurement-request-card").forEach(card => {
+      const closed = ["received", "rejected"].includes(card.dataset.purchaseStatus);
+      const show = filter === "all" || (filter === "closed" ? closed : !closed);
+      card.classList.toggle("hidden", !show);
+      if (show) visible += 1;
+    });
+    body.querySelector("#purchase-request-filter-empty")?.classList.toggle("hidden", visible > 0);
+  };
   const addBtn = document.getElementById("mat-btn");
   if (addBtn) addBtn.onclick = () => openMaterialModal(data);
   document.getElementById("purchase-request-btn").onclick = () =>
@@ -3210,7 +3238,9 @@ async function renderStockTab(body, data) {
   });
   body.querySelectorAll("[data-purchase-receive]").forEach(b => b.onclick = () => {
     const [requestId, lineId] = b.dataset.purchaseReceive.split(":");
-    openPurchaseReceiveModal(pid, requestId, lineId);
+    const request = requests.find(r => r.id === Number(requestId));
+    const line = request?.lines.find(item => item.id === Number(lineId));
+    if (request && line) openPurchaseReceiveModal(pid, request, line);
   });
 }
 
@@ -3504,17 +3534,27 @@ async function openPurchaseOrderModal(pid, requestId, suppliers = []) {
   };
 }
 
-function openPurchaseReceiveModal(pid, requestId, lineId) {
+function openPurchaseReceiveModal(pid, request, line) {
   const requestIdempotency = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  const requested = Math.max(0, Number(line.qty_milli) || 0);
+  const received = Math.max(0, Number(line.received_milli) || 0);
+  const remaining = Math.max(0, requested - received);
+  const openDelivery = [...(request.deliveries || [])].reverse().find(delivery => delivery.status === "open");
+  const deliveryRef = openDelivery ? openDelivery.delivery_ref : "";
   const m = openModal(`
     <h2>Приёмка поставки</h2>
-    <p class="muted small">Фактическое количество и закупочная цена будут записаны в журнал склада. Частичная поставка допускается.</p>
+    <div class="purchase-receive-context">
+      <b>${esc(line.name_snapshot)}</b>
+      <span>Заказано: ${qty(requested)} ${esc(line.unit_snapshot)} · принято: ${qty(received)} ${esc(line.unit_snapshot)}</span>
+      <span>Остаток к приёмке: <b>${qty(remaining)} ${esc(line.unit_snapshot)}</b></span>
+    </div>
+    <p class="muted small">Фактическое количество и закупочная цена будут записаны в журнал склада. По умолчанию подставлен остаток позиции; для частичной приёмки измените количество.</p>
     <div id="purchase-receive-error"></div>
     <form id="purchase-receive-form">
-      <label>Фактически принято<input name="qty" inputmode="decimal" required></label>
+      <label>Фактически принято, ${esc(line.unit_snapshot)}<input name="qty" inputmode="decimal" value="${esc(qty(remaining))}" required></label>
       <label>Фактическая цена за единицу, ₽<input name="price" inputmode="decimal" required></label>
-      <label>Номер физической доставки (необязательно)<input name="delivery_ref" maxlength="100" placeholder="Например, ТТН-154">
-        <span class="muted small">Укажите одинаковый номер для всех материалов одной машины/поставки. Если оставить пустым, эта приёмка будет отдельной доставкой.</span></label>
+      <label>Номер физической доставки (необязательно)<input name="delivery_ref" maxlength="100" placeholder="Например, ТТН-154" value="${esc(deliveryRef)}">
+        <span class="muted small">Для одной машины используйте одинаковый номер. Открытая доставка заявки подставляется автоматически; для новой очистите поле. Пустое значение создаст отдельную доставку.</span></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-receive-cancel">Отмена</button>
       <button type="submit" class="btn btn-primary">Оприходовать на склад</button></div>
     </form>`);
@@ -3523,8 +3563,8 @@ function openPurchaseReceiveModal(pid, requestId, lineId) {
   form.onsubmit = async e => {
     e.preventDefault(); const btn = form.querySelector("button[type=submit]"); busy(btn, true);
     try {
-      await api(`/api/purchase-requests/${requestId}/receive`, { method: "POST", body: {
-        line_id: Number(lineId), qty: form.qty.value, price: form.price.value,
+      await api(`/api/purchase-requests/${request.id}/receive`, { method: "POST", body: {
+        line_id: Number(line.id), qty: form.qty.value, price: form.price.value,
         request_id: requestIdempotency, delivery_ref: form.delivery_ref.value,
       }});
       closeModal(); toast("Поставка принята и оприходована"); renderProject(pid);
@@ -4095,9 +4135,10 @@ async function renderForeman() {
         </details>` : ""}
         ${info.error ? `<p class="muted small">${esc(info.error)}</p>` : ""}
         ${info.requests.length ? info.requests.map(r => `
-          <div class="doc-row"><div>
+          <div class="doc-row foreman-purchase-request"><div>
             <b>Заявка №${r.id}</b> · ${esc(({pending:"ожидает согласования",approved:"согласована",rejected:"отклонена",ordered:"заказана",partially_received:"принята частично",received:"получена"}[r.status] || r.status))}
-            <div class="muted small">К ${esc(r.need_by)} · ${r.lines.map(x => `${esc(x.name_snapshot)}: ${qty(x.qty_milli)} ${esc(x.unit_snapshot)} (принято ${qty(x.received_milli)})`).join("; ")}</div>
+            <div class="muted small">К ${esc(r.need_by)}</div>
+            ${purchaseRequestProgressMarkup(r.lines)}
             ${r.decision_comment ? `<div class="muted small">${esc(r.decision_comment)}</div>` : ""}
             ${purchaseHistoryMarkup(r.history)}
           </div></div>`).join("") : `<p class="muted small">Заявок пока нет.</p>`}

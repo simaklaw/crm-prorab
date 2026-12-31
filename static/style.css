@@ -1011,6 +1011,25 @@ tr:hover td { background: #fcfaf5; }
   .stock-cost-ledger-kpi b { font-size:14px; }
   .stock-cost-event-row { gap:8px; }
 }
+.purchase-receive-context {
+  display:grid; gap:5px; margin:0 0 14px; padding:11px 12px;
+  border:1px solid var(--line); border-radius:9px; background:var(--surface-muted);
+}
+.purchase-receive-context > b {
+  color:var(--ink); overflow-wrap:anywhere;
+}
+.purchase-receive-context > span {
+  color:var(--muted); font-size:13px; line-height:1.45;
+}
+.purchase-receive-context > span b {
+  color:var(--ink); font-variant-numeric:tabular-nums;
+}
+.procurement-requests-heading { align-items:center; gap:10px; }
+.purchase-request-filter {
+  display:flex; align-items:center; gap:8px; color:var(--muted);
+  font-size:12px; white-space:nowrap;
+}
+.purchase-request-filter select { min-height:40px; }
 .procurement-request-card {
   margin-bottom:12px; padding:16px 18px; border-color:#e3dccf;
 }
@@ -1054,9 +1073,13 @@ tr:hover td { background: #fcfaf5; }
     border-top:1px solid #eee8dd;
   }
   .stock-material-actions .btn { min-height:44px; }
+  .procurement-requests-heading { align-items:flex-start; flex-direction:column; }
+  .purchase-request-filter { width:100%; white-space:normal; }
+  .purchase-request-filter select { width:100%; min-height:44px; }
   .procurement-request-card { padding:14px; }
   .procurement-request-card .actions { width:100%; }
   .procurement-request-card .actions .btn { min-height:44px; }
+  .modal-actions .btn { min-height:44px; }
   .project-tabs-heading + .tabs .tab { min-height:44px; }
 }
 
@@ -1089,6 +1112,11 @@ tr:hover td { background: #fcfaf5; }
   margin-top:12px; padding-top:10px; border-top:1px solid #eee8dd;
 }
 .foreman-project-card summary { cursor:pointer; font-weight:650; }
+.foreman-purchase-request {
+  align-items:flex-start; padding:12px 0; border-top:1px solid var(--line);
+}
+.foreman-purchase-request > div { width:100%; min-width:0; }
+.foreman-purchase-request .doc-line { align-items:flex-start; }
 .m29-period-field {
   display:inline-flex; align-items:center; gap:7px; margin:0;
   color:var(--muted); font-size:12px; font-weight:650;
@@ -1131,6 +1159,7 @@ tr:hover td { background: #fcfaf5; }
   .foreman-project-card > .row-between { flex-direction:column; }
   .foreman-project-card > .row-between .actions { width:100%; }
   .foreman-project-card > .row-between .actions .btn { flex:1 1 140px; min-height:44px; }
+  .foreman-purchase-request .doc-line { flex-direction:column; gap:4px; }
   .foreman-report-card { padding:15px; }
   .foreman-report-card .voice-box .actions .btn { min-height:44px; }
 }

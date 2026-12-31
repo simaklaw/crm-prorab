@@ -944,6 +944,12 @@ def main():
             owner.wait_for_selector("[data-purchase-receive]")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
+            receive_form_text = owner.locator(".overlay").inner_text()
+            expect("Кабель для E2E" in receive_form_text
+                   and "Остаток к приёмке: 2 м" in receive_form_text,
+                   "форма приёмки показывает материал и остаток первой позиции")
+            expect(owner.input_value('#purchase-receive-form input[name="qty"]') == "2",
+                   "форма приёмки предзаполняет остаток первой позиции")
             owner.fill('#purchase-receive-form input[name="qty"]', "2")
             owner.fill('#purchase-receive-form input[name="price"]', "100")
             owner.fill('#purchase-receive-form input[name="delivery_ref"]', "E2E-TRUCK-001")
@@ -963,11 +969,58 @@ def main():
             owner.wait_for_function("() => document.querySelectorAll('[data-purchase-receive]').length === 1")
             expect(owner.locator(".procurement-request-summary").inner_text() == "Полностью принято: 1 из 2 позиций",
                    "сводка закупки считает полностью принятые позиции, не складывая разные единицы измерения")
+            foreman.reload()
+            foreman.wait_for_selector(".foreman-purchase-request")
+            foreman.wait_for_function("""() => {
+                const card = document.querySelector('.foreman-purchase-request');
+                const bars = [...card.querySelectorAll('.purchase-line-progress')];
+                return bars.length === 2 && bars[0].getAttribute('aria-valuenow') === '100'
+                    && bars[1].getAttribute('aria-valuenow') === '0';
+            }""")
+            expect(foreman.locator(".foreman-purchase-request .procurement-request-summary").inner_text()
+                   == "Полностью принято: 1 из 2 позиций",
+                   "мобильный кабинет прораба показывает сводку приёмки заявки")
+            foreman_mobile_layout = foreman.evaluate("""() => {
+                const card = document.querySelector('.foreman-purchase-request');
+                const bars = [...card.querySelectorAll('.purchase-line-progress')];
+                return {scrollWidth: document.documentElement.scrollWidth,
+                    viewportWidth: document.documentElement.clientWidth,
+                    values: bars.map(bar => bar.getAttribute('aria-valuenow')),
+                    text: card.innerText};
+            }""")
+            expect(foreman_mobile_layout["values"] == ["100", "0"]
+                   and foreman_mobile_layout["scrollWidth"] <= foreman_mobile_layout["viewportWidth"]
+                   and "Кабель для E2E" in foreman_mobile_layout["text"]
+                   and "Крепёж для E2E" in foreman_mobile_layout["text"],
+                   "прораб видит построчный прогресс приёмки без горизонтального переполнения на телефоне")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
+            receive_form_text = owner.locator(".overlay").inner_text()
+            expect("Крепёж для E2E" in receive_form_text
+                   and "Остаток к приёмке: 5 шт" in receive_form_text
+                   and owner.input_value('#purchase-receive-form input[name="qty"]') == "5",
+                   "форма приёмки показывает второй материал, его единицу и остаток")
+            owner.set_viewport_size({"width": 390, "height": 844})
+            mobile_receive_layout = owner.evaluate("""() => {
+                const dialog = document.querySelector('.modal').getBoundingClientRect();
+                const context = document.querySelector('.purchase-receive-context').getBoundingClientRect();
+                const submit = document.querySelector('#purchase-receive-form button[type="submit"]').getBoundingClientRect();
+                return {scrollWidth: document.documentElement.scrollWidth,
+                    viewportWidth: document.documentElement.clientWidth,
+                    dialogRight: dialog.right, contextRight: context.right, submitHeight: submit.height};
+            }""")
+            expect(mobile_receive_layout["scrollWidth"] <= mobile_receive_layout["viewportWidth"]
+                   and mobile_receive_layout["dialogRight"] <= 390
+                   and mobile_receive_layout["contextRight"] <= 390,
+                   "контекстная форма приёмки не создаёт горизонтальную прокрутку на 390px")
+            expect(mobile_receive_layout["submitHeight"] >= 44,
+                   "кнопка оприходования имеет touch-target не менее 44px на мобильном")
+            shot(owner, "purchase-receive-mobile-390")
+            owner.set_viewport_size({"width": 1280, "height": 900})
+            expect(owner.input_value('#purchase-receive-form input[name="delivery_ref"]') == "E2E-TRUCK-001",
+                   "форма приёмки подставляет открытый номер доставки для следующей позиции")
             owner.fill('#purchase-receive-form input[name="qty"]', "5")
             owner.fill('#purchase-receive-form input[name="price"]', "50")
-            owner.fill('#purchase-receive-form input[name="delivery_ref"]', "E2E-TRUCK-001")
             owner.click('#purchase-receive-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("""async () => {
@@ -981,6 +1034,33 @@ def main():
                 const bars = [...document.querySelectorAll('.purchase-line-progress')];
                 return bars.length === 2 && bars.every(bar => bar.getAttribute('aria-valuenow') === '100');
             }""")
+
+            e2e_purchase_card = owner.locator(".procurement-request-card").filter(has_text="E2E-TRUCK-001")
+            owner.select_option("#purchase-request-filter", "active")
+            expect(not e2e_purchase_card.is_visible(),
+                   "фильтр активных заявок скрывает завершённую закупку")
+            expect(owner.locator("#purchase-request-filter-empty").is_visible()
+                   and owner.locator("#purchase-request-filter-empty").get_attribute("role") == "status",
+                   "пустой результат фильтра объявляется как status")
+            owner.select_option("#purchase-request-filter", "closed")
+            expect(e2e_purchase_card.is_visible(),
+                   "фильтр завершённых заявок показывает принятую закупку")
+            owner.select_option("#purchase-request-filter", "all")
+            expect(e2e_purchase_card.is_visible(),
+                   "возврат к полному списку сохраняет карточку закупки")
+            owner.set_viewport_size({"width": 390, "height": 844})
+            purchase_filter_mobile = owner.evaluate("""() => {
+                const select = document.querySelector('#purchase-request-filter').getBoundingClientRect();
+                return {height: select.height, right: select.right,
+                    scrollWidth: document.documentElement.scrollWidth,
+                    viewportWidth: document.documentElement.clientWidth};
+            }""")
+            expect(purchase_filter_mobile["height"] >= 44
+                   and purchase_filter_mobile["right"] <= 390
+                   and purchase_filter_mobile["scrollWidth"] <= purchase_filter_mobile["viewportWidth"],
+                   "фильтр заявок доступен на мобильном без горизонтального переполнения")
+            shot(owner, "purchase-filter-mobile-390")
+            owner.set_viewport_size({"width": 1280, "height": 900})
 
             # Общая стоимость доставки распределяется между двумя принятыми материалами.
             owner.wait_for_selector("button[data-delivery-allocate]")
