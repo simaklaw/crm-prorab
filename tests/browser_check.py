@@ -954,6 +954,12 @@ def main():
                 return d.requests.some(r => r.lines.some(line =>
                     line.material_id === materialId && line.received_milli === 2000));
             }""", arg=material_id)
+            owner.wait_for_function("""() => {
+                const bars = [...document.querySelectorAll('.purchase-line-progress')];
+                return bars.length === 2
+                    && bars[0].getAttribute('aria-valuenow') === '100'
+                    && bars[1].getAttribute('aria-valuenow') === '0';
+            }""")
             owner.wait_for_function("() => document.querySelectorAll('[data-purchase-receive]').length === 1")
             owner.click("[data-purchase-receive]")
             owner.wait_for_selector("#purchase-receive-form")
@@ -967,6 +973,10 @@ def main():
                 return d.requests.some(r => r.status === "received");
             }""")
             owner.wait_for_function("() => document.querySelector('#tab-body')?.innerText.includes('Поставка принята')")
+            owner.wait_for_function("""() => {
+                const bars = [...document.querySelectorAll('.purchase-line-progress')];
+                return bars.length === 2 && bars.every(bar => bar.getAttribute('aria-valuenow') === '100');
+            }""")
 
             # Общая стоимость доставки распределяется между двумя принятыми материалами.
             owner.wait_for_selector("button[data-delivery-allocate]")
