@@ -2978,8 +2978,11 @@ async function renderStockTab(body, data) {
     <div class="toolbar-row stock-toolbar-row">
       ${isOwner ? `<button class="btn btn-primary" id="mat-btn">Добавить материал</button>` : ""}
       <button class="btn btn-ghost" id="purchase-request-btn">Заявка на закупку</button>
-      <span class="muted small">Остаток считается по журналу движений; приёмка закупки создаёт складской приход. Выдача и возврат отражают движение на складе, а фактический расход фиксируется отдельно в принятом отчёте прораба и используется в М-29.</span>
-    </div>
+      </div>
+    <details class="stock-guidance">
+      <summary>Как учитываются складские остатки и расход</summary>
+      <p class="muted small">Остаток считается по журналу движений; приёмка закупки создаёт складской приход. Выдача и возврат отражают движение на складе, а фактический расход фиксируется отдельно в принятом отчёте прораба и используется в М-29.</p>
+    </details>
     ${optionalWarnings.length ? `<p class="muted small" role="status">Часть дополнительных данных не загрузилась (${optionalWarnings.map(esc).join(", ")}). Основные остатки и заявки доступны; повторите открытие раздела позже, чтобы обновить аналитику.</p>` : ""}
     ${isOwner && projectAnalytics ? `
       <section class="card procurement-project-summary">
