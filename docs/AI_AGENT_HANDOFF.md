@@ -3,7 +3,7 @@
 Дата среза: 31.12.2026
 Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
 Ветка: `main`  
-Последний проверенный инкремент: PR #12 — защита резервов при межобъектных перемещениях, merge `f4e38f846f0d2e31bfda2b80c1a9175d2fd1d1c7` — `feat: capture declared signer identities in OJR section 5`. GitHub CI [52728463705](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463705) — success: Python 3.11/3.12/3.13 и Browser E2E; Pages deploy [52728463660](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463660) — success. Локально: 218 тестов OK (2 ожидаемо пропущены), Browser E2E — 190 PASS; Python compile, `node --check static/app.js` и `git diff --check` — PASS. В CI осталось только предупреждение о переводе `actions/checkout@v4` и `actions/setup-python@v5` с Node.js 20 на Node.js 24; все jobs зелёные.
+Последний завершённый функциональный инкремент: PR #31 — проверка атомарного rollback фрахта при нескольких приёмках, merge `a17e88d1940c79563c275b259405b41c4e4e63d1`; post-merge CI [52923296114](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923296114) — 4/4 success (Python 3.11/3.12/3.13 и Browser E2E). После него выполнена UI-доработка складской вкладки в `static/app.js` и `static/style.css`; синхронизированы мобильные проверки в `tests/browser_check.py`. Текущая проверка UI head `5103e3d90859ce11ce7fee5ae858928c7d7e35b2`: run [52923765091](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923765091) — Python 3.11/3.12/3.13 success, Browser E2E выполняется на момент записи. Не объявлять UI-инкремент полностью проверенным до завершения Browser E2E.
 
 В предыдущем инкременте `b9715c48a471bdfc7d58bd495d479bf1ee5704df` завершена необязательная связь раздела 3 с карточкой представителя. CI [52713450764](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450764) и Pages [52713450691](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450691) прошли успешно. Более ранний коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` добавил миграцию 16 и также проходил CI/Pages. В предыдущих запусках встречались не блокирующие предупреждения о переводе actions с Node.js 20 на Node.js 24.
 
@@ -1054,3 +1054,14 @@ PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged
 
 - PR #29 (раздел 40) merged: `4ebfcb000ac4dc826936a22036cc3f1a4e6d1689`; PR CI run 52920562297 и post-merge CI run 52921439903 завершились 4/4 success.
 - PR #30 (раздел 41) merged: `1af90b72286dcecc340cf844ad0a8ad07ca01e46`; PR CI run 52921577246 и post-merge CI run 52922751947 завершились 4/4 success.
+
+
+## 43. Складская подсказка переведена в progressive disclosure — UI инкремент (31.12.2026)
+
+- В `static/app.js` длинное пояснение складского учёта убрано из панели основных действий и перенесено в нативный раскрываемый блок `.stock-guidance`.
+- В `static/style.css` добавлены локальные стили блока: нейтральная поверхность, отступы, контраст и минимальная высота строки раскрытия 44 px.
+- Бизнес-операции и права доступа не менялись; М-11 (выдача/snapshot) и М-29 (фактический расход) остаются разделены.
+- В `tests/browser_check.py` мобильная проверка ширины подсказки перенесена на `.stock-guidance summary`; проверка смыслового пояснения ищет текст в `.stock-guidance`, а не в старой панели инструментов.
+- Промежуточные UI runs [52923485466](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923485466) и [52923519056](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923519056) завершились с Browser E2E failure из-за устаревшего селектора пояснения в `tests/browser_check.py`; логи подтвердили точную причину. Оба старых селектора исправлены в последующих коммитах.
+- Актуальный head тестов: `5103e3d90859ce11ce7fee5ae858928c7d7e35b2`; run [52923765091](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923765091) — Python 3.11/3.12/3.13 success; Browser E2E ещё выполняется на момент записи.
+- После завершения run 52923765091 обновить этот раздел итогом. Если E2E упадёт — извлечь лог и исправить только доказанную причину.
