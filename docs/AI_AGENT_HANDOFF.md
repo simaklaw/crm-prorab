@@ -871,19 +871,19 @@ Post-merge workflow для merge commit `400d6fb157614d2cc079f001a70ee04f4ca2d1a
 PR [#25](https://github.com/simakmuslim-source/crm-prorab/pull/25) открыт.
 
 - Branch: `tests/freight-allocation-weighted-partial-receipts-20261231`.
-- Head: `b6e05462bd957a25617bd50b3af301c063f30078`.
-- CI run: [52916219601](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916219601) queued на момент обновления handoff.
+- Head: `678fb06952d75de55560b8a1cac3afaa409fc08a`.
+- CI run: [52916367863](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916367863) queued на момент обновления handoff после корректировки ожидаемых значений округления.
 - Изменён только `tests/test_v5.py`, добавлен один интеграционный тест; production-код не менялся.
 
 ### Проверяемый сценарий
 
-Одна позиция заказа принимается тремя частичными приёмками по одной единице с фактическими ценами 100, 200 и 400 рублей. Все приёмки относятся к одной физической доставке. Для фрахта 10.00 ожидается распределение 142 / 286 / 572 копейки пропорционально фактической стоимости приёмок, с методом наибольших остатков. Проверяются API-ответ, сохранённые allocation rows, freight cost events и сумма доставки 1 000 копеек.
+Одна позиция заказа принимается тремя частичными приёмками по одной единице с фактическими ценами 100, 200 и 400 рублей. Все приёмки относятся к одной физической доставке. Для фрахта 10.00 ожидается распределение 143 / 286 / 571 копейки пропорционально фактической стоимости приёмок, с методом наибольших остатков. Проверяются API-ответ, сохранённые allocation rows, freight cost events и сумма доставки 1 000 копеек.
 
 **Merge gate:** не сливать PR #25 до успешных Python 3.11, 3.12, 3.13 и Browser E2E.
 
 ### Post-merge CI PR #24
 
-- Основной post-merge CI [run 52916068893](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916068893): Python 3.11/3.12/3.13 success; Browser E2E ещё выполнялся на момент проверки.
+- Основной post-merge CI [run 52916068893](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916068893): Python 3.11/3.12/3.13 success; Browser E2E ещё выполнялся на момент последней проверки.
 - После обновления handoff создан дополнительный CI run [52916219601](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916219601) для актуального main; на момент проверки он был queued.
 - Перепроверить оба запуска; не обозначать post-merge CI полностью успешным до Browser E2E success.
 
