@@ -1835,7 +1835,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, allocated)
         # Three equal weights produce equal remainders. The one residual kopeck
         # must go to the lowest receipt id, independent of incidental ordering.
-        receipt_ids = [row["receipt_id"] for row in allocated["allocations"]]
+        receipt_ids = [row["id"] for row in allocated["allocations"]]
         self.assertEqual(receipt_ids, sorted(receipt_ids))
         self.assertEqual(
             [row["transport_cost_kop"] for row in allocated["allocations"]],
@@ -4449,7 +4449,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, allocated)
         allocations = allocated["allocations"]
         self.assertEqual(len(allocations), 64)
-        receipt_ids = [row["receipt_id"] for row in allocations]
+        receipt_ids = [row["id"] for row in allocations]
         self.assertEqual(receipt_ids, sorted(receipt_ids))
         self.assertEqual(
             [row["transport_cost_kop"] for row in allocations],
@@ -4533,13 +4533,13 @@ class V5Test(unittest.TestCase):
         self.assertEqual(len(rows_a), 2)
         self.assertEqual(len(rows_b), 2)
         self.assertEqual(
-            {row["receipt_id"] for row in rows_a},
-            {receipts["multi-freight-a1"]["receipt_id"],
-             receipts["multi-freight-a2"]["receipt_id"]})
+            {row["id"] for row in rows_a},
+            {receipts["multi-freight-a1"]["id"],
+             receipts["multi-freight-a2"]["id"]})
         self.assertEqual(
-            {row["receipt_id"] for row in rows_b},
-            {receipts["multi-freight-b1"]["receipt_id"],
-             receipts["multi-freight-b2"]["receipt_id"]})
+            {row["id"] for row in rows_b},
+            {receipts["multi-freight-b1"]["id"],
+             receipts["multi-freight-b2"]["id"]})
         # Delivery A weights 100:300 => 25/75 kopecks.
         self.assertEqual(
             [row["transport_cost_kop"] for row in rows_a], [25, 75])
