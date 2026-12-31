@@ -4594,7 +4594,7 @@ class V5Test(unittest.TestCase):
             "name": "Материал смешанных стоимостей фрахта " + suffix, "unit": "шт"})
         self.assertEqual(st, 201, material)
 
-        st, created = self.owner.json("POST", "/api/purchase-requests", {
+        st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
             "request_id": "mixed-freight-values-" + suffix,
             "need_by": "2027-02-01",
             "comment": "Нулевой и положительные округлённые веса в одной доставке",
