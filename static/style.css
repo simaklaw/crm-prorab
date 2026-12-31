@@ -1016,6 +1016,19 @@ tr:hover td { background: #fcfaf5; }
 }
 .procurement-request-card > .row-between { gap:10px; margin-bottom:8px; }
 .procurement-request-card .doc-line { padding:9px 0; }
+.purchase-line-progress-wrap { min-width:0; }
+.purchase-line-progress {
+  height:5px; margin:0 0 7px; overflow:hidden;
+  border-radius:999px; background:#eee9df;
+}
+.purchase-line-progress > span {
+  display:block; height:100%; border-radius:inherit;
+  background:var(--ok); transition:width .18s ease;
+}
+.purchase-line-progress[aria-valuenow="0"] > span { background:var(--line); }
+@media (prefers-reduced-motion: reduce) {
+  .purchase-line-progress > span { transition:none; }
+}
 .procurement-project-summary {
   padding:17px 18px; border-left:3px solid #bd8a5b;
 }
