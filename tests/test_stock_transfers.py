@@ -1009,6 +1009,66 @@ class StockTransferTests(unittest.TestCase):
         self.assertEqual(destination["balance_milli"], 2000)
 
 
+    def test_return_retry_is_idempotent_and_overreturn_is_rejected(self):
+        issue_status, issue = self.owner.json(
+            "POST", f"/api/projects/{self.source_id}/materials/{self.material_id}/moves", {
+                "move_type": "out", "qty": "4", "issued_to_user_id": 1,
+                "request_id": "return-issue-idem-01",
+            })
+        self.assertEqual(issue_status, 201, issue)
+
+        path = f"/api/projects/{self.source_id}/materials/{self.material_id}/moves"
+        body = {
+            "move_type": "return", "qty": "1.5",
+            "return_of_move_id": issue["id"],
+            "request_id": "return-idempotent-01",
+        }
+        first_status, first = self.owner.json("POST", path, body)
+        self.assertEqual(first_status, 201, first)
+        self.assertEqual(first["balance_milli"], 7500)
+
+        retry_status, retry = self.owner.json("POST", path, body)
+        self.assertEqual(retry_status, 200, retry)
+        self.assertTrue(retry["idempotent"])
+        self.assertEqual(retry["id"], first["id"])
+        self.assertEqual(retry["balance_milli"], 7500)
+
+        changed_payload = {**body, "qty": "2"}
+        conflict_status, conflict = self.owner.json("POST", path, changed_payload)
+        self.assertEqual(conflict_status, 409, conflict)
+
+        excess_status, excess = self.owner.json("POST", path, {
+            "move_type": "return", "qty": "2.501",
+            "return_of_move_id": issue["id"],
+            "request_id": "return-over-limit-01",
+        })
+        self.assertEqual(excess_status, 400, excess)
+        self.assertIn("конкретной выдачи", excess.get("error", "").lower())
+
+        final_status, final = self.owner.json("POST", path, {
+            "move_type": "return", "qty": "2.5",
+            "return_of_move_id": issue["id"],
+            "request_id": "return-final-part-01",
+        })
+        self.assertEqual(final_status, 201, final)
+        self.assertEqual(final["balance_milli"], 10000)
+
+        with sqlite3.connect(self.db) as db:
+            returns = db.execute(
+                "SELECT id, qty_milli, cost_total_kop FROM stock_moves "
+                "WHERE return_of_move_id=? ORDER BY id", (issue["id"],)).fetchall()
+            return_events = db.execute(
+                "SELECT qty_delta_milli, cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='return' AND source_type='stock_move' "
+                "AND source_id IN (?,?) ORDER BY id",
+                (first["id"], final["id"])).fetchall()
+        self.assertEqual(len(returns), 2)
+        self.assertEqual(sum(row[1] for row in returns), 4000)
+        self.assertEqual(len(return_events), 2)
+        self.assertEqual(sum(row[0] for row in return_events), 4000)
+        self.assertEqual(sum(row[1] for row in return_events), 40000)
+
+
 
 if __name__ == "__main__":
     unittest.main()
