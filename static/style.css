@@ -959,6 +959,20 @@ tr:hover td { background: #fcfaf5; }
   display:inline-block; margin:0 7px 5px 0; color:#263b2e; font-size:15px;
 }
 .stock-material-main > .muted.small { line-height:1.55; }
+.stock-material-metrics {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px;
+  margin:9px 0 7px;
+}
+.stock-material-metrics > span {
+  min-width:0; padding:9px 10px; border:1px solid #e8e0d4;
+  border-radius:9px; background:#faf8f2; color:#73786f;
+  font-size:12px; line-height:1.35;
+}
+.stock-material-metrics b {
+  display:block; margin-top:4px; color:#263b2e;
+  font-size:14px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.stock-material-minimum { margin-top:4px; }
 .stock-material-actions {
   flex:0 1 auto; align-self:center; justify-content:flex-end;
 }
