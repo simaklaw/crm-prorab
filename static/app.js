@@ -2975,7 +2975,7 @@ async function renderStockTab(body, data) {
     ordered: "Заказана", partially_received: "Принята частично", received: "Поставка принята",
   };
   body.innerHTML = `
-    <div class="toolbar-row">
+    <div class="toolbar-row stock-toolbar-row">
       ${isOwner ? `<button class="btn btn-primary" id="mat-btn">Добавить материал</button>` : ""}
       <button class="btn btn-ghost" id="purchase-request-btn">Заявка на закупку</button>
       <span class="muted small">Остаток считается по журналу движений; приёмка закупки создаёт складской приход. Выдача и возврат отражают движение на складе, а фактический расход фиксируется отдельно в принятом отчёте прораба и используется в М-29.</span>
