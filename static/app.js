@@ -3010,10 +3010,12 @@ async function renderStockTab(body, data) {
         <b>${esc(m.name)}</b>
         ${m.low_stock ? badge("физический остаток низкий", "b-part") : ""}
         ${m.available_low_stock && !m.low_stock ? badge("свободный остаток низкий", "b-part") : ""}
-        <div class="muted small">Физический остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b>
-          · резерв: <b>${qty(m.reserved_milli || reservationData.reserved_milli || 0)} ${esc(m.unit)}</b>
-          · свободно: <b>${qty(m.available_milli ?? reservationData.available_milli ?? m.balance_milli)} ${esc(m.unit)}</b>
-          ${m.min_qty_milli ? ` · минимум ${qty(m.min_qty_milli)}` : ""}</div>
+        <div class="stock-material-metrics">
+          <span>Физический остаток: <b>${qty(m.balance_milli)} ${esc(m.unit)}</b></span>
+          <span>резерв: <b>${qty(m.reserved_milli || reservationData.reserved_milli || 0)} ${esc(m.unit)}</b></span>
+          <span>свободно: <b>${qty(m.available_milli ?? reservationData.available_milli ?? m.balance_milli)} ${esc(m.unit)}</b></span>
+        </div>
+        ${m.min_qty_milli ? `<div class="muted small stock-material-minimum">Минимальный остаток: ${qty(m.min_qty_milli)} ${esc(m.unit)}</div>` : ""}
         <div class="muted small">Принято закупок на ${money(m.purchased_kop || 0)}${m.transport_kop ? ` · в том числе доставка ${money(m.transport_kop)}` : ""}</div>
         <div class="muted small">Это накопленная сумма принятых закупок, а не оценка стоимости текущего складского остатка.</div>
         ${reservations.length ? `<details class="stock-reservations"><summary>Резервы и история (${reservations.length})</summary>
