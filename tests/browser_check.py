@@ -1181,6 +1181,7 @@ def main():
                 const card = [...document.querySelectorAll('.stock-material-row')]
                     .find(el => el.textContent.includes('Материал для резерва E2E'));
                 const main = card?.querySelector('.stock-material-main');
+                const metrics = card?.querySelector('.stock-material-metrics');
                 const actions = card?.querySelector('.stock-material-actions');
                 const rect = el => {
                     const r = el.getBoundingClientRect();
@@ -1195,6 +1196,7 @@ def main():
                     })),
                     toolbarHintWidth: document.querySelector('.stock-guidance summary')?.getBoundingClientRect().width || 0,
                     main: main ? rect(main) : null,
+                    metrics: [...(metrics?.querySelectorAll(':scope > span') || [])].map(rect),
                     actions: actions ? rect(actions) : null,
                     actionButtons: [...(actions?.querySelectorAll('.btn') || [])].map(el => ({
                         height: el.getBoundingClientRect().height,
@@ -1207,6 +1209,9 @@ def main():
             expect(mobile_stock_layout["main"] and mobile_stock_layout["actions"]
                    and mobile_stock_layout["actions"]["top"] >= mobile_stock_layout["main"]["bottom"] - 1,
                    "действия материала переносятся под сведения, не накладываясь на остатки и резервы")
+            expect(len(mobile_stock_layout["metrics"]) == 3
+                   and all(x["width"] >= 90 and x["right"] <= 390 for x in mobile_stock_layout["metrics"]),
+                   "три показателя остатка, резерва и свободного количества читаемы на экране 390px")
             expect(mobile_stock_layout["toolbarButtons"]
                    and all(x["height"] >= 44 and x["right"] <= 390 for x in mobile_stock_layout["toolbarButtons"]),
                    "кнопки верхней панели склада имеют touch-target не менее 44px и помещаются в экран")
