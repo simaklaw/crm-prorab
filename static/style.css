@@ -1013,6 +1013,9 @@ tr:hover td { background: #fcfaf5; }
   font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
 }
 @media (max-width:640px) {
+  .stock-toolbar-row { align-items:flex-start; }
+  .stock-toolbar-row .btn { min-height:44px; }
+  .stock-toolbar-row > .muted.small { flex:1 1 100%; }
   .stock-material-row { padding:14px; gap:12px; }
   .stock-material-actions {
     width:100%; justify-content:flex-start; padding-top:10px;
