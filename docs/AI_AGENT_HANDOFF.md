@@ -782,8 +782,42 @@ PR [#18](https://github.com/simakmuslim-source/crm-prorab/pull/18) squash-merged
 
 ### Post-merge CI
 
-На момент записи push-triggered Actions для merge-коммитов запущены, но ещё не завершились:
-- PR #18 merge: runs [52909073612](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073612) и [52909073683](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073683).
-- PR #17 merge: runs [52909081144](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909081144) и [52909081205](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909081205).
+- PR #18 merge CI: [run 52909073683](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073683) — success.
+- PR #17 merge CI: [run 52909081144](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909081144) — success.
+- PR #17 Publish landing run 52909081205 was cancelled when the subsequent main deployment superseded it; the later publish run [52909130100](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909130100) completed successfully.
+- PR #18 Publish landing run [52909073612](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073612) — success.
 
-Не считать PR CI эквивалентом post-merge CI; после завершения проверить все job и обновить handoff, если итог отличается.
+PR CI и post-merge CI проверяются отдельно.
+
+
+## 33. Идемпотентность и конкурентный лимит частичных приёмок (31.12.2026)
+
+PR [#19](https://github.com/simakmuslim-source/crm-prorab/pull/19) squash-merged в `main`.
+
+- Merge commit: `27564842431d8b3a5cafb259f8a97515fa60fb57`.
+- PR CI: [run 52909274802](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909274802) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Post-merge CI: [run 52909688008](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909688008) — Python 3.11, 3.12, 3.13 success; Browser E2E ещё выполняется на момент последней проверки.
+- Изменён только `tests/test_v5.py`; production-код не менялся.
+
+### Проверенные сценарии
+
+- Повтор приёмки с тем же `request_id` и тем же payload возвращает исходный `stock_move_id`, не создавая вторую приёмку.
+- Повтор с изменённым количеством возвращает 409.
+- Два параллельных HTTP-запроса по 3 единицы конкурируют за остаток 4 после первой приёмки 6 из 10: ровно один проходит, второй отклоняется.
+- Дополнительная приёмка сверх остатка отклоняется.
+- Проверяются две строки приёмки на 9 единиц, два складских движения, два receipt cost events и `received_milli=9000`.
+
+**Граница гарантии:** конкурентный тест выполняет запросы в одном тестовом серверном процессе; он не доказывает межпроцессную или межсерверную сериализацию.
+
+## 34. Идемпотентность распределения транспортных расходов — PR #20 (31.12.2026)
+
+Открыт PR [#20](https://github.com/simakmuslim-source/crm-prorab/pull/20), ветка `tests/purchase-delivery-allocation-idempotency-20261231`.
+
+- Head: `fd1e5b29672ce2aecf2703e7e63231be4f779263`.
+- Изменён только интеграционный тест в `tests/test_v5.py`; production-код не меняется.
+- Проверяется повтор распределения той же суммы (идемпотентный успех), повтор с другой суммой (409), а также неизменность ledger: ровно две строки распределения на общую сумму 800 копеек для двух приёмок.
+- CI runs: [PR run 52909774763](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909774763) и push run [52909762425](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909762425) — выполняются; не мержить до завершения всех required checks.
+
+Production-правило обработчика `allocate_purchase_delivery` проверено чтением кода: повтор уже распределённой доставки с той же суммой возвращает идемпотентный результат; иная сумма отклоняется с 409. Тест закрепляет это поведение и отсутствие дублирующих ledger rows.
+
+**Следующий приоритет:** проверить негативный сценарий позднего распределения доставки после фактической выдачи/перемещения материала, включая rollback созданных allocation rows и cost events. Не менять production-логику без воспроизводимого теста, показывающего дефект.
