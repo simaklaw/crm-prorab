@@ -901,7 +901,7 @@ PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) открыт;
 
 - Branch: `tests/freight-zero-value-quantity-fallback-20261231`.
 - Текущий head: `6523102407974ec073b47910245632ac58ae58e3`.
-- Исправленный PR CI: [run 52917488993](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917488993) — queued при последней проверке; обязательные четыре jobs ещё не подтверждены.
+- Исправленный PR CI: [run 52917488993](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917488993) — Python 3.11, 3.12 и 3.13: success; Browser E2E всё ещё in_progress при последней проверке. Merge запрещён до его завершения success.
 - Push-event CI: [run 52917482990](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917482990), отдельный запуск.
 - Предыдущий PR CI [run 52917128514](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917128514): Browser E2E success, Python 3.11/3.12/3.13 failed на тесте, который пытался создать приёмку с нулевой фактической ценой. API корректно отклоняет такую цену (400); production-валидация не является дефектом и не менялась.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
