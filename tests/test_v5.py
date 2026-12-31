@@ -1790,6 +1790,77 @@ class V5Test(unittest.TestCase):
         finally:
             db.close()
 
+    def test_freight_allocation_breaks_equal_remainders_by_receipt_id(self):
+        suffix = str(time.time_ns())[-12:]
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал равных остатков фрахта " + suffix, "unit": "шт"})
+        self.assertEqual(st, 201, material)
+
+        st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "equal-remainder-freight-" + suffix,
+            "need_by": "2027-02-01", "comment": "Проверка разрешения равных остатков",
+            "items": [{"material_id": material["id"], "qty": "3"}]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line = created["request"]["lines"][0]
+
+        st, approved = self.owner.json(
+            "POST", f"/api/purchase-requests/{request_id}/decision",
+            {"action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json(
+            "PATCH", f"/api/purchase-requests/{request_id}/order",
+            {"supplier": "ООО Равные остатки", "order_number": "TIE-" + suffix,
+             "expected_delivery": "2027-02-02"})
+        self.assertEqual(st, 200, ordered)
+
+        for index in range(1, 4):
+            st, received = self.owner.json(
+                "POST", f"/api/purchase-requests/{request_id}/receive",
+                {"line_id": line["id"], "qty": "1", "price": "1.00",
+                 "request_id": f"tie-freight-{index}-{suffix}",
+                 "delivery_ref": "TIE-TRUCK-" + suffix})
+            self.assertEqual(st, 201, received)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, listed)
+        request = next(row for row in listed["requests"] if row["id"] == request_id)
+        self.assertEqual(len(request["deliveries"]), 1)
+        delivery = request["deliveries"][0]
+        self.assertEqual(delivery["receipt_count"], 3)
+
+        st, allocated = self.owner.json(
+            "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
+            {"transport_cost": "0.01"})
+        self.assertEqual(st, 200, allocated)
+        # Three equal weights produce equal remainders. The one residual kopeck
+        # must go to the lowest receipt id, independent of incidental ordering.
+        receipt_ids = [row["receipt_id"] for row in allocated["allocations"]]
+        self.assertEqual(receipt_ids, sorted(receipt_ids))
+        self.assertEqual(
+            [row["transport_cost_kop"] for row in allocated["allocations"]],
+            [1, 0, 0])
+        self.assertEqual(
+            sum(row["transport_cost_kop"] for row in allocated["allocations"]), 1)
+
+        with sqlite3.connect(self.db) as db:
+            persisted = db.execute(
+                "SELECT receipt_id, transport_cost_kop "
+                "FROM purchase_delivery_allocations WHERE delivery_id=? ORDER BY receipt_id",
+                (delivery["id"],)).fetchall()
+            freight_events = db.execute(
+                "SELECT cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
+                "ORDER BY id", (delivery["id"],)).fetchall()
+            delivery_state = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery["id"],)).fetchone()
+        self.assertEqual([row[1] for row in persisted], [1, 0, 0])
+        self.assertEqual([row[0] for row in freight_events], [1, 0, 0])
+        self.assertEqual(delivery_state, ("allocated", 1))
+
     def test_freight_allocation_falls_back_to_quantity_when_all_receipt_values_round_to_zero(self):
         suffix = str(time.time_ns())[-12:]
         st, material = self.owner.json("POST", "/api/projects/1/materials", {
