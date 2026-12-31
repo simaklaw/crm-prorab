@@ -1016,6 +1016,11 @@ tr:hover td { background: #fcfaf5; }
 }
 .procurement-request-card > .row-between { gap:10px; margin-bottom:8px; }
 .procurement-request-card .doc-line { padding:9px 0; }
+.procurement-request-summary {
+  display:inline-flex; align-items:center; min-height:28px; margin:2px 0 8px;
+  padding:4px 9px; border-radius:7px; background:#f5f2eb;
+  color:#59665d; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums;
+}
 .purchase-line-progress-wrap { min-width:0; }
 .purchase-line-progress {
   height:5px; margin:0 0 7px; overflow:hidden;
