@@ -1171,6 +1171,54 @@ def main():
                    "consumed": 2000, "reason": "consumed", "issues": 2},
                    "две частичные выдачи атомарно списаны со склада и сохранены в журнале резерва")
 
+            # Отдельная проверка рабочего раздела снабжения на узком экране.
+            owner.set_viewport_size({"width": 390, "height": 844})
+            owner.wait_for_timeout(100)
+            owner.click('[data-tab="stock"]')
+            owner.wait_for_selector(".stock-material-row")
+            mobile_stock_layout = owner.evaluate("""() => {
+                const toolbar = document.querySelector('.stock-toolbar-row');
+                const card = [...document.querySelectorAll('.stock-material-row')]
+                    .find(el => el.textContent.includes('Материал для резерва E2E'));
+                const main = card?.querySelector('.stock-material-main');
+                const actions = card?.querySelector('.stock-material-actions');
+                const rect = el => {
+                    const r = el.getBoundingClientRect();
+                    return {top:r.top, bottom:r.bottom, left:r.left, right:r.right, width:r.width};
+                };
+                return {
+                    scrollWidth: document.documentElement.scrollWidth,
+                    viewportWidth: document.documentElement.clientWidth,
+                    toolbarButtons: [...(toolbar?.querySelectorAll('.btn') || [])].map(el => ({
+                        height: el.getBoundingClientRect().height,
+                        right: el.getBoundingClientRect().right
+                    })),
+                    toolbarHintWidth: toolbar?.querySelector('.muted.small')?.getBoundingClientRect().width || 0,
+                    main: main ? rect(main) : null,
+                    actions: actions ? rect(actions) : null,
+                    actionButtons: [...(actions?.querySelectorAll('.btn') || [])].map(el => ({
+                        height: el.getBoundingClientRect().height,
+                        right: el.getBoundingClientRect().right
+                    }))
+                };
+            }""")
+            expect(mobile_stock_layout["scrollWidth"] <= mobile_stock_layout["viewportWidth"],
+                   f"склад на 390px не создаёт горизонтальную прокрутку ({mobile_stock_layout['scrollWidth']}px)")
+            expect(mobile_stock_layout["main"] and mobile_stock_layout["actions"]
+                   and mobile_stock_layout["actions"]["top"] >= mobile_stock_layout["main"]["bottom"] - 1,
+                   "действия материала переносятся под сведения, не накладываясь на остатки и резервы")
+            expect(mobile_stock_layout["toolbarButtons"]
+                   and all(x["height"] >= 44 and x["right"] <= 390 for x in mobile_stock_layout["toolbarButtons"]),
+                   "кнопки верхней панели склада имеют touch-target не менее 44px и помещаются в экран")
+            expect(mobile_stock_layout["actionButtons"]
+                   and all(x["height"] >= 44 and x["right"] <= 390 for x in mobile_stock_layout["actionButtons"]),
+                   "кнопки складских операций имеют touch-target не менее 44px и помещаются в экран")
+            expect(mobile_stock_layout["toolbarHintWidth"] >= 300,
+                   "пояснение складского учёта занимает отдельную читаемую строку")
+            shot(owner, "11-stock-mobile-390")
+            owner.set_viewport_size({"width": 1280, "height": 900})
+            owner.click('[data-tab="tasks"]')
+
             # На мобильном экране основные элементы навигации и выхода
             # должны иметь удобную для касания высоту, а не только визуальный размер.
             mobile_nav_height = foreman.locator(".navlink").first.evaluate(
