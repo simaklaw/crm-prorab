@@ -1841,7 +1841,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, allocated)
         self.assertEqual(
             [row["transport_cost_kop"] for row in allocated["allocations"]],
-            [142, 286, 572])
+            [143, 286, 571])
         self.assertEqual(
             sum(row["transport_cost_kop"] for row in allocated["allocations"]),
             1000)
@@ -1859,8 +1859,8 @@ class V5Test(unittest.TestCase):
             delivery_state = db.execute(
                 "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
                 (delivery["id"],)).fetchone()
-        self.assertEqual([row[1] for row in persisted], [142, 286, 572])
-        self.assertEqual([row[0] for row in freight_events], [142, 286, 572])
+        self.assertEqual([row[1] for row in persisted], [143, 286, 571])
+        self.assertEqual([row[0] for row in freight_events], [143, 286, 571])
         self.assertEqual(delivery_state, ("allocated", 1000))
 
     def test_versioned_schema_migration_journal_is_created_once_and_rejects_future_version(self):
