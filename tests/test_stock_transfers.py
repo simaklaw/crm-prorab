@@ -954,5 +954,61 @@ class StockTransferTests(unittest.TestCase):
                 "AND source_id=?", (transfer["id"],)).fetchone()[0], 2)
 
 
+    def test_transfer_cannot_consume_reserved_stock_but_can_use_free_balance(self):
+        reservation_status, reservation = self.owner.json(
+            "POST",
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations",
+            {"qty": "8", "request_id": "transfer-reserve-guard-01",
+             "comment": "Резерв под запланированные работы"},
+        )
+        self.assertEqual(reservation_status, 201, reservation)
+
+        # В fixture уже могут существовать стоимостные события. Проверяем,
+        # что отклонённая операция не добавляет новых событий.
+        with sqlite3.connect(self.db) as db:
+            cost_events_before = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE source_type='stock_transfer'"
+            ).fetchone()[0]
+
+        # Из 10 единиц только 2 свободны: попытка переместить 3 не должна
+        # затронуть ни физический остаток, ни резерв, ни регистры стоимости.
+        blocked_status, blocked = self.dispatch("3", "transfer-reserve-block-01")
+        self.assertEqual(blocked_status, 400, blocked)
+        self.assertIn("свободного остатка", blocked.get("error", "").lower())
+
+        source = next(row for row in self.materials(self.source_id)
+                      if row["id"] == self.material_id)
+        self.assertEqual(source["balance_milli"], 10000)
+        self.assertEqual(source["reserved_milli"], 8000)
+        self.assertEqual(source["available_milli"], 2000)
+        self.assertEqual(self.materials(self.destination_id), [])
+
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM stock_transfers WHERE request_id=?",
+                ("transfer-reserve-block-01",)).fetchone()[0], 0)
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events WHERE source_type='stock_transfer'"
+            ).fetchone()[0], cost_events_before)
+
+        # Перемещение ровно свободного остатка допустимо; резерв остаётся
+        # обеспеченным и не превращается в отрицательный доступный остаток.
+        allowed_status, allowed = self.dispatch("2", "transfer-reserve-allow-01")
+        self.assertEqual(allowed_status, 201, allowed)
+        source = next(row for row in self.materials(self.source_id)
+                      if row["id"] == self.material_id)
+        self.assertEqual(source["balance_milli"], 8000)
+        self.assertEqual(source["reserved_milli"], 8000)
+        self.assertEqual(source["available_milli"], 0)
+
+        received_status, received = self.owner.json(
+            "POST", f"/api/stock-transfers/{allowed['id']}/receive")
+        self.assertEqual(received_status, 200, received)
+        destination = next(row for row in self.materials(self.destination_id)
+                           if row["name"] == "Цемент М500")
+        self.assertEqual(destination["balance_milli"], 2000)
+
+
+
 if __name__ == "__main__":
     unittest.main()
