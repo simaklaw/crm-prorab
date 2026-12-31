@@ -1835,7 +1835,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, allocated)
         # Three equal weights produce equal remainders. The one residual kopeck
         # must go to the lowest receipt id, independent of incidental ordering.
-        receipt_ids = [row["id"] for row in allocated["allocations"]]
+        receipt_ids = [row["receipt_id"] for row in allocated["allocations"]]
         self.assertEqual(receipt_ids, sorted(receipt_ids))
         self.assertEqual(
             [row["transport_cost_kop"] for row in allocated["allocations"]],
@@ -4449,7 +4449,7 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, allocated)
         allocations = allocated["allocations"]
         self.assertEqual(len(allocations), 64)
-        receipt_ids = [row["id"] for row in allocations]
+        receipt_ids = [row["receipt_id"] for row in allocations]
         self.assertEqual(receipt_ids, sorted(receipt_ids))
         self.assertEqual(
             [row["transport_cost_kop"] for row in allocations],
@@ -4498,26 +4498,37 @@ class V5Test(unittest.TestCase):
         lines = created["request"]["lines"]
         self.assertEqual(len(lines), 2)
 
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision",
+            {"action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Проверка нескольких доставок",
+                "order_number": "MULTI-" + suffix,
+                "expected_delivery": "2027-02-02"})
+        self.assertEqual(st, 200, ordered)
+
         receipts = {}
-        for line, qty, price, delivery_ref, request_key in (
-            (lines[0], "1", "1.00", "MULTI-DELIVERY-A-" + suffix, "multi-freight-a1"),
-            (lines[1], "1", "3.00", "MULTI-DELIVERY-A-" + suffix, "multi-freight-a2"),
-            (lines[0], "1", "2.00", "MULTI-DELIVERY-B-" + suffix, "multi-freight-b1"),
-            (lines[1], "1", "1.00", "MULTI-DELIVERY-B-" + suffix, "multi-freight-b2"),
+        for line, price, delivery_ref, key in (
+            (lines[0], "1.00", "MULTI-DELIVERY-A-" + suffix, "a1"),
+            (lines[1], "3.00", "MULTI-DELIVERY-A-" + suffix, "a2"),
+            (lines[0], "2.00", "MULTI-DELIVERY-B-" + suffix, "b1"),
+            (lines[1], "1.00", "MULTI-DELIVERY-B-" + suffix, "b2"),
         ):
             st, received = self.owner.json(
                 "POST", f"/api/purchase-requests/{request_id}/receive",
-                {"line_id": line["id"], "qty": qty, "price": price,
-                 "request_id": request_key + "-" + suffix,
+                {"line_id": line["id"], "qty": "1", "price": price,
+                 "request_id": "multi-freight-" + key + "-" + suffix,
                  "delivery_ref": delivery_ref})
             self.assertEqual(st, 201, received)
-            receipts[request_key] = received
+            receipts[key] = received
 
-        delivery_a_id = receipts["multi-freight-a1"]["delivery_id"]
-        delivery_b_id = receipts["multi-freight-b1"]["delivery_id"]
+        delivery_a_id = receipts["a1"]["delivery_id"]
+        delivery_b_id = receipts["b1"]["delivery_id"]
         self.assertNotEqual(delivery_a_id, delivery_b_id)
-        self.assertEqual(receipts["multi-freight-a2"]["delivery_id"], delivery_a_id)
-        self.assertEqual(receipts["multi-freight-b2"]["delivery_id"], delivery_b_id)
+        self.assertEqual(receipts["a2"]["delivery_id"], delivery_a_id)
+        self.assertEqual(receipts["b2"]["delivery_id"], delivery_b_id)
 
         st, allocated_a = self.owner.json(
             "POST", f"/api/purchase-deliveries/{delivery_a_id}/allocate",
@@ -4533,17 +4544,13 @@ class V5Test(unittest.TestCase):
         self.assertEqual(len(rows_a), 2)
         self.assertEqual(len(rows_b), 2)
         self.assertEqual(
-            {row["id"] for row in rows_a},
-            {receipts["multi-freight-a1"]["id"],
-             receipts["multi-freight-a2"]["id"]})
+            {row["receipt_id"] for row in rows_a},
+            {receipts["a1"]["id"], receipts["a2"]["id"]})
         self.assertEqual(
-            {row["id"] for row in rows_b},
-            {receipts["multi-freight-b1"]["id"],
-             receipts["multi-freight-b2"]["id"]})
-        # Delivery A weights 100:300 => 25/75 kopecks.
+            {row["receipt_id"] for row in rows_b},
+            {receipts["b1"]["id"], receipts["b2"]["id"]})
         self.assertEqual(
             [row["transport_cost_kop"] for row in rows_a], [25, 75])
-        # Delivery B weights 200:100 => 133/67 kopecks by largest remainder.
         self.assertEqual(
             [row["transport_cost_kop"] for row in rows_b], [133, 67])
         self.assertEqual(sum(row["transport_cost_kop"] for row in rows_a), 100)
@@ -4568,7 +4575,7 @@ class V5Test(unittest.TestCase):
                 "AND source_type='purchase_delivery_allocation' "
                 "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
                 "ORDER BY id", (delivery_b_id,)).fetchall()
-            delivery_states = db.execute(
+            states = db.execute(
                 "SELECT id, status, transport_cost_kop FROM purchase_deliveries "
                 "WHERE id IN (?,?) ORDER BY id", (delivery_a_id, delivery_b_id)).fetchall()
 
@@ -4577,9 +4584,8 @@ class V5Test(unittest.TestCase):
         self.assertEqual([row[0] for row in events_a], [25, 75])
         self.assertEqual([row[0] for row in events_b], [133, 67])
         self.assertEqual(
-            {row[0]: (row[1], row[2]) for row in delivery_states},
-            {delivery_a_id: ("allocated", 100),
-             delivery_b_id: ("allocated", 200)})
+            {row[0]: (row[1], row[2]) for row in states},
+            {delivery_a_id: ("allocated", 100), delivery_b_id: ("allocated", 200)})
 
 
 if __name__ == "__main__":
