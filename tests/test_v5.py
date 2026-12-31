@@ -3551,6 +3551,99 @@ class V5Test(unittest.TestCase):
         self.assertEqual(after_freight_events, 0)
         self.assertEqual(after_delivery, ("open", 0))
 
+
+    def test_partial_receipt_is_rejected_after_delivery_freight_allocation(self):
+        suffix = str(time.time_ns())[-12:]
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал закрытой доставки " + suffix, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        st, created = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "closed-del-pr-" + suffix, "need_by": "2027-03-10",
+            "comment": "Проверка запрета приёмки после распределения фрахта",
+            "items": [{"material_id": material["id"], "qty": "5"}],
+        })
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line_id = created["request"]["lines"][0]["id"]
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision", {"action": "approve"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Закрытая доставка", "order_number": "CLOSED-" + suffix,
+                "expected_delivery": "2027-03-11"})
+        self.assertEqual(st, 200, ordered)
+
+        delivery_ref = "CLOSED-TRUCK-" + suffix
+        receive_path = f"/api/purchase-requests/{request_id}/receive"
+        st, first = self.owner.json("POST", receive_path, {
+            "line_id": line_id, "qty": "2", "price": "100",
+            "request_id": "closed-del-rc1-" + suffix, "delivery_ref": delivery_ref})
+        self.assertEqual(st, 201, first)
+        delivery_id = first["delivery_id"]
+
+        st, allocation = self.owner.json("POST",
+            f"/api/purchase-deliveries/{delivery_id}/allocate", {"transport_cost": "12.00"})
+        self.assertEqual(st, 200, allocation)
+        # API response intentionally exposes the allocation result without a status field;
+        # verify the persisted delivery state as the source of truth.
+        with sqlite3.connect(self.db) as db:
+            allocated_delivery = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery_id,)).fetchone()
+        self.assertEqual(allocated_delivery, ("allocated", 1200))
+
+        with sqlite3.connect(self.db) as db:
+            before = {
+                "receipts": db.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(qty_milli),0) FROM purchase_receipts "
+                    "WHERE purchase_request_id=?", (request_id,)).fetchone(),
+                "moves": db.execute(
+                    "SELECT COUNT(*) FROM stock_moves WHERE project_id=1 AND material_id=?",
+                    (material["id"],)).fetchone()[0],
+                "receipt_events": db.execute(
+                    "SELECT COUNT(*) FROM stock_cost_events WHERE event_type='receipt' "
+                    "AND source_type='stock_move' AND source_id IN "
+                    "(SELECT stock_move_id FROM purchase_receipts WHERE purchase_request_id=?)",
+                    (request_id,)).fetchone()[0],
+                "line_received": db.execute(
+                    "SELECT received_milli FROM purchase_request_lines WHERE id=?",
+                    (line_id,)).fetchone()[0],
+                "delivery": db.execute(
+                    "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                    (delivery_id,)).fetchone(),
+            }
+
+        st, rejected = self.owner.json("POST", receive_path, {
+            "line_id": line_id, "qty": "3", "price": "100",
+            "request_id": "closed-del-rc2-" + suffix, "delivery_ref": delivery_ref})
+        self.assertEqual(st, 409, rejected)
+
+        with sqlite3.connect(self.db) as db:
+            after = {
+                "receipts": db.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(qty_milli),0) FROM purchase_receipts "
+                    "WHERE purchase_request_id=?", (request_id,)).fetchone(),
+                "moves": db.execute(
+                    "SELECT COUNT(*) FROM stock_moves WHERE project_id=1 AND material_id=?",
+                    (material["id"],)).fetchone()[0],
+                "receipt_events": db.execute(
+                    "SELECT COUNT(*) FROM stock_cost_events WHERE event_type='receipt' "
+                    "AND source_type='stock_move' AND source_id IN "
+                    "(SELECT stock_move_id FROM purchase_receipts WHERE purchase_request_id=?)",
+                    (request_id,)).fetchone()[0],
+                "line_received": db.execute(
+                    "SELECT received_milli FROM purchase_request_lines WHERE id=?",
+                    (line_id,)).fetchone()[0],
+                "delivery": db.execute(
+                    "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                    (delivery_id,)).fetchone(),
+            }
+        self.assertEqual(after, before)
+        self.assertEqual(after["receipts"], (1, 2000))
+        self.assertEqual(after["line_received"], 2000)
+        self.assertEqual(after["delivery"], ("allocated", 1200))
+
     def test_late_freight_allocation_after_transfer_rolls_back_everything(self):
         suffix = str(time.time_ns())[-12:]
         st, material = self.owner.json("POST", "/api/projects/1/materials", {
