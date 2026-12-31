@@ -3149,7 +3149,7 @@ async function renderStockTab(body, data) {
         </div>
       </div>`).join("")
       : `<div class="card empty"><p>Заявок на закупку пока нет.</p></div>`}
-    <p class="muted small hidden" id="purchase-request-filter-empty" aria-live="polite">В выбранном фильтре заявок нет.</p>
+    <p class="muted small hidden" id="purchase-request-filter-empty" role="status" aria-live="polite">В выбранном фильтре заявок нет.</p>
     `;
   const purchaseRequestFilter = body.querySelector("#purchase-request-filter");
   if (purchaseRequestFilter) purchaseRequestFilter.onchange = () => {

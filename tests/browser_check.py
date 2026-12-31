@@ -1039,12 +1039,28 @@ def main():
             owner.select_option("#purchase-request-filter", "active")
             expect(not e2e_purchase_card.is_visible(),
                    "фильтр активных заявок скрывает завершённую закупку")
+            expect(owner.locator("#purchase-request-filter-empty").is_visible()
+                   and owner.locator("#purchase-request-filter-empty").get_attribute("role") == "status",
+                   "пустой результат фильтра объявляется как status")
             owner.select_option("#purchase-request-filter", "closed")
             expect(e2e_purchase_card.is_visible(),
                    "фильтр завершённых заявок показывает принятую закупку")
             owner.select_option("#purchase-request-filter", "all")
             expect(e2e_purchase_card.is_visible(),
                    "возврат к полному списку сохраняет карточку закупки")
+            owner.set_viewport_size({"width": 390, "height": 844})
+            purchase_filter_mobile = owner.evaluate("""() => {
+                const select = document.querySelector('#purchase-request-filter').getBoundingClientRect();
+                return {height: select.height, right: select.right,
+                    scrollWidth: document.documentElement.scrollWidth,
+                    viewportWidth: document.documentElement.clientWidth};
+            }""")
+            expect(purchase_filter_mobile["height"] >= 44
+                   and purchase_filter_mobile["right"] <= 390
+                   and purchase_filter_mobile["scrollWidth"] <= purchase_filter_mobile["viewportWidth"],
+                   "фильтр заявок доступен на мобильном без горизонтального переполнения")
+            shot(owner, "purchase-filter-mobile-390")
+            owner.set_viewport_size({"width": 1280, "height": 900})
 
             # Общая стоимость доставки распределяется между двумя принятыми материалами.
             owner.wait_for_selector("button[data-delivery-allocate]")
