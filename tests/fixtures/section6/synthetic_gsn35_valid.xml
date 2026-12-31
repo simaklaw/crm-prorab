@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC TEST FIXTURE ONLY. Not a real state-supervision document. -->
+<!-- SignatureValue and DigestValue are empty structural placeholders; no signature exists. -->
+<gsn:gsn35
+    xmlns:gsn="http://v_16_2/gsn/gsn35.xsd"
+    xmlns:bd="http://v_16_2/types/BaseDocument.xsd"
+    xmlns:ct="http://v_16_2/types/CommonTypes.xsd"
+    xmlns:ds="http://www.w3.org/2000/09/xmldsig#"
+    schemaVersion="draft.1">
+  <bd:uuid>11111111-1111-4111-8111-111111111111</bd:uuid>
+  <bd:permanentObjectUUID>22222222-2222-4222-8222-222222222222</bd:permanentObjectUUID>
+  <bd:edition>1</bd:edition>
+  <gsn:gsnInfo>
+    <gsn:journalID>SYNTHETIC-GSN-CASE-001</gsn:journalID>
+    <gsn:permanentObjectId>33333333-3333-4333-8333-333333333333</gsn:permanentObjectId>
+    <gsn:infoAboutStateSupervisionList>
+      <gsn:infoAboutStateSupervisionListItem>
+        <gsn:stateSupervisionSignedData id="_44444444-4444-4444-8444-444444444444">
+          <gsn:infoAboutStateSupervisionSignedData id="_55555555-5555-4555-8555-555555555555">
+            <gsn:journalRecordID>66666666-6666-4666-8666-666666666666</gsn:journalRecordID>
+            <gsn:sequenceNumber>SYNTHETIC-1</gsn:sequenceNumber>
+            <gsn:controlEventRegistryNumber>SYNTHETIC-CONTROL-001</gsn:controlEventRegistryNumber>
+            <gsn:controlEventActInfo>
+              <ct:name>Synthetic test act</ct:name>
+              <ct:number>TEST-ACT-001</ct:number>
+              <ct:date>2026-01-02</ct:date>
+            </gsn:controlEventActInfo>
+            <gsn:stateSupervisionOfficialInfo>
+              <ct:lastName>Testov</ct:lastName>
+              <ct:firstName>Ivan</ct:firstName>
+              <ct:position>Synthetic test role</ct:position>
+            </gsn:stateSupervisionOfficialInfo>
+          </gsn:infoAboutStateSupervisionSignedData>
+          <gsn:stateSupervisionOfficialSignature>
+            <ds:Signature>
+              <ds:SignedInfo>
+                <ds:CanonicalizationMethod Algorithm="urn:synthetic:test-only"/>
+                <ds:SignatureMethod Algorithm="urn:synthetic:test-only"/>
+                <ds:Reference URI="#_55555555-5555-4555-8555-555555555555">
+                  <ds:DigestMethod Algorithm="urn:synthetic:test-only"/>
+                  <ds:DigestValue/>
+                </ds:Reference>
+              </ds:SignedInfo>
+              <ds:SignatureValue/>
+            </ds:Signature>
+            <ct:personId>77777777-7777-4777-8777-777777777777</ct:personId>
+          </gsn:stateSupervisionOfficialSignature>
+        </gsn:stateSupervisionSignedData>
+      </gsn:infoAboutStateSupervisionListItem>
+    </gsn:infoAboutStateSupervisionList>
+  </gsn:gsnInfo>
+</gsn:gsn35>
