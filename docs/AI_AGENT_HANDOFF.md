@@ -3,7 +3,7 @@
 Дата среза: 31.12.2026
 Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
 Ветка: `main`  
-Последний завершённый функциональный инкремент: PR #31 — атомарный rollback фрахта при нескольких приёмках, merge `a17e88d1940c79563c275b259405b41c4e4e63d1`; post-merge CI [52923296114](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923296114) — 4/4 success. Последующий UI-инкремент складской вкладки на `main` (`static/app.js`, `static/style.css`, `tests/browser_check.py`) завершён коммитом `f006d2d4a18042473ed6671f424e936663170dc2`; CI [52924111994](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52924111994) — 4/4 success (Python 3.11/3.12/3.13 и Browser E2E).
+Последний завершённый функциональный инкремент: PR #31 — атомарный rollback фрахта при нескольких приёмках, merge `a17e88d1940c79563c275b259405b41c4e4e63d1`; post-merge CI [52923296114](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923296114) — 4/4 success. Последующий UI-инкремент складской вкладки на `main` (`static/app.js`, `static/style.css`, `tests/browser_check.py`) завершён коммитом `f006d2d4a18042473ed6671f424e936663170dc2`; CI [52924111994](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52924111994) — 4/4 success (Python 3.11/3.12/3.13 и Browser E2E). Следующий UI-инкремент — отдельные визуальные показатели физического остатка, резерва и свободного остатка в карточках материалов: коммит `3884e12bbcfd47de21d83f1ef4cf85fda81a2129`; CI [52925470576](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52925470576) — 4/4 success.
 
 В предыдущем инкременте `b9715c48a471bdfc7d58bd495d479bf1ee5704df` завершена необязательная связь раздела 3 с карточкой представителя. CI [52713450764](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450764) и Pages [52713450691](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450691) прошли успешно. Более ранний коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` добавил миграцию 16 и также проходил CI/Pages. В предыдущих запусках встречались не блокирующие предупреждения о переводе actions с Node.js 20 на Node.js 24.
 
@@ -1066,3 +1066,14 @@ PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged
 - Исправление последней проверки закрытого `<details>`: `inner_text()` не включает скрытое содержимое закрытого блока; тест переведён на `text_content()`, не ослабляя проверку наличия пояснения.
 - Финальный head UI-инкремента: `f006d2d4a18042473ed6671f424e936663170dc2`.
 - Финальный CI [run 52924111994](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52924111994): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success. UI-инкремент проверен.
+
+
+## 44. Раздельные показатели остатков в карточках склада — UI инкремент (31.12.2026)
+
+- В `static/app.js` физический остаток, резерв и свободный остаток представлены тремя отдельными визуальными блоками вместо одной объединённой строки. Значения по-прежнему берутся из прежних API-полей; бизнес-логика и расчёты не менялись.
+- В `static/style.css` добавлена адаптивная сетка показателей с табличными цифрами и переносом длинных значений.
+- В `tests/browser_check.py` добавлена проверка трёх блоков на ширине 390 px и обновлены проверки резервирования/освобождения под новую структуру DOM. Проверки подтверждают значения резерва и свободного остатка до и после освобождения.
+- Исправлена устаревшая Browser E2E проверка, которая искала прежний текст `резерв: 2` / `свободно: 8` непосредственно в строке карточки. Теперь тест проверяет подписи и числовые элементы внутри каждого показателя.
+- Коммит: `3884e12bbcfd47de21d83f1ef4cf85fda81a2129`.
+- CI [run 52925470576](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52925470576): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success.
+- Production-код бизнес-операций не менялся; разделение М-11 (выдача/snapshot) и М-29 (фактический расход) сохранено.
