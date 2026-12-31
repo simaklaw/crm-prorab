@@ -1017,9 +1017,10 @@ def main():
                    "кнопка оприходования имеет touch-target не менее 44px на мобильном")
             shot(owner, "purchase-receive-mobile-390")
             owner.set_viewport_size({"width": 1280, "height": 900})
+            expect(owner.input_value('#purchase-receive-form input[name="delivery_ref"]') == "E2E-TRUCK-001",
+                   "форма приёмки подставляет открытый номер доставки для следующей позиции")
             owner.fill('#purchase-receive-form input[name="qty"]', "5")
             owner.fill('#purchase-receive-form input[name="price"]', "50")
-            owner.fill('#purchase-receive-form input[name="delivery_ref"]', "E2E-TRUCK-001")
             owner.click('#purchase-receive-form button[type="submit"]')
             owner.wait_for_selector(".overlay", state="detached")
             owner.wait_for_function("""async () => {

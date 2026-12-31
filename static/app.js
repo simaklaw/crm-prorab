@@ -3517,6 +3517,8 @@ function openPurchaseReceiveModal(pid, request, line) {
   const requested = Math.max(0, Number(line.qty_milli) || 0);
   const received = Math.max(0, Number(line.received_milli) || 0);
   const remaining = Math.max(0, requested - received);
+  const openDelivery = [...(request.deliveries || [])].reverse().find(delivery => delivery.status === "open");
+  const deliveryRef = openDelivery ? openDelivery.delivery_ref : "";
   const m = openModal(`
     <h2>Приёмка поставки</h2>
     <div class="purchase-receive-context">
@@ -3529,8 +3531,8 @@ function openPurchaseReceiveModal(pid, request, line) {
     <form id="purchase-receive-form">
       <label>Фактически принято, ${esc(line.unit_snapshot)}<input name="qty" inputmode="decimal" value="${esc(qty(remaining))}" required></label>
       <label>Фактическая цена за единицу, ₽<input name="price" inputmode="decimal" required></label>
-      <label>Номер физической доставки (необязательно)<input name="delivery_ref" maxlength="100" placeholder="Например, ТТН-154">
-        <span class="muted small">Укажите одинаковый номер для всех материалов одной машины/поставки. Если оставить пустым, эта приёмка будет отдельной доставкой.</span></label>
+      <label>Номер физической доставки (необязательно)<input name="delivery_ref" maxlength="100" placeholder="Например, ТТН-154" value="${esc(deliveryRef)}">
+        <span class="muted small">Для одной машины используйте одинаковый номер. Открытая доставка заявки подставляется автоматически; для новой очистите поле. Пустое значение создаст отдельную доставку.</span></label>
       <div class="modal-actions"><button type="button" class="btn btn-ghost" id="purchase-receive-cancel">Отмена</button>
       <button type="submit" class="btn btn-primary">Оприходовать на склад</button></div>
     </form>`);
