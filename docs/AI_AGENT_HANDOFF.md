@@ -457,3 +457,17 @@ D2 реализован в `88e5966fc8f5362036130153479d8abdf5eb1a6b`; handoff-�
 6. D4 не начинать, пока не появится документированный контракт `stateSupervisionRecordsIdsList` ↔ конкретное поле `gsn35`. Не выводить root GUID из `journalRecordID`, `/gsn35/uuid` или PK/UUID CRM. Production XML не создавать.
 
 **Готовый контекст передачи:** «Продолжи CRM в существующем репозитории `simakmuslim-source/crm-prorab`; обязательно прочитай `docs/AI_AGENT_HANDOFF.md` и проверь актуальный `main`. D1 migration 18 и D2 offline `gsn35` validator реализованы; D2 CI/Pages прошли для handoff-коммита `990a81088b4b39dc1fc67683a5fc8fe1ae643c88`. Следующий плановый этап — D3 read-only просмотр, но до разработки интерфейса/API сначала получи и зафиксируй решения пользователя по retention/deletion policy и явному grant/revoke процессу. До этого не добавляй доступ к BLOB, upload/download API, grants или UI. D4 заблокирован контрактом GUID. Сохраняй D0: не создавай XML/подписи за инспектора, не принимай реальные файлы и не интерпретируй XSD/hash как подтверждение источника, полномочий или подписи. После разрешённой реализации — тесты и полный CI, обнови handoff фактическим SHA и run links».
+
+
+## 18. Section 6 D3 — изолированный тестовый sandbox (31.12.2026)
+
+По прямому разрешению пользователя создан **только тестовый D3 Sandbox**, не production read path. PR [#5](https://github.com/simakmuslim-source/crm-prorab/pull/5) объединён squash в `main`; merge commit: `6496f9230b3ad66c4a496df80ae09169ea3f0479`. CI run [52888068330](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52888068330) завершился success: browser-e2e и unit/API matrix Python 3.11, 3.12, 3.13 — все jobs success.
+
+Добавлены:
+- `tests/section6_d3_sandbox.py` — чистая in-memory модель точечных grants;
+- `tests/test_section6_d3_sandbox.py` — 9 regression tests;
+- `docs/SECTION_6_D3_SANDBOX.md` — назначение, модель и ограничения.
+
+Sandbox проверяет default-deny, точный company/project/journal scope, раздельные права metadata/original, active journal/non-archived project, revoke и события grant/revoke/read. Модуль не импортируется `server.py`, не меняет БД, не добавляет HTTP/UI/upload/download, не читает BLOB и не обрабатывает реальные документы. Тестовые идентификаторы и scopes синтетические.
+
+**Важно для следующего агента:** этот merge не отменяет D0 blockers и не означает, что D3 production read endpoint реализован. Не включать реальный intake, чтение/скачивание оригиналов, не выдавать реальные grants и не подключать sandbox к приложению до решения пользователя по retention/deletion policy и назначению/отзыву прав. Следующий безопасный шаг — продолжить независимую разработку/проверку снабжения (М-29, план/факт расхода, складские документы) либо, после отдельных решений пользователя, проектировать production D3. D4 по-прежнему заблокирован документированным контрактом root GUID.
