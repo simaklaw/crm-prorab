@@ -1193,7 +1193,7 @@ def main():
                         height: el.getBoundingClientRect().height,
                         right: el.getBoundingClientRect().right
                     })),
-                    toolbarHintWidth: toolbar?.querySelector('.muted.small')?.getBoundingClientRect().width || 0,
+                    toolbarHintWidth: document.querySelector('.stock-guidance summary')?.getBoundingClientRect().width || 0,
                     main: main ? rect(main) : null,
                     actions: actions ? rect(actions) : null,
                     actionButtons: [...(actions?.querySelectorAll('.btn') || [])].map(el => ({
