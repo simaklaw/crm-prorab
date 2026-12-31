@@ -4588,5 +4588,85 @@ class V5Test(unittest.TestCase):
             {delivery_a_id: ("allocated", 100), delivery_b_id: ("allocated", 200)})
 
 
+    def test_freight_positive_value_weights_do_not_fall_back_for_zero_value_receipts(self):
+        suffix = str(time.time_ns())[-12:]
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": "Материал смешанных стоимостей фрахта " + suffix, "unit": "шт"})
+        self.assertEqual(st, 201, material)
+
+        st, created = self.owner.json("POST", "/api/purchase-requests", {
+            "request_id": "mixed-freight-values-" + suffix,
+            "need_by": "2027-02-01",
+            "comment": "Нулевой и положительные округлённые веса в одной доставке",
+            "items": [{"material_id": material["id"], "qty": "1.999"}]})
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line = created["request"]["lines"][0]
+
+        st, approved = self.owner.json(
+            "POST", f"/api/purchase-requests/{request_id}/decision",
+            {"action": "approve", "comment": "Согласовано"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json(
+            "PATCH", f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Смешанные стоимости",
+                "order_number": "MIXED-" + suffix,
+                "expected_delivery": "2027-02-02"})
+        self.assertEqual(st, 200, ordered)
+
+        receipts = []
+        for index, qty in enumerate(("0.499", "0.500", "1.000"), start=1):
+            st, received = self.owner.json(
+                "POST", f"/api/purchase-requests/{request_id}/receive", {
+                    "line_id": line["id"], "qty": qty, "price": "0.01",
+                    "request_id": f"mixed-freight-value-{index}-{suffix}",
+                    "delivery_ref": "MIXED-VALUES-TRUCK-" + suffix})
+            self.assertEqual(st, 201, received)
+            receipts.append(received)
+
+        st, listed = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, listed)
+        request = next(row for row in listed["requests"] if row["id"] == request_id)
+        self.assertEqual(len(request["deliveries"]), 1)
+        delivery = request["deliveries"][0]
+        self.assertEqual(delivery["receipt_count"], 3)
+
+        # The receipt line values round to [0, 1, 1] kopecks:
+        # (499 * 1 + 500) // 1000 = 0; the other two round to 1.
+        # Since total value weight is positive, quantity fallback must not apply.
+        st, allocated = self.owner.json(
+            "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
+            {"transport_cost": "0.04"})
+        self.assertEqual(st, 200, allocated)
+        allocations = allocated["allocations"]
+        self.assertEqual(
+            [row["receipt_id"] for row in allocations],
+            sorted(receipt["id"] for receipt in receipts))
+        self.assertEqual(
+            [row["transport_cost_kop"] for row in allocations], [0, 2, 2])
+        self.assertEqual(sum(row["transport_cost_kop"] for row in allocations), 4)
+
+        with sqlite3.connect(self.db) as db:
+            persisted = db.execute(
+                "SELECT receipt_id, transport_cost_kop FROM purchase_delivery_allocations "
+                "WHERE delivery_id=? ORDER BY receipt_id", (delivery["id"],)).fetchall()
+            freight_events = db.execute(
+                "SELECT cost_delta_kop FROM stock_cost_events "
+                "WHERE event_type='freight_adjustment' "
+                "AND source_type='purchase_delivery_allocation' "
+                "AND source_id IN (SELECT id FROM purchase_delivery_allocations WHERE delivery_id=?) "
+                "ORDER BY id", (delivery["id"],)).fetchall()
+            delivery_state = db.execute(
+                "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
+                (delivery["id"],)).fetchone()
+        self.assertEqual(
+            [(row[0], row[1]) for row in persisted],
+            [(receipt["id"], expected)
+             for receipt, expected in zip(receipts, (0, 2, 2))])
+        self.assertEqual([row[0] for row in freight_events], [0, 2, 2])
+        self.assertEqual(sum(row[0] for row in freight_events), 4)
+        self.assertEqual(delivery_state, ("allocated", 4))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
