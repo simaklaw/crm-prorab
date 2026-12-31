@@ -1128,5 +1128,72 @@ class StockTransferTests(unittest.TestCase):
 
 
 
+    def test_concurrent_reservation_and_issue_cannot_both_consume_free_stock(self):
+        moves_path = f"/api/projects/{self.source_id}/materials/{self.material_id}/moves"
+        reservation_path = (
+            f"/api/projects/{self.source_id}/materials/{self.material_id}/reservations"
+        )
+        barrier = threading.Barrier(2)
+
+        def reserve():
+            client = Client(self.base)
+            client.cookie = self.owner.cookie
+            barrier.wait(timeout=10)
+            return client.json("POST", reservation_path, {
+                "qty": "8", "request_id": "concurrent-reserve-a01",
+                "comment": "Резерв под запланированные работы",
+            })
+
+        def issue():
+            client = Client(self.base)
+            client.cookie = self.owner.cookie
+            barrier.wait(timeout=10)
+            return client.json("POST", moves_path, {
+                "move_type": "out", "qty": "7", "issued_to_user_id": 1,
+                "request_id": "concurrent-issue-rsv01",
+            })
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            reserve_future = pool.submit(reserve)
+            issue_future = pool.submit(issue)
+            reserve_result = reserve_future.result(timeout=30)
+            issue_result = issue_future.result(timeout=30)
+
+        self.assertEqual(sorted([reserve_result[0], issue_result[0]]), [201, 400])
+        material = next(
+            row for row in self.materials(self.source_id)
+            if row["id"] == self.material_id
+        )
+        with sqlite3.connect(self.db) as db:
+            reservation_count = db.execute(
+                "SELECT COUNT(*) FROM stock_reservations WHERE material_id=?",
+                (self.material_id,),
+            ).fetchone()[0]
+            issue_count = db.execute(
+                "SELECT COUNT(*) FROM stock_moves WHERE material_id=? AND move_type='out'",
+                (self.material_id,),
+            ).fetchone()[0]
+            issue_event_count = db.execute(
+                "SELECT COUNT(*) FROM stock_cost_events "
+                "WHERE material_id=? AND event_type='issue'",
+                (self.material_id,),
+            ).fetchone()[0]
+
+        if reserve_result[0] == 201:
+            self.assertEqual(reservation_count, 1)
+            self.assertEqual(issue_count, 0)
+            self.assertEqual(issue_event_count, 0)
+            self.assertEqual(material["balance_milli"], 10000)
+            self.assertEqual(material["reserved_milli"], 8000)
+            self.assertEqual(material["available_milli"], 2000)
+        else:
+            self.assertEqual(reservation_count, 0)
+            self.assertEqual(issue_count, 1)
+            self.assertEqual(issue_event_count, 1)
+            self.assertEqual(material["balance_milli"], 3000)
+            self.assertEqual(material["reserved_milli"], 0)
+            self.assertEqual(material["available_milli"], 3000)
+
+
 if __name__ == "__main__":
     unittest.main()
