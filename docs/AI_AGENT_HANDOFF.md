@@ -735,3 +735,55 @@ PR [#15](https://github.com/simakmuslim-source/crm-prorab/pull/15) squash-merged
 - не мержить самостоятельно и не трогать раздел 6 / D этап.
 
 На момент передачи серверный код не менялся в рамках этого задания. PR от Grok и его CI ещё не получены. Передача подготовлена как репозиторный brief; фактическое выполнение Grok требует открыть задание в его интерфейсе/агентском окружении.
+
+
+
+## 31. Конкурентное резервирование против межобъектного перемещения (31.12.2026)
+
+PR [#16](https://github.com/simakmuslim-source/crm-prorab/pull/16) squash-merged в `main`.
+
+- Merge commit: `d40639f2e1aa903d4a80da7f91bd9262fa68e312`.
+- PR CI: [run 52903786530](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52903786530) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Изменён только `tests/test_stock_transfers.py`; серверная логика не менялась.
+
+### Регрессионный сценарий
+
+Два независимых HTTP-клиента одновременно резервируют 8 единиц и перемещают 7 единиц из физического остатка 10. Успешна только одна операция. Проверяются активный резерв, баланс, доступное количество, число межобъектных перемещений и transfer-out cost events.
+
+**Граница гарантии:** тест проверяет параллельные HTTP-запросы в одном тестовом серверном процессе. Он не доказывает межпроцессную конкуренцию нескольких worker-процессов или нескольких серверов.
+
+
+## 32. Аудит частичных приёмок закупок и границы D3 (31.12.2026)
+
+### PR #17 — отчёт аудита частичных приёмок
+
+PR [#17](https://github.com/simakmuslim-source/crm-prorab/pull/17) squash-merged в `main`.
+
+- Merge commit: `5f61b66851a183a09172b528cf69bfc71f823965`.
+- PR CI: [run 52908505411](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52908505411) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Изменён только `docs/PARTIAL_PURCHASE_RECEIPTS_AUDIT_REPORT.md`. **Новый регрессионный тест в этом PR не добавлялся**, несмотря на первоначальное описание переданного результата; отчёт приведён в соответствие с фактическим diff.
+
+Отчёт фиксирует уже имеющееся покрытие:
+- интеграционная цепочка двух частичных приёмок 6 + 4, одной записи доставки, распределения транспортных расходов, складского остатка, резерва, выдачи, возврата и проверки отсутствия повторного складского списания через М-29;
+- отдельный тест округления стоимости каждого приходного движения;
+- отдельные тесты идемпотентности и конкуренции складских выдач, возвратов, резервов и перемещений.
+
+Отдельно обозначены пробелы, которые нельзя считать проверенными только по существующей цепочке: повтор `request_id` при неизменном/изменённом payload именно для приёмки закупки, конкурентное превышение заказанного количества несколькими приёмками, повтор распределения доставки с изменённой суммой и дополнительные отрицательные сценарии. Следующий шаг — добавить самостоятельные регрессионные тесты на эти границы после изучения реальных обработчиков `receive_purchase_line` и `allocate_purchase_delivery`; production-дефект пока не установлен.
+
+### PR #18 — документирование D3 MVP shell
+
+PR [#18](https://github.com/simakmuslim-source/crm-prorab/pull/18) squash-merged в `main`.
+
+- Merge commit: `79cf196afa352b3aaf25a197396a90ee10500f5a`.
+- PR CI: [run 52908508149](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52908508149) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Изменены только `docs/SECTION_6_D3_MVP_SHELL.md` и `docs/SECTION_6_D0_DECISION_RECORD.md`.
+
+**Граница безопасности:** D3 остаётся изолированной тестовой оболочкой. Production intake, HTTP/UI, BLOB read/download, grant tables и production records не включены; issuer отсутствует, обход grant через owner/foreman запрещён. Не открывать production read/upload до утверждения retention, deletion exceptions и полноценной модели grant/revoke. D4 остаётся заблокирован документированным GUID-контрактом. Не смешивать М-11 (snapshot выдачи/требования) и М-29 (фактический расход).
+
+### Post-merge CI
+
+На момент записи push-triggered Actions для merge-коммитов запущены, но ещё не завершились:
+- PR #18 merge: runs [52909073612](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073612) и [52909073683](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073683).
+- PR #17 merge: runs [52909081144](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909081144) и [52909081205](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909081205).
+
+Не считать PR CI эквивалентом post-merge CI; после завершения проверить все job и обновить handoff, если итог отличается.
