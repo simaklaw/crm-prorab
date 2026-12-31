@@ -1,11 +1,11 @@
 # Передача разработки CRM другому ИИ-агенту
 
 Дата среза: 31.12.2026
-Репозиторий: https://github.com/simakmuslim-source/crm-prorab  
-Ветка: `main`  
-Последний завершённый функциональный инкремент: PR #31 — атомарный rollback фрахта при нескольких приёмках, merge `a17e88d1940c79563c275b259405b41c4e4e63d1`; post-merge CI [52923296114](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923296114) — 4/4 success. Последующий UI-инкремент складской вкладки на `main` (`static/app.js`, `static/style.css`, `tests/browser_check.py`) завершён коммитом `f006d2d4a18042473ed6671f424e936663170dc2`; CI [52924111994](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52924111994) — 4/4 success (Python 3.11/3.12/3.13 и Browser E2E). Следующий UI-инкремент — отдельные визуальные показатели физического остатка, резерва и свободного остатка в карточках материалов: коммит `3884e12bbcfd47de21d83f1ef4cf85fda81a2129`; CI [52925470576](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52925470576) — 4/4 success.
+Репозиторий: https://github.com/simaklaw/crm-prorab
+Ветка: `main`
+Последний завершённый функциональный инкремент: PR #31 — атомарный rollback фрахта при нескольких приёмках, merge `a17e88d1940c79563c275b259405b41c4e4e63d1`; post-merge CI [52923296114](https://github.com/simaklaw/crm-prorab/actions/runs/52923296114) — 4/4 success. Последующий UI-инкремент складской вкладки на `main` (`static/app.js`, `static/style.css`, `tests/browser_check.py`) завершён коммитом `f006d2d4a18042473ed6671f424e936663170dc2`; CI [52924111994](https://github.com/simaklaw/crm-prorab/actions/runs/52924111994) — 4/4 success (Python 3.11/3.12/3.13 и Browser E2E). Следующий UI-инкремент — отдельные визуальные показатели физического остатка, резерва и свободного остатка в карточках материалов: коммит `3884e12bbcfd47de21d83f1ef4cf85fda81a2129`; CI [52925470576](https://github.com/simaklaw/crm-prorab/actions/runs/52925470576) — 4/4 success.
 
-В предыдущем инкременте `b9715c48a471bdfc7d58bd495d479bf1ee5704df` завершена необязательная связь раздела 3 с карточкой представителя. CI [52713450764](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450764) и Pages [52713450691](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450691) прошли успешно. Более ранний коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` добавил миграцию 16 и также проходил CI/Pages. В предыдущих запусках встречались не блокирующие предупреждения о переводе actions с Node.js 20 на Node.js 24.
+В предыдущем инкременте `b9715c48a471bdfc7d58bd495d479bf1ee5704df` завершена необязательная связь раздела 3 с карточкой представителя. CI [52713450764](https://github.com/simaklaw/crm-prorab/actions/runs/52713450764) и Pages [52713450691](https://github.com/simaklaw/crm-prorab/actions/runs/52713450691) прошли успешно. Более ранний коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` добавил миграцию 16 и также проходил CI/Pages. В предыдущих запусках встречались не блокирующие предупреждения о переводе actions с Node.js 20 на Node.js 24.
 
 Документ предназначен для передачи проекта следующему ИИ-разработчику. Это не просто описание продукта: ниже зафиксированы текущая архитектура, уже реализованные функции, проверенное состояние, финансовые и юридические ограничения, открытые задачи и рекомендуемый порядок продолжения.
 
@@ -36,7 +36,7 @@
 
 Последняя проверенная функциональная база на `main` — `54d3c0cd11e99681d8c7bdb40c073120b2c0912b`. Она включает миграцию 17 с постоянным внутренним UUIDv4 карточки АОСР/АООК и первый ограниченный срез Section 5: отдельные заявленные внешние GUID участников с источником/статусом и неизменяемый per-signer snapshot новых записей. Дополнительная схема БД не требуется; поля хранятся в существующем `participants_json`.
 
-CI для `54d3c0c`: [52728463705](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463705) — success по четырём jobs: Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52728463660](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52728463660) — success. Локальные проверки: полный unittest — 218 OK (2 skipped), Browser E2E — 190 PASS, Python compile, `node --check static/app.js` и `git diff --check` — PASS. Неблокирующее предупреждение Actions: `actions/checkout@v4` и `actions/setup-python@v5` переводятся с Node.js 20 на 24.
+CI для `54d3c0c`: [52728463705](https://github.com/simaklaw/crm-prorab/actions/runs/52728463705) — success по четырём jobs: Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52728463660](https://github.com/simaklaw/crm-prorab/actions/runs/52728463660) — success. Локальные проверки: полный unittest — 218 OK (2 skipped), Browser E2E — 190 PASS, Python compile, `node --check static/app.js` и `git diff --check` — PASS. Неблокирующее предупреждение Actions: `actions/checkout@v4` и `actions/setup-python@v5` переводятся с Node.js 20 на 24.
 
 В предыдущих коммитах были промежуточные CI failures. Они исправлены последующими изменениями. Ориентироваться на HEAD и актуальный run, а не объявлять старые ошибки текущими.
 
@@ -279,7 +279,7 @@ UI:
 Рекомендуемый порядок — короткими завершёнными этапами.
 
 ### P0. Проверить и зафиксировать передачу
-- Проверено: функциональный инкремент `03c7b61` и E2E-исправление `04994d6`; полный CI run [52692119469](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52692119469) успешен на Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52691577262](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52691577262) успешен; URL отвечает HTTP 200.
+- Проверено: функциональный инкремент `03c7b61` и E2E-исправление `04994d6`; полный CI run [52692119469](https://github.com/simaklaw/crm-prorab/actions/runs/52692119469) успешен на Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52691577262](https://github.com/simaklaw/crm-prorab/actions/runs/52691577262) успешен; URL отвечает HTTP 200.
 - Прочитать этот handoff и три документа: `GENERAL_WORK_JOURNAL_SPEC.md`, `EXECUTIVE_DOCUMENTATION_SPEC.md`, `TOOLING_SELECTION_AND_ROADMAP.md`.
 
 ### P1. Аналитическая карта XSD → CRM — выполнено
@@ -295,7 +295,7 @@ UI:
 - Связать раздел 5 с конкретным существующим executive document ID (АОСР/АООК), а не только свободным названием/номером/подписантами. **Сделано в 4d01658:** обязательная связь с документом того же объекта, сверка номера/даты, snapshot в записи; свободный текст отклоняется.
 - Проработать хранение оригинала подписанного файла, hash, version и ссылку на документ. Не принимать черновик DOCX за подписанный акт. **Сделано в 5c8ef0a:** раздел 5 требует приложение подписанного оригинала из карточки связанного документа; сервер проверяет принадлежность файла тому же документу/компании/объекту и сохраняет в записи snapshot с SHA-256, именем, размером и временем загрузки. Подтверждение пользователя о подписании по-прежнему не является криптографической проверкой подписи или полномочий.
 - Полный набор полей раздела 3 по форме. **Сделано в b0cbadf:** обязательные условия, описание работ, место, методы, ФИО и должность представителя подрядчика; материалы и испытания/опробования — необязательные поля по применимости. Сопоставление с WorkInfo.xsd отражено в карте; модель всё ещё не содержит всех структур/идентификаторов и доказательств, необходимых для XML.
-- Необязательная связь раздела 3 с карточкой заявленного представителя подрядчика и неизменяемый snapshot в payload. **Сделано в `b9715c4`:** проверка карточки того же журнала/объекта и стороны, автозаполнение ФИО/должности, свободный ввод без связи сохранён; интеграционные проверки и Browser E2E зелёные в CI [52713450764](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52713450764). Статус `declared_not_verified` неизменён; карточка и приложенный файл не подтверждают полномочия, подлинность, МЧД, НРС или подпись и не переводят CRM в XML-режим.
+- Необязательная связь раздела 3 с карточкой заявленного представителя подрядчика и неизменяемый snapshot в payload. **Сделано в `b9715c4`:** проверка карточки того же журнала/объекта и стороны, автозаполнение ФИО/должности, свободный ввод без связи сохранён; интеграционные проверки и Browser E2E зелёные в CI [52713450764](https://github.com/simaklaw/crm-prorab/actions/runs/52713450764). Статус `declared_not_verified` неизменён; карточка и приложенный файл не подтверждают полномочия, подлинность, МЧД, НРС или подпись и не переводят CRM в XML-режим.
 - Сверка подписантов раздела 5 с карточкой связанного АОСР/АООК. **Сделано в `6b6319f`:** сервер отклоняет расхождение строки должностей/ФИО с `participants_json`; payload сохраняет одинаковые исходную строку и snapshot. Это контроль согласованности CRM, не подтверждение факта подписания, полномочий или XML-полей GUID/`signatureIsPresent`.
 - Закрытие журнала и дата фактического окончания. **Сделано в 4d01658** (owner-only, необратимо для записей и титула). Переход в хранение/архив по правилам приказа — открытым остаётся только для электронного XML-режима.
 - Стабильные UUID журнала и записей; раздельное хранение внешних `permanentObjectId` и `permanentObjectUUID` с источниками, историей и owner-only обновлением. **Сделано в `03c7b61` (миграция 14).** Формат и уникальность внутри компании проверяются, но CRM не подтверждает внешний источник или полномочия; XML-идентичность отдельных документов и участников ещё не реализована.
@@ -356,7 +356,7 @@ UI:
 
 Скопируйте следующий текст новому агенту как рабочую инструкцию:
 
-> Ты продолжаешь разработку существующей строительной CRM в публичном репозитории https://github.com/simakmuslim-source/crm-prorab. Сначала прочитай `docs/AI_AGENT_HANDOFF.md`, затем проверь актуальный `main` и GitHub Actions. Не считай описанный SHA последним, если репозиторий уже изменился.
+> Ты продолжаешь разработку существующей строительной CRM в публичном репозитории https://github.com/simaklaw/crm-prorab. Сначала прочитай `docs/AI_AGENT_HANDOFF.md`, затем проверь актуальный `main` и GitHub Actions. Не считай описанный SHA последним, если репозиторий уже изменился.
 >
 > Работай как senior full-stack engineer с компетенцией в российской строительной исполнительной документации. Не пересоздавай проект и не переписывай существующие модули без причины. Пользователь работает с Android и не может запускать локальные команды; все изменения делай через GitHub connector. По возможности коммить непосредственно в `main`, не создавай лишние PR.
 >
@@ -396,7 +396,7 @@ UI:
 
 Перед этой работой актуальный `main` был на `66b114a` (`feat(journal): record declared representatives`); CI для него был зелёным в run `52700698850`. После карточек заявленных представителей выполнена следующая небольшая часть: миграция 16 добавляет необязательную привязку уже загруженного документа того же объекта как предоставленного файла основания полномочий. CRM сохраняет snapshot имени, MIME-типа, размера, времени загрузки и SHA-256, файл отдельно удалить нельзя, а карточка и печатная форма показывают его как непроверенное доказательство. Новый статус «проверено» не вводится; право owner/foreman, разделы 4/6 и электронный XML режим не расширяются.
 
-Проверено локально после изменений: `python -B -m unittest discover -s tests -p 'test_*.py' -v` — 217 тестов OK, 2 ожидаемо пропущены; `python -B tests/browser_check.py` — 183 проверки PASS; `node --check static/app.js` и Python compile — PASS. Коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` отправлен в `main`; GitHub Actions run [52703964622](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52703964622) завершился success по всем четырём jobs: Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52703964684](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52703964684) также success. Единственные предупреждения — переход actions с Node.js 20 на принудительный Node.js 24; jobs успешны.
+Проверено локально после изменений: `python -B -m unittest discover -s tests -p 'test_*.py' -v` — 217 тестов OK, 2 ожидаемо пропущены; `python -B tests/browser_check.py` — 183 проверки PASS; `node --check static/app.js` и Python compile — PASS. Коммит `66a8760231ae3483932c9155abcca3dad6dcaaa3` отправлен в `main`; GitHub Actions run [52703964622](https://github.com/simaklaw/crm-prorab/actions/runs/52703964622) завершился success по всем четырём jobs: Python 3.11/3.12/3.13 и Browser E2E. Pages deploy [52703964684](https://github.com/simaklaw/crm-prorab/actions/runs/52703964684) также success. Единственные предупреждения — переход actions с Node.js 20 на принудительный Node.js 24; jobs успешны.
 
 Ограничения остаются: файл — предоставленное содержимое, а не проверка подлинности/достаточности документа, доверенности, МЧД, НРС, подписи или полномочий. Открыты другие GUID C13.4, междокументные ссылки, подтверждаемая модель полномочий, отдельные модели разделов 4/6, XML-сериализатор, XSD-валидация, подписи, регистрация и архивирование. Production XML не создаётся.
 
@@ -416,7 +416,7 @@ UI:
 
 Ограничения XSD и сериализации, обязательные положительные/отрицательные/golden проверки и подробные этапы A–G связывания разделов 4, 5 и 6 записаны в [`docs/GENERAL_WORK_JOURNAL_C13_4_SECTIONS_4_5_6_PLAN.md`](./GENERAL_WORK_JOURNAL_C13_4_SECTIONS_4_5_6_PLAN.md). В частности, Section 4 требует структурированные события и `xs:choice`, Section 5 — структурированных подписантов с отдельным `personId` GUID и `signatureIsPresent`, Section 6 — ссылки на реально полученные записи надзора. XSD не доказывает разрешимость ссылок, полномочия, истинность фактов или действительность XMLDSig. До реализации типизированных источников, полномочий, graph validation, безопасного namespace-aware сериализатора и проверки полного пакета production XML не создаётся; CRM остаётся рабочим реестром/бумажной заготовкой.
 
-Проверки для `dbdf809`: полный unittest — 218 OK, 2 skipped; Browser E2E — 186 PASS; `py_compile`, `node --check static/app.js`, `git diff --check` — PASS. GitHub CI [52720866284](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52720866284) и Pages deploy [52720866093](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52720866093) — success. Не блокирующее предупреждение CI: `actions/checkout@v4` и `actions/setup-python@v5` переводятся runner-ом с Node.js 20 на 24.
+Проверки для `dbdf809`: полный unittest — 218 OK, 2 skipped; Browser E2E — 186 PASS; `py_compile`, `node --check static/app.js`, `git diff --check` — PASS. GitHub CI [52720866284](https://github.com/simaklaw/crm-prorab/actions/runs/52720866284) и Pages deploy [52720866093](https://github.com/simaklaw/crm-prorab/actions/runs/52720866093) — success. Не блокирующее предупреждение CI: `actions/checkout@v4` и `actions/setup-python@v5` переводятся runner-ом с Node.js 20 на 24.
 
 Следующий рекомендуемый срез — спроектировать структурированный snapshot каждого подписанта раздела 5 и внешний person GUID с явным источником/статусом проверки; не выводить GUID и факт подписи из CRM UUID, строки участников, checkbox или SHA-256. Затем двигаться по плану: подтверждённая модель полномочий и события Section 4, контролируемый intake фактически полученных записей Section 6, общий typed resolver графа ссылок и только после этого отдельный безопасный XML/XSD pipeline.
 
@@ -426,7 +426,7 @@ UI:
 
 Это только атрибутированное к аккаунту CRM ручное заявление. Не подтверждаются личность или полномочия подписантов, действительность подписи или юридическая равнозначность; OTP, SMS/email, `signatureIsPresent`, XMLDSig и production XML не добавлялись. Существующее `confirmed_signed` не становится полем подписи. Перед разработкой OTP нужны отдельный выбранный адресат/сценарий, подтверждённый канал доставки, TTL, rate limits и правила хранения/проверки кодов, восстановления, аудита и правового использования; без них отправка OTP остаётся выключенной.
 
-Спецификация обновлена в `docs/GENERAL_WORK_JOURNAL_SPEC.md` §20 и `docs/INTEGRATION_ROADMAP.md` §1. Набор тестов расширен на подмену клиентом provenance, связанность с UUID/редакцией/SHA, неизменяемость события, идемпотентность и отображение в Browser E2E. Локальная проверка: полный unittest — 231 тест OK, 2 skipped; Browser E2E — 215 PASS; `py_compile`, `node --check` и `git diff --check` — PASS. Коммит функциональности: `be344aaa132c06539937e877aae12a8f9e088598`; GitHub CI [52748968636](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52748968636) — success по Python 3.11/3.12/3.13 и Browser E2E; Pages [52748968701](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52748968701) — success. В Actions отмечено предупреждение о принудительном переходе ряда actions с Node.js 20 на 24.
+Спецификация обновлена в `docs/GENERAL_WORK_JOURNAL_SPEC.md` §20 и `docs/INTEGRATION_ROADMAP.md` §1. Набор тестов расширен на подмену клиентом provenance, связанность с UUID/редакцией/SHA, неизменяемость события, идемпотентность и отображение в Browser E2E. Локальная проверка: полный unittest — 231 тест OK, 2 skipped; Browser E2E — 215 PASS; `py_compile`, `node --check` и `git diff --check` — PASS. Коммит функциональности: `be344aaa132c06539937e877aae12a8f9e088598`; GitHub CI [52748968636](https://github.com/simaklaw/crm-prorab/actions/runs/52748968636) — success по Python 3.11/3.12/3.13 и Browser E2E; Pages [52748968701](https://github.com/simaklaw/crm-prorab/actions/runs/52748968701) — success. В Actions отмечено предупреждение о принудительном переходе ряда actions с Node.js 20 на 24.
 
 ## 16. Section 6 D2 — безопасная локальная XSD-проверка `gsn35` (31.12.2026)
 
@@ -436,14 +436,14 @@ UI:
 
 D1 migration 18 не менялась. Не добавлены upload/download API, экран, чтение BLOB из `section6_imports`, назначение прав, записи аудита или создание Section 6-ссылки. Intake остаётся выключенным до утверждения хранения/исключительного удаления и процесса назначения `section6_import`; D4 остаётся заблокированным до документированного контракта GUID. Production XML не создавался, реальные файлы не принимались.
 
-Локальная проверка для коммита `88e5966`: полный unittest — 252 теста OK, 2 ожидаемо skipped (Whisper/ffmpeg); Browser E2E — 224 PASS; D2 suite — 9 PASS, включая XXE/DTD/XInclude и HTTP recorder без единого запроса; CLI positive/negative smoke, manifest/XSD compilation (16 файлов/14 схем/10 entrypoints), Python compile, `node --check static/app.js` и `git diff --check` — PASS. GitHub CI [52882608630](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52882608630) — success для Python 3.11/3.12/3.13 и Browser E2E; GitHub Pages [52882608585](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52882608585) — success. Осталось стандартное не блокирующее предупреждение runner-а о переводе используемых actions с Node.js 20 на 24.
+Локальная проверка для коммита `88e5966`: полный unittest — 252 теста OK, 2 ожидаемо skipped (Whisper/ffmpeg); Browser E2E — 224 PASS; D2 suite — 9 PASS, включая XXE/DTD/XInclude и HTTP recorder без единого запроса; CLI positive/negative smoke, manifest/XSD compilation (16 файлов/14 схем/10 entrypoints), Python compile, `node --check static/app.js` и `git diff --check` — PASS. GitHub CI [52882608630](https://github.com/simaklaw/crm-prorab/actions/runs/52882608630) — success для Python 3.11/3.12/3.13 и Browser E2E; GitHub Pages [52882608585](https://github.com/simaklaw/crm-prorab/actions/runs/52882608585) — success. Осталось стандартное не блокирующее предупреждение runner-а о переводе используемых actions с Node.js 20 на 24.
 
 Оставшиеся условия: не включать реальный intake до решения по сроку хранения, исключениям удаления и явному назначению доступа; не создавать Section 6 записи и не выводить/разрешать GUID до документированного контракта; не трактовать XSD-valid как проверку источника, полномочий или подписи. Следующий этап — только после получения этих недостающих решений/контракта, а не автоматическое включение upload.
 
 
 ## 17. Передача следующему ИИ-агенту: следующий плановый этап D3 (31.12.2026)
 
-D2 реализован в `88e5966fc8f5362036130153479d8abdf5eb1a6b`; handoff-коммит `990a81088b4b39dc1fc67683a5fc8fe1ae643c88` прошёл CI и Pages. Восстановительный docs-коммит `24c839df4e50de01ea986d141f455043a2cd053a` также прошёл полный CI (Python 3.11/3.12/3.13 и Browser E2E) [run 52885464879](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52885464879) и Pages [run 52885464849](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52885464849). Код приложения не менялся в восстановительном коммите. Следующий этап по черновой последовательности D — D3, read-only просмотр импортированного оригинала, provenance, технических статусов и ошибок. Перед работой следующий агент обязан проверить актуальный `main` и GitHub Actions.
+D2 реализован в `88e5966fc8f5362036130153479d8abdf5eb1a6b`; handoff-коммит `990a81088b4b39dc1fc67683a5fc8fe1ae643c88` прошёл CI и Pages. Восстановительный docs-коммит `24c839df4e50de01ea986d141f455043a2cd053a` также прошёл полный CI (Python 3.11/3.12/3.13 и Browser E2E) [run 52885464879](https://github.com/simaklaw/crm-prorab/actions/runs/52885464879) и Pages [run 52885464849](https://github.com/simaklaw/crm-prorab/actions/runs/52885464849). Код приложения не менялся в восстановительном коммите. Следующий этап по черновой последовательности D — D3, read-only просмотр импортированного оригинала, provenance, технических статусов и ошибок. Перед работой следующий агент обязан проверить актуальный `main` и GitHub Actions.
 
 **D3 пока не реализовывать и не открывать read endpoint/UI.** D0 оставляет открытыми срок хранения оригиналов, исключительную процедуру удаления, владельца политики, способ назначения/отзыва `section6_import` и первых пользователей. Эти вопросы влияют на то, кто сможет увидеть или скачать официальный документ; существующий D1 BLOB store не является разрешением на его чтение. Нельзя заменить неизвестный процесс правилом «owner видит всё», доступом для foreman либо скрытым SQL/HTTP обходом. Фактических импортов пока нет; upload/download API и grant-модель не существуют.
 
@@ -456,12 +456,12 @@ D2 реализован в `88e5966fc8f5362036130153479d8abdf5eb1a6b`; handoff-�
 5. Покрыть тестами отсутствие grant, отзыв grant, чужую компанию/объект/журнал, закрытый журнал/архивный объект, обход прямого URL, корректность provenance/ошибок и отсутствие ложных утверждений о подписи/источнике. Затем полный unittest, Browser E2E и весь CI.
 6. D4 не начинать, пока не появится документированный контракт `stateSupervisionRecordsIdsList` ↔ конкретное поле `gsn35`. Не выводить root GUID из `journalRecordID`, `/gsn35/uuid` или PK/UUID CRM. Production XML не создавать.
 
-**Готовый контекст передачи:** «Продолжи CRM в существующем репозитории `simakmuslim-source/crm-prorab`; обязательно прочитай `docs/AI_AGENT_HANDOFF.md` и проверь актуальный `main`. D1 migration 18 и D2 offline `gsn35` validator реализованы; D2 CI/Pages прошли для handoff-коммита `990a81088b4b39dc1fc67683a5fc8fe1ae643c88`. Следующий плановый этап — D3 read-only просмотр, но до разработки интерфейса/API сначала получи и зафиксируй решения пользователя по retention/deletion policy и явному grant/revoke процессу. До этого не добавляй доступ к BLOB, upload/download API, grants или UI. D4 заблокирован контрактом GUID. Сохраняй D0: не создавай XML/подписи за инспектора, не принимай реальные файлы и не интерпретируй XSD/hash как подтверждение источника, полномочий или подписи. После разрешённой реализации — тесты и полный CI, обнови handoff фактическим SHA и run links».
+**Готовый контекст передачи:** «Продолжи CRM в существующем репозитории `simaklaw/crm-prorab`; обязательно прочитай `docs/AI_AGENT_HANDOFF.md` и проверь актуальный `main`. D1 migration 18 и D2 offline `gsn35` validator реализованы; D2 CI/Pages прошли для handoff-коммита `990a81088b4b39dc1fc67683a5fc8fe1ae643c88`. Следующий плановый этап — D3 read-only просмотр, но до разработки интерфейса/API сначала получи и зафиксируй решения пользователя по retention/deletion policy и явному grant/revoke процессу. До этого не добавляй доступ к BLOB, upload/download API, grants или UI. D4 заблокирован контрактом GUID. Сохраняй D0: не создавай XML/подписи за инспектора, не принимай реальные файлы и не интерпретируй XSD/hash как подтверждение источника, полномочий или подписи. После разрешённой реализации — тесты и полный CI, обнови handoff фактическим SHA и run links».
 
 
 ## 18. Section 6 D3 — изолированный тестовый sandbox (31.12.2026)
 
-По прямому разрешению пользователя создан **только тестовый D3 Sandbox**, не production read path. PR [#5](https://github.com/simakmuslim-source/crm-prorab/pull/5) объединён squash в `main`; merge commit: `6496f9230b3ad66c4a496df80ae09169ea3f0479`. CI run [52888068330](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52888068330) завершился success: browser-e2e и unit/API matrix Python 3.11, 3.12, 3.13 — все jobs success.
+По прямому разрешению пользователя создан **только тестовый D3 Sandbox**, не production read path. PR [#5](https://github.com/simaklaw/crm-prorab/pull/5) объединён squash в `main`; merge commit: `6496f9230b3ad66c4a496df80ae09169ea3f0479`. CI run [52888068330](https://github.com/simaklaw/crm-prorab/actions/runs/52888068330) завершился success: browser-e2e и unit/API matrix Python 3.11, 3.12, 3.13 — все jobs success.
 
 Добавлены:
 - `tests/section6_d3_sandbox.py` — чистая in-memory модель точечных grants;
@@ -503,10 +503,10 @@ Sandbox проверяет default-deny, точный company/project/journal sc
 
 ## 20. Снабжение — сквозной цикл резервирования, выдачи и возврата (31.12.2026)
 
-В PR [#6](https://github.com/simakmuslim-source/crm-prorab/pull/6) завершена сквозная проверка складского резервирования; PR squash-merged в `main`.
+В PR [#6](https://github.com/simaklaw/crm-prorab/pull/6) завершена сквозная проверка складского резервирования; PR squash-merged в `main`.
 
 - Merge commit: `6e6302e688fb8e444996f665c54cae4b82a2fd37`.
-- Финальный GitHub CI перед merge: [run 52890403739](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52890403739) — success для Python 3.11, 3.12, 3.13 и Browser E2E. Повторный CI merge-коммита `6e6302e` — [run 52890742766](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52890742766), также success. После обновления handoff CI `52890881686` и публикация Pages `52890768196` завершились success.
+- Финальный GitHub CI перед merge: [run 52890403739](https://github.com/simaklaw/crm-prorab/actions/runs/52890403739) — success для Python 3.11, 3.12, 3.13 и Browser E2E. Повторный CI merge-коммита `6e6302e` — [run 52890742766](https://github.com/simaklaw/crm-prorab/actions/runs/52890742766), также success. После обновления handoff CI `52890881686` и публикация Pages `52890768196` завершились success.
 - Изменены `tests/test_v5.py`, `tests/browser_check.py`, `static/app.js`; production server-side stock algorithms and schema не изменялись.
 
 ### Регрессионное покрытие
@@ -529,10 +529,10 @@ Sandbox проверяет default-deny, точный company/project/journal sc
 
 ## 21. Сквозная цепочка закупка → склад → выдача → фактический расход → М-29 (31.12.2026)
 
-PR [#7](https://github.com/simakmuslim-source/crm-prorab/pull/7) добавил единый интеграционный регрессионный тест и squash-merged в `main`.
+PR [#7](https://github.com/simaklaw/crm-prorab/pull/7) добавил единый интеграционный регрессионный тест и squash-merged в `main`.
 
 - Merge commit: `23134229ee50e473ed5442f4d3c089188a2285c8`.
-- PR CI: [run 52890925178](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52890925178) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52890925178](https://github.com/simaklaw/crm-prorab/actions/runs/52890925178) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_v5.py`; серверная логика, схема данных и интерфейс не менялись.
 
 Добавлен `test_purchase_receipt_reservation_return_and_m29_actual_usage_chain`. В одном сценарии проверяется:
@@ -550,10 +550,10 @@ PR [#7](https://github.com/simakmuslim-source/crm-prorab/pull/7) добавил 
 
 ## 22. Интерфейс снабжения — точное разграничение выдачи и фактического расхода (31.12.2026)
 
-PR [#8](https://github.com/simakmuslim-source/crm-prorab/pull/8) squash-merged в `main`.
+PR [#8](https://github.com/simaklaw/crm-prorab/pull/8) squash-merged в `main`.
 
 - Merge commit: `c2b4b5dfe8e9539257223032bfe9148ea9a247f7`.
-- Полный PR CI: [run 52891539856](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52891539856) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Полный PR CI: [run 52891539856](https://github.com/simaklaw/crm-prorab/actions/runs/52891539856) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменены `static/app.js` и `tests/browser_check.py`; серверная логика, БД и финансовые/складские расчёты не менялись.
 
 ### Изменения интерфейса
@@ -570,11 +570,11 @@ Browser E2E проверяет подпись кнопки «Выдать», н�
 
 ## 23. Мобильный интерфейс склада — touch-targets и browser E2E (31.12.2026)
 
-PR [#9](https://github.com/simakmuslim-source/crm-prorab/pull/9) squash-merged в `main`.
+PR [#9](https://github.com/simaklaw/crm-prorab/pull/9) squash-merged в `main`.
 
 - Merge commit: `5622a09dcfc75c3c5b06172cda275d7468298768`.
-- PR CI: [run 52895590970](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52895590970) — Python 3.11, 3.12, 3.13 и Browser E2E success.
-- Push CI той же ветки: [run 52895574684](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52895574684) — все четыре job success.
+- PR CI: [run 52895590970](https://github.com/simaklaw/crm-prorab/actions/runs/52895590970) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Push CI той же ветки: [run 52895574684](https://github.com/simaklaw/crm-prorab/actions/runs/52895574684) — все четыре job success.
 - Изменены `static/app.js`, `static/style.css`, `tests/browser_check.py`; серверная логика, БД и расчёты не менялись.
 
 ### Изменения интерфейса и проверки
@@ -590,11 +590,11 @@ PR [#9](https://github.com/simakmuslim-source/crm-prorab/pull/9) squash-merged �
 
 ## 24. Идемпотентность повторной приёмки межобъектного перемещения (31.12.2026)
 
-PR [#10](https://github.com/simakmuslim-source/crm-prorab/pull/10) squash-merged в `main`.
+PR [#10](https://github.com/simaklaw/crm-prorab/pull/10) squash-merged в `main`.
 
 - Merge commit: `2b0dbc7cbd3d65063bab297a935453b1f9a70f83`.
-- PR CI: [run 52898311964](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52898311964) — Python 3.11, 3.12, 3.13 и Browser E2E success.
-- Push CI той же ревизии: [run 52898316143](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52898316143) — все четыре job success.
+- PR CI: [run 52898311964](https://github.com/simaklaw/crm-prorab/actions/runs/52898311964) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Push CI той же ревизии: [run 52898316143](https://github.com/simaklaw/crm-prorab/actions/runs/52898316143) — все четыре job success.
 - Изменены `server.py`, `tests/test_v5.py`, `tests/test_stock_transfers.py`.
 
 ### Изменение контракта API
@@ -614,10 +614,10 @@ PR [#10](https://github.com/simakmuslim-source/crm-prorab/pull/10) squash-merged
 
 ## 25. Идемпотентность повторной отправки после архивации объектов (31.12.2026)
 
-PR [#11](https://github.com/simakmuslim-source/crm-prorab/pull/11) squash-merged в `main`.
+PR [#11](https://github.com/simaklaw/crm-prorab/pull/11) squash-merged в `main`.
 
 - Merge commit: `f6dc92da7dab6de8e547e5549815f5a506b2071d`.
-- PR CI: [run 52899157713](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52899157713) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52899157713](https://github.com/simaklaw/crm-prorab/actions/runs/52899157713) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменены `server.py` и `tests/test_stock_transfers.py`.
 
 ### Контракт повторной отправки
@@ -635,11 +635,11 @@ PR [#11](https://github.com/simakmuslim-source/crm-prorab/pull/11) squash-merged
 
 ## 26. Защита активных резервов при межобъектном перемещении (31.12.2026)
 
-PR [#12](https://github.com/simakmuslim-source/crm-prorab/pull/12) squash-merged в `main`.
+PR [#12](https://github.com/simaklaw/crm-prorab/pull/12) squash-merged в `main`.
 
 - Merge commit: `f4e38f846f0d2e31bfda2b80c1a9175d2fd1d1c7`.
-- PR CI: [run 52900183197](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52900183197) — Python 3.11, 3.12, 3.13 и Browser E2E success.
-- Push CI ветки PR: [run 52900178856](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52900178856) — все четыре job success.
+- PR CI: [run 52900183197](https://github.com/simaklaw/crm-prorab/actions/runs/52900183197) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Push CI ветки PR: [run 52900178856](https://github.com/simaklaw/crm-prorab/actions/runs/52900178856) — все четыре job success.
 - Изменён только `tests/test_stock_transfers.py`; серверная логика не менялась.
 
 ### Регрессионный сценарий
@@ -661,10 +661,10 @@ PR [#12](https://github.com/simakmuslim-source/crm-prorab/pull/12) squash-merged
 
 ## 27. Идемпотентность и ограничения возвратов складской выдачи (31.12.2026)
 
-PR [#13](https://github.com/simakmuslim-source/crm-prorab/pull/13) squash-merged в `main`.
+PR [#13](https://github.com/simaklaw/crm-prorab/pull/13) squash-merged в `main`.
 
 - Merge commit: `222e92b5bbf0ebe9452a220e3124e95cf7ace22a`.
-- CI: [run 52901213791](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52901213791) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- CI: [run 52901213791](https://github.com/simaklaw/crm-prorab/actions/runs/52901213791) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_stock_transfers.py`; серверная логика не менялась.
 
 ### Регрессионный сценарий возврата
@@ -683,10 +683,10 @@ PR [#13](https://github.com/simakmuslim-source/crm-prorab/pull/13) squash-merged
 
 ## 28. Конкурентные HTTP-операции выдачи и возврата (31.12.2026)
 
-PR [#14](https://github.com/simakmuslim-source/crm-prorab/pull/14) squash-merged в `main`.
+PR [#14](https://github.com/simaklaw/crm-prorab/pull/14) squash-merged в `main`.
 
 - Merge commit: `ae01c9d418d82ff66f254df024ddce84e979dfc8`.
-- PR CI: [run 52901841956](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52901841956) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52901841956](https://github.com/simaklaw/crm-prorab/actions/runs/52901841956) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_stock_transfers.py`; серверная логика не менялась.
 
 ### Регрессионный сценарий
@@ -708,11 +708,11 @@ PR [#14](https://github.com/simakmuslim-source/crm-prorab/pull/14) squash-merged
 
 ## 29. Конкурентное резервирование против выдачи (31.12.2026)
 
-PR [#15](https://github.com/simakmuslim-source/crm-prorab/pull/15) squash-merged в `main`.
+PR [#15](https://github.com/simaklaw/crm-prorab/pull/15) squash-merged в `main`.
 
 - Merge commit: `f48cd5c6752c932aa17052fbf3801d30872c7bb9`.
-- PR CI: [run 52902296443](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52902296443) — Python 3.11, 3.12, 3.13 и Browser E2E success.
-- Post-merge CI: [run 52903722277](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52903722277) — запущен после merge; итог проверить отдельно.
+- PR CI: [run 52902296443](https://github.com/simaklaw/crm-prorab/actions/runs/52902296443) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Post-merge CI: [run 52903722277](https://github.com/simaklaw/crm-prorab/actions/runs/52903722277) — запущен после merge; итог проверить отдельно.
 - Изменён только `tests/test_stock_transfers.py`; серверная логика не менялась.
 
 ### Регрессионный сценарий
@@ -740,10 +740,10 @@ PR [#15](https://github.com/simakmuslim-source/crm-prorab/pull/15) squash-merged
 
 ## 31. Конкурентное резервирование против межобъектного перемещения (31.12.2026)
 
-PR [#16](https://github.com/simakmuslim-source/crm-prorab/pull/16) squash-merged в `main`.
+PR [#16](https://github.com/simaklaw/crm-prorab/pull/16) squash-merged в `main`.
 
 - Merge commit: `d40639f2e1aa903d4a80da7f91bd9262fa68e312`.
-- PR CI: [run 52903786530](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52903786530) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52903786530](https://github.com/simaklaw/crm-prorab/actions/runs/52903786530) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_stock_transfers.py`; серверная логика не менялась.
 
 ### Регрессионный сценарий
@@ -757,10 +757,10 @@ PR [#16](https://github.com/simakmuslim-source/crm-prorab/pull/16) squash-merged
 
 ### PR #17 — отчёт аудита частичных приёмок
 
-PR [#17](https://github.com/simakmuslim-source/crm-prorab/pull/17) squash-merged в `main`.
+PR [#17](https://github.com/simaklaw/crm-prorab/pull/17) squash-merged в `main`.
 
 - Merge commit: `5f61b66851a183a09172b528cf69bfc71f823965`.
-- PR CI: [run 52908505411](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52908505411) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52908505411](https://github.com/simaklaw/crm-prorab/actions/runs/52908505411) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `docs/PARTIAL_PURCHASE_RECEIPTS_AUDIT_REPORT.md`. **Новый регрессионный тест в этом PR не добавлялся**, несмотря на первоначальное описание переданного результата; отчёт приведён в соответствие с фактическим diff.
 
 Отчёт фиксирует уже имеющееся покрытие:
@@ -772,31 +772,31 @@ PR [#17](https://github.com/simakmuslim-source/crm-prorab/pull/17) squash-merged
 
 ### PR #18 — документирование D3 MVP shell
 
-PR [#18](https://github.com/simakmuslim-source/crm-prorab/pull/18) squash-merged в `main`.
+PR [#18](https://github.com/simaklaw/crm-prorab/pull/18) squash-merged в `main`.
 
 - Merge commit: `79cf196afa352b3aaf25a197396a90ee10500f5a`.
-- PR CI: [run 52908508149](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52908508149) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52908508149](https://github.com/simaklaw/crm-prorab/actions/runs/52908508149) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменены только `docs/SECTION_6_D3_MVP_SHELL.md` и `docs/SECTION_6_D0_DECISION_RECORD.md`.
 
 **Граница безопасности:** D3 остаётся изолированной тестовой оболочкой. Production intake, HTTP/UI, BLOB read/download, grant tables и production records не включены; issuer отсутствует, обход grant через owner/foreman запрещён. Не открывать production read/upload до утверждения retention, deletion exceptions и полноценной модели grant/revoke. D4 остаётся заблокирован документированным GUID-контрактом. Не смешивать М-11 (snapshot выдачи/требования) и М-29 (фактический расход).
 
 ### Post-merge CI
 
-- PR #18 merge CI: [run 52909073683](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073683) — success.
-- PR #17 merge CI: [run 52909081144](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909081144) — success.
-- PR #17 Publish landing run 52909081205 was cancelled when the subsequent main deployment superseded it; the later publish run [52909130100](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909130100) completed successfully.
-- PR #18 Publish landing run [52909073612](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909073612) — success.
+- PR #18 merge CI: [run 52909073683](https://github.com/simaklaw/crm-prorab/actions/runs/52909073683) — success.
+- PR #17 merge CI: [run 52909081144](https://github.com/simaklaw/crm-prorab/actions/runs/52909081144) — success.
+- PR #17 Publish landing run 52909081205 was cancelled when the subsequent main deployment superseded it; the later publish run [52909130100](https://github.com/simaklaw/crm-prorab/actions/runs/52909130100) completed successfully.
+- PR #18 Publish landing run [52909073612](https://github.com/simaklaw/crm-prorab/actions/runs/52909073612) — success.
 
 PR CI и post-merge CI проверяются отдельно.
 
 
 ## 33. Идемпотентность и конкурентный лимит частичных приёмок (31.12.2026)
 
-PR [#19](https://github.com/simakmuslim-source/crm-prorab/pull/19) squash-merged в `main`.
+PR [#19](https://github.com/simaklaw/crm-prorab/pull/19) squash-merged в `main`.
 
 - Merge commit: `27564842431d8b3a5cafb259f8a97515fa60fb57`.
-- PR CI: [run 52909274802](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909274802) — Python 3.11, 3.12, 3.13 и Browser E2E success.
-- Post-merge CI: [run 52909688008](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909688008) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52909274802](https://github.com/simaklaw/crm-prorab/actions/runs/52909274802) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Post-merge CI: [run 52909688008](https://github.com/simaklaw/crm-prorab/actions/runs/52909688008) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверенные сценарии
@@ -811,11 +811,11 @@ PR [#19](https://github.com/simakmuslim-source/crm-prorab/pull/19) squash-merged
 
 ## 34. Идемпотентность распределения транспортных расходов — PR #20 (31.12.2026)
 
-PR [#20](https://github.com/simakmuslim-source/crm-prorab/pull/20) squash-merged в `main`.
+PR [#20](https://github.com/simaklaw/crm-prorab/pull/20) squash-merged в `main`.
 
 - Merge commit: `615bd16eeb3e3fe475ccfeb635af637793720af1`.
-- PR CI: runs [52909774763](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909774763) и [52909762425](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52909762425) — required checks success.
-- Post-merge CI: [run 52910160570](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52910160570) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: runs [52909774763](https://github.com/simaklaw/crm-prorab/actions/runs/52909774763) и [52909762425](https://github.com/simaklaw/crm-prorab/actions/runs/52909762425) — required checks success.
+- Post-merge CI: [run 52910160570](https://github.com/simaklaw/crm-prorab/actions/runs/52910160570) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только интеграционный тест в `tests/test_v5.py`; production-код не менялся.
 
 ### Проверенные сценарии
@@ -828,29 +828,29 @@ PR [#20](https://github.com/simakmuslim-source/crm-prorab/pull/20) squash-merged
 
 ### PR #22 — после фактической выдачи
 
-PR [#22](https://github.com/simakmuslim-source/crm-prorab/pull/22) squash-merged в `main`.
+PR [#22](https://github.com/simaklaw/crm-prorab/pull/22) squash-merged в `main`.
 
 - Merge commit: `c011229793968e545e00aaf236f92bb49364f6a0`.
-- PR CI: [run 52911496701](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52911496701) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52911496701](https://github.com/simaklaw/crm-prorab/actions/runs/52911496701) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 - Тест: после приёмки 5 единиц резервируются 2 и фактически выдаётся 1; распределение фрахта на 12.00 возвращает 409. Allocation rows и freight events отсутствуют, доставка остаётся `open` с нулевой транспортной суммой.
 
 ### PR #23 — после межобъектного перемещения
 
-PR [#23](https://github.com/simakmuslim-source/crm-prorab/pull/23) squash-merged в `main`.
+PR [#23](https://github.com/simaklaw/crm-prorab/pull/23) squash-merged в `main`.
 
 - Merge commit: `6eeec813e9d233d94aaba5cc932cd784b8d285a2`.
-- PR CI: [run 52912474856](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52912474856) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- PR CI: [run 52912474856](https://github.com/simaklaw/crm-prorab/actions/runs/52912474856) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 - Тест: после приёмки 5 единиц выполняется межобъектное перемещение 1 единицы; позднее распределение фрахта возвращает 409 и не создаёт allocation rows/freight events, не меняет статус `open` и `transport_cost_kop=0`.
 
 ### PR #24 — запрет дополнительной приёмки после распределения фрахта
 
-PR [#24](https://github.com/simakmuslim-source/crm-prorab/pull/24) squash-merged в `main`.
+PR [#24](https://github.com/simaklaw/crm-prorab/pull/24) squash-merged в `main`.
 
 - Итоговый head перед merge: `9ba070dd2616c604eb5460b9156b0a146aabc8fe`.
 - Merge commit: `400d6fb157614d2cc079f001a70ee04f4ca2d1ac`.
-- Исправленный PR CI: [run 52914502620](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52914502620) — Python 3.11, 3.12, 3.13 и Browser E2E success.
+- Исправленный PR CI: [run 52914502620](https://github.com/simaklaw/crm-prorab/actions/runs/52914502620) — Python 3.11, 3.12, 3.13 и Browser E2E success.
 - Первоначальный тест ошибочно ожидал поле `status` в API-ответе распределения. API такого поля не возвращает; тест исправлен: состояние доставки проверяется непосредственно в `purchase_deliveries`.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 - Сценарий: частично принять 2 из 5 единиц, распределить транспортные расходы 12.00, затем попытаться принять оставшиеся 3 единицы в ту же доставку. Ожидается HTTP 409; проверяется отсутствие изменений в receipts, stock moves, receipt cost events, received quantity и состоянии/сумме доставки.
@@ -868,13 +868,13 @@ Post-merge workflow для merge commit `400d6fb157614d2cc079f001a70ee04f4ca2d1a
 
 ## 36. Взвешенное распределение фрахта по частичным приёмкам — PR #25 (31.12.2026)
 
-PR [#25](https://github.com/simakmuslim-source/crm-prorab/pull/25) squash-merged в `main`.
+PR [#25](https://github.com/simaklaw/crm-prorab/pull/25) squash-merged в `main`.
 
 - Branch: `tests/freight-allocation-weighted-partial-receipts-20261231`.
 - Head перед merge: `678fb06952d75de55560b8a1cac3afaa409fc08a`.
 - Merge commit: `e32660a27af9decf93687b4adf1c0ef57c2d5a33`.
-- PR CI: [run 52916374162](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916374162) — Python 3.11, 3.12, 3.13 и Browser E2E: все success.
-- Push-event CI [run 52916367863](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916367863) — отдельный запуск; не путать с PR gate.
+- PR CI: [run 52916374162](https://github.com/simaklaw/crm-prorab/actions/runs/52916374162) — Python 3.11, 3.12, 3.13 и Browser E2E: все success.
+- Push-event CI [run 52916367863](https://github.com/simaklaw/crm-prorab/actions/runs/52916367863) — отдельный запуск; не путать с PR gate.
 - Изменён только `tests/test_v5.py`, один интеграционный тест; production-код не менялся.
 - Описание PR синхронизировано с фактической математикой: ожидаемые значения 143 / 286 / 571 копейки, а не первоначальные ошибочные 142 / 286 / 572.
 
@@ -884,7 +884,7 @@ PR [#25](https://github.com/simakmuslim-source/crm-prorab/pull/25) squash-merged
 
 ### Post-merge CI
 
-Post-merge CI подтверждён: [run 52916840640](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52916840640) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
+Post-merge CI подтверждён: [run 52916840640](https://github.com/simaklaw/crm-prorab/actions/runs/52916840640) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
 
 ### Следующий приоритет
 
@@ -897,13 +897,13 @@ Post-merge CI подтверждён: [run 52916840640](https://github.com/simak
 
 ## 37. Fallback распределения фрахта при нулевой округлённой стоимости — PR #26 (31.12.2026)
 
-PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) squash-merged в `main`.
+PR [#26](https://github.com/simaklaw/crm-prorab/pull/26) squash-merged в `main`.
 
 - Branch: `tests/freight-zero-value-quantity-fallback-20261231`.
 - Head перед merge: `6523102407974ec073b47910245632ac58ae58e3`.
 - Merge commit: `3fd7ba45f67e7bac9a33a537f3cc2f63c70bcfff`.
-- PR CI: [run 52917488993](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917488993) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
-- Post-merge push CI: [run 52917862767](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917862767) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
+- PR CI: [run 52917488993](https://github.com/simaklaw/crm-prorab/actions/runs/52917488993) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
+- Post-merge push CI: [run 52917862767](https://github.com/simaklaw/crm-prorab/actions/runs/52917862767) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
 - Изменён только `tests/test_v5.py`, один интеграционный тест; production-код не менялся.
 - Первая версия теста пыталась отправить цену 0; API корректно отклонил запрос (400). Валидация не менялась. Исправленная версия вызывает quantity fallback без обхода API и без прямого изменения БД.
 
@@ -924,13 +924,13 @@ PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) squash-merged
 
 ## 38. Детерминированное разрешение равных остатков при распределении фрахта — PR #27 (31.12.2026)
 
-PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) squash-merged в `main`.
+PR [#27](https://github.com/simaklaw/crm-prorab/pull/27) squash-merged в `main`.
 
 - Branch: `tests/freight-equal-remainder-tie-break-20261231`.
 - Head перед merge: `2f233ee5a640e3f0964a18b4bc0d039481d5200d`.
 - Merge commit: `d11458961012c2203f31e4d06de26ec6fe22c387`.
-- PR-event CI: [run 52917968171](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917968171) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
-- Push-event CI [run 52917956386](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917956386) — отдельный запуск, не заменяет PR-event gate.
+- PR-event CI: [run 52917968171](https://github.com/simaklaw/crm-prorab/actions/runs/52917968171) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
+- Push-event CI [run 52917956386](https://github.com/simaklaw/crm-prorab/actions/runs/52917956386) — отдельный запуск, не заменяет PR-event gate.
 - Изменён только `tests/test_v5.py`, один интеграционный тест; production-код не менялся.
 - Перед merge ветка отставала от `main` на два документационных коммита; GitHub повторно подтвердил `mergeable=true`, конфликтов при squash merge не было.
 
@@ -940,7 +940,7 @@ PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) squash-merged
 
 ### Post-merge CI
 
-Для merge commit `d11458961012c2203f31e4d06de26ec6fe22c387` post-merge push CI [run 52918808549](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52918808549) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success. PR CI выше полностью зелёный и merge gate выполнен.
+Для merge commit `d11458961012c2203f31e4d06de26ec6fe22c387` post-merge push CI [run 52918808549](https://github.com/simaklaw/crm-prorab/actions/runs/52918808549) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success. PR CI выше полностью зелёный и merge gate выполнен.
 
 ### Следующий приоритет аудита фрахта
 
@@ -952,14 +952,14 @@ PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) squash-merged
 
 ## 39. Нулевой фрахт и масштабирование распределения на 64 частичные приёмки — PR #28 (31.12.2026)
 
-PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) squash-merged в `main`.
+PR [#28](https://github.com/simaklaw/crm-prorab/pull/28) squash-merged в `main`.
 
 - Branch: `tests/freight-zero-and-many-receipts-20261231`.
 - Head перед merge: `1ceb80720bbf2a4a3ea6d60cfbb1afffbca37315`.
 - Merge commit: `06eeaf8d9fd8227632cff9b3933550095b3683c5`.
-- PR-event CI: [run 52919058036](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919058036) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
-- Push-event CI: [run 52919043227](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52919043227) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
-- Post-merge push CI [run 52920129265](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920129265) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
+- PR-event CI: [run 52919058036](https://github.com/simaklaw/crm-prorab/actions/runs/52919058036) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
+- Push-event CI: [run 52919043227](https://github.com/simaklaw/crm-prorab/actions/runs/52919043227) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
+- Post-merge push CI [run 52920129265](https://github.com/simaklaw/crm-prorab/actions/runs/52920129265) — Python 3.11/3.12/3.13 и Browser E2E: все четыре jobs success.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверяемые сценарии
@@ -977,17 +977,17 @@ PR [#28](https://github.com/simakmuslim-source/crm-prorab/pull/28) squash-merged
 
 ## 40. Изоляция фрахта по нескольким строкам и доставкам — PR #29 (31.12.2026)
 
-PR [#29](https://github.com/simakmuslim-source/crm-prorab/pull/29) открыт, не сливать до прохождения всех четырёх обязательных PR-event checks.
+PR [#29](https://github.com/simaklaw/crm-prorab/pull/29) открыт, не сливать до прохождения всех четырёх обязательных PR-event checks.
 
 - Branch: `tests/freight-multiple-lines-multiple-deliveries-20261231`.
 - Первоначальный head: `d40c635add39adff81f37f75f61f973adfef6d6f`; CI выявил три проблемы тестов.
 - Исправленный head: `904fa775f9602756dbe1876c37a7ca7f8b38a023`.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
-- Первоначальные PR CI [run 52920349428](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920349428) и push CI [run 52920336729](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920336729) выявили:
+- Первоначальные PR CI [run 52920349428](https://github.com/simaklaw/crm-prorab/actions/runs/52920349428) и push CI [run 52920336729](https://github.com/simaklaw/crm-prorab/actions/runs/52920336729) выявили:
   1. В allocation API используется поле `receipt_id`, а не `id`; глобальная замена поля затронула два ранее добавленных теста tie-break/64 receipts.
   2. Новый тест пытался принять материалы до согласования заявки и оформления заказа; receive API корректно вернул 409.
 - Исправление: файл тестов восстановлен из актуального `main` (включая PR #27/#28) без побочных замен; новый сценарий теперь выполняет decision approve и PATCH order перед приёмкой, сравнивает allocation `receipt_id` с receipt API `id`.
-- Исправленный push CI [run 52920556586](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920556586) и PR CI [run 52920562297](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920562297) запущены; на момент обновления handoff все jobs ещё выполнялись/ожидали запуска. Не считать checks успешными до повторной проверки.
+- Исправленный push CI [run 52920556586](https://github.com/simaklaw/crm-prorab/actions/runs/52920556586) и PR CI [run 52920562297](https://github.com/simaklaw/crm-prorab/actions/runs/52920562297) запущены; на момент обновления handoff все jobs ещё выполнялись/ожидали запуска. Не считать checks успешными до повторной проверки.
 
 ### Сценарий
 
@@ -1003,13 +1003,13 @@ PR [#29](https://github.com/simakmuslim-source/crm-prorab/pull/29) открыт,
 
 ## 41. Смешанные нулевые и положительные округлённые веса фрахта — PR #30 (31.12.2026)
 
-PR [#30](https://github.com/simakmuslim-source/crm-prorab/pull/30) squash-merged в `main`.
+PR [#30](https://github.com/simaklaw/crm-prorab/pull/30) squash-merged в `main`.
 
 - Branch: `tests/freight-mixed-zero-positive-values-20261231`.
 - Head перед merge: `489a3521a0bb4cf22a29ba05ca80ae95bbaf2b2e`.
 - Merge commit: `1af90b72286dcecc340cf844ad0a8ad07ca01e46`.
-- PR-event CI: [run 52921577246](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52921577246) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
-- Post-merge push CI: [run 52922751947](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52922751947) — на момент этой записи queued; не считать успешным до повторной проверки.
+- PR-event CI: [run 52921577246](https://github.com/simaklaw/crm-prorab/actions/runs/52921577246) — Python 3.11, 3.12, 3.13 и Browser E2E: все четыре jobs success.
+- Post-merge push CI: [run 52922751947](https://github.com/simaklaw/crm-prorab/actions/runs/52922751947) — на момент этой записи queued; не считать успешным до повторной проверки.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверяемый сценарий
@@ -1024,19 +1024,19 @@ PR [#30](https://github.com/simakmuslim-source/crm-prorab/pull/30) squash-merged
 
 ### Исправление статуса раздела 40
 
-Раздел 40 выше отражает промежуточный статус на момент предыдущего обновления. PR #29 впоследствии squash-merged в `main` коммитом `4ebfcb000ac4dc826936a22036cc3f1a4e6d1689`; PR CI [run 52920562297](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52920562297) и post-merge CI [run 52921439903](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52921439903) завершились успешно во всех четырёх jobs.
+Раздел 40 выше отражает промежуточный статус на момент предыдущего обновления. PR #29 впоследствии squash-merged в `main` коммитом `4ebfcb000ac4dc826936a22036cc3f1a4e6d1689`; PR CI [run 52920562297](https://github.com/simaklaw/crm-prorab/actions/runs/52920562297) и post-merge CI [run 52921439903](https://github.com/simaklaw/crm-prorab/actions/runs/52921439903) завершились успешно во всех четырёх jobs.
 
 
 ## 42. Атомарный rollback фрахта при нескольких приёмках — PR #31 (31.12.2026)
 
-PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged в `main`.
+PR [#31](https://github.com/simaklaw/crm-prorab/pull/31) squash-merged в `main`.
 
 - Branch: `tests/freight-multi-receipt-atomic-rollback-20261231`.
 - Head перед merge: `7c40e4d03ad7e267d4551489924290d05c6ad472`.
 - Merge commit: `a17e88d1940c79563c275b259405b41c4e4e63d1`.
-- PR-event CI [run 52922968953](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52922968953): Python 3.11/3.12/3.13 и Browser E2E — 4/4 success.
-- Push-event CI [run 52922952465](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52922952465): Python 3.11/3.12/3.13 и Browser E2E — 4/4 success.
-- Post-merge push CI [run 52923296114](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923296114): queued на момент записи; проверить до завершения, не считать успешным.
+- PR-event CI [run 52922968953](https://github.com/simaklaw/crm-prorab/actions/runs/52922968953): Python 3.11/3.12/3.13 и Browser E2E — 4/4 success.
+- Push-event CI [run 52922952465](https://github.com/simaklaw/crm-prorab/actions/runs/52922952465): Python 3.11/3.12/3.13 и Browser E2E — 4/4 success.
+- Post-merge push CI [run 52923296114](https://github.com/simaklaw/crm-prorab/actions/runs/52923296114): queued на момент записи; проверить до завершения, не считать успешным.
 - Изменён только `tests/test_v5.py`; production-код не менялся.
 
 ### Проверяемый сценарий
@@ -1062,10 +1062,10 @@ PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged
 - В `static/style.css` добавлены локальные стили блока: нейтральная поверхность, отступы, контраст и минимальная высота строки раскрытия 44 px.
 - Бизнес-операции и права доступа не менялись; М-11 (выдача/snapshot) и М-29 (фактический расход) остаются разделены.
 - В `tests/browser_check.py` мобильная проверка ширины подсказки перенесена на `.stock-guidance summary`; проверка смыслового пояснения ищет текст в `.stock-guidance`, а не в старой панели инструментов.
-- Промежуточные UI runs [52923485466](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923485466) и [52923519056](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52923519056) завершились с Browser E2E failure из-за устаревшего селектора пояснения в `tests/browser_check.py`; логи подтвердили точную причину. Оба старых селектора исправлены в последующих коммитах.
+- Промежуточные UI runs [52923485466](https://github.com/simaklaw/crm-prorab/actions/runs/52923485466) и [52923519056](https://github.com/simaklaw/crm-prorab/actions/runs/52923519056) завершились с Browser E2E failure из-за устаревшего селектора пояснения в `tests/browser_check.py`; логи подтвердили точную причину. Оба старых селектора исправлены в последующих коммитах.
 - Исправление последней проверки закрытого `<details>`: `inner_text()` не включает скрытое содержимое закрытого блока; тест переведён на `text_content()`, не ослабляя проверку наличия пояснения.
 - Финальный head UI-инкремента: `f006d2d4a18042473ed6671f424e936663170dc2`.
-- Финальный CI [run 52924111994](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52924111994): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success. UI-инкремент проверен.
+- Финальный CI [run 52924111994](https://github.com/simaklaw/crm-prorab/actions/runs/52924111994): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success. UI-инкремент проверен.
 
 
 ## 44. Раздельные показатели остатков в карточках склада — UI инкремент (31.12.2026)
@@ -1075,7 +1075,7 @@ PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged
 - В `tests/browser_check.py` добавлена проверка трёх блоков на ширине 390 px и обновлены проверки резервирования/освобождения под новую структуру DOM. Проверки подтверждают значения резерва и свободного остатка до и после освобождения.
 - Исправлена устаревшая Browser E2E проверка, которая искала прежний текст `резерв: 2` / `свободно: 8` непосредственно в строке карточки. Теперь тест проверяет подписи и числовые элементы внутри каждого показателя.
 - Коммит: `3884e12bbcfd47de21d83f1ef4cf85fda81a2129`.
-- CI [run 52925470576](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52925470576): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success.
+- CI [run 52925470576](https://github.com/simaklaw/crm-prorab/actions/runs/52925470576): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success.
 - Production-код бизнес-операций не менялся; разделение М-11 (выдача/snapshot) и М-29 (фактический расход) сохранено.
 
 
@@ -1085,7 +1085,7 @@ PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged
 - Изменения: `static/app.js` и `static/style.css`. Серверные расчёты, API, учётные записи и производственная логика не менялись.
 - В `tests/browser_check.py` Browser E2E проверяет частичную и полную приёмку по каждой строке.
 - Финальный head: `f4c44cf91c10af511b681f1ff67e58caf88ae443` (UI-код/тесты; изменения находятся в `main`).
-- CI [run 52926748401](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52926748401): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success.
+- CI [run 52926748401](https://github.com/simaklaw/crm-prorab/actions/runs/52926748401): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success.
 
 ## 46. Сводка полностью принятых позиций в карточке закупки — UI инкремент (31.12.2026)
 
@@ -1093,6 +1093,20 @@ PR [#31](https://github.com/simakmuslim-source/crm-prorab/pull/31) squash-merged
 - Счётчик считает только строки, где `qty_milli` больше нуля и `received_milli` не меньше `qty_milli`. Он не складывает количества с разными единицами измерения и не заменяет построчный прогресс.
 - Изменения: `static/app.js`, `static/style.css`, `tests/browser_check.py`. Серверная/складская логика и права доступа не менялись.
 - Коммиты: app `c47442acfe7d3707c0e9f34ffe46699009adf57d`; CSS `2a24fae8b42002cd06fd280f5cd1a48223fa564d`; Browser E2E `d71ed6b1e51e21c86d0cf6df2219b0fce6fdbc55`.
-- Финальный CI [run 52929436677](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52929436677): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success.
+- Финальный CI [run 52929436677](https://github.com/simaklaw/crm-prorab/actions/runs/52929436677): Python 3.11, 3.12, 3.13 и Browser E2E — 4/4 success.
 - Все перечисленные коммиты находятся в `main`; финальный тестовый head проверен полным CI.
 - Следующий этап: не продолжать бесконечное добавление узких тестов. Провести общий UX-аудит закупок/склада, собрать приоритетный короткий список, затем улучшать интерфейс цельными итерациями. Не менять production-логику без воспроизводимого теста, доказывающего дефект.
+
+
+## 47. Контекстная форма приёмки закупки — UI инкремент (31.12.2026)
+
+Draft PR [#32](https://github.com/simaklaw/crm-prorab/pull/32) содержит законченный UI-инкремент; изменения ещё не слиты в `main`.
+
+- В `static/app.js` форма приёмки получает контекст выбранной позиции: наименование материала, единицу, заказанное и уже принятое количество, остаток к приёмке. Количество по умолчанию заполняется остатком позиции, а частичная приёмка остаётся доступной редактированием поля.
+- В `static/style.css` добавлена спокойная карточка контекста и мобильное правило touch-target не менее 44 px для действий в модальных окнах. Desktop-сценарии и серверный API не изменялись.
+- В `tests/browser_check.py` проверены обе позиции заявки с разными единицами, предзаполнение остатка, отсутствие горизонтальной прокрутки на 390 px и мобильная высота кнопки оприходования.
+- Функциональный коммит: `c846887f47edf1ab403f35064a3f39da790953c7`.
+- Локальные проверки: полный unittest — 283 теста OK, 2 ожидаемых skip; Browser E2E — 239 проверок PASS; `node --check static/app.js`, Python compile и `git diff --check` — PASS.
+- Обязательный CI для функционального коммита: PR run [52936743506](https://github.com/simaklaw/crm-prorab/actions/runs/52936743506) и push run [52936720100](https://github.com/simaklaw/crm-prorab/actions/runs/52936720100) — Python 3.11/3.12/3.13 и Browser E2E, 4/4 success.
+- Разделение М-11 (складская выдача/snapshot) и М-29 (фактический расход) сохранено. Production-логика, права доступа и финансовые расчёты не менялись.
+- Адрес репозитория в этом handoff обновлён на `https://github.com/simaklaw/crm-prorab` после transfer; исторические run-ссылки теперь также используют актуальный owner.
