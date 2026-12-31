@@ -109,9 +109,12 @@ def main():
         with sync_playwright() as p:
             browser = p.chromium.launch()
             owner_ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ru-RU")
+            owner_mobile_ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                                                   is_mobile=True, has_touch=True, locale="ru-RU")
             foreman_ctx = browser.new_context(viewport={"width": 390, "height": 844},
                                               is_mobile=True, has_touch=True, locale="ru-RU")
             owner = owner_ctx.new_page()
+            owner_mobile = owner_mobile_ctx.new_page()
             foreman = foreman_ctx.new_page()
 
             # --- вход владельца ---
@@ -174,6 +177,40 @@ def main():
                    and project_tab_panel.get_attribute("role") == "tabpanel"
                    and project_tab_panel.get_attribute("aria-labelledby") == "project-tab-estimate",
                    "вкладка и панель объекта имеют связанные ARIA-роли и одно выбранное состояние")
+
+            # --- быстрый доступ владельца к документам на мобильном экране ---
+            owner_mobile.goto(BASE)
+            owner_mobile.click("#demo-owner")
+            owner_mobile.wait_for_selector("h1:has-text('Обзор')")
+            owner_mobile.click(".project-card")
+            shortcuts = owner_mobile.locator(".project-document-shortcuts")
+            shortcuts.wait_for()
+            expect(shortcuts.is_visible()
+                   and "Документы и накладные" in shortcuts.inner_text()
+                   and shortcuts.locator("[data-go-tab]").count() == 3,
+                   "владелец на телефоне сразу видит три быстрых перехода к документам и складу")
+            shortcut_heights = shortcuts.locator("[data-go-tab]").evaluate_all(
+                "els => els.map(el => el.getBoundingClientRect().height)")
+            expect(len(shortcut_heights) == 3 and min(shortcut_heights) >= 44,
+                   "мобильные кнопки документов имеют удобную для касания высоту не менее 44 px")
+
+            owner_mobile.click('[data-go-tab="docs"]')
+            owner_mobile.wait_for_selector("#doc-btn")
+            expect(owner_mobile.locator("#doc-btn").is_disabled()
+                   and "Документов пока нет" in owner_mobile.locator("#tab-body").inner_text()
+                   and "примите отчёт прораба" in owner_mobile.locator("#tab-body").inner_text(),
+                   "переход открывает акты/счета и объясняет условие их появления в пустой базе")
+
+            owner_mobile.click('[data-go-tab="exec-docs"]')
+            owner_mobile.wait_for_selector("#create-aosr")
+            expect("Исполнительная документация" in owner_mobile.locator("#tab-body").inner_text(),
+                   "переход владельца открывает реестр исполнительной документации")
+
+            owner_mobile.click('[data-go-tab="stock"]')
+            owner_mobile.wait_for_selector("#purchase-request-btn")
+            expect("Заявок на закупку пока нет" in owner_mobile.locator("#tab-body").inner_text(),
+                   "переход владельца открывает склад/закупки с понятным пустым состоянием")
+
             selected_project_tab.focus()
             owner.keyboard.press("ArrowRight")
             owner.wait_for_function("""() => {
@@ -1405,9 +1442,9 @@ def main():
             owner.wait_for_selector("h1:has-text('Дом')")
             expect(owner.locator(".project-attention").count() == 1,
                    "карточка оперативной сводки отображается на странице объекта")
-            expect(owner.locator("[data-go-tab]").count() == 5,
+            expect(owner.locator(".project-attention [data-go-tab]").count() == 5,
                    "оперативная сводка показывает пять переходов к рабочим разделам")
-            owner.click('[data-go-tab="stock"]')
+            owner.click('.project-attention [data-go-tab="stock"]')
             owner.wait_for_selector('.tab.active[data-tab="stock"]')
             owner.click('[data-tab="tasks"]')
             owner.wait_for_selector('.tab.active[data-tab="tasks"]')

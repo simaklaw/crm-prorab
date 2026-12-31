@@ -531,6 +531,19 @@ async function renderProject(pid) {
             <button class="btn btn-ghost btn-sm" id="archive-project">В архив</button>
           </div>`}
     </header>
+    <section class="project-document-shortcuts card" aria-labelledby="project-document-shortcuts-title">
+      <div class="project-document-shortcuts-copy">
+        <div class="eyebrow">БЫСТРЫЙ ДОСТУП</div>
+        <h2 id="project-document-shortcuts-title">Документы и накладные</h2>
+        <p>Акты и счета, АОСР/АООК с общим журналом, закупки и складские накладные.</p>
+        <p class="muted small">Акт и счёт доступны после приёмки работ; документы поставки — в заявке на закупку, М-11 — по выдаче материала.</p>
+      </div>
+      <div class="project-document-shortcut-actions">
+        <button class="btn btn-secondary" type="button" data-go-tab="docs">Акты и счета</button>
+        <button class="btn btn-secondary" type="button" data-go-tab="exec-docs">АОСР, АООК и журнал</button>
+        <button class="btn btn-secondary" type="button" data-go-tab="stock">Склад и накладные</button>
+      </div>
+    </section>
     ${p.archived_at ? `<div class="project-archive-banner" role="status">
       <b>Объект в архиве</b> · ${fmtDate(p.archived_at)}.
       ${esc(p.archive_reason || "Рабочие операции заблокированы.")}
