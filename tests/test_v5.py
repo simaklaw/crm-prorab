@@ -3286,6 +3286,161 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 400, error)
 
 
+    def test_purchase_receipt_reservation_return_and_m29_actual_usage_chain(self):
+        import openpyxl
+
+        suffix = str(time.time_ns())[-12:]
+        material_name = "Материал сквозного снабжения " + suffix
+        st, material = self.owner.json("POST", "/api/projects/1/materials", {
+            "name": material_name, "unit": "кг"})
+        self.assertEqual(st, 201, material)
+        material_id = material["id"]
+
+        # Заявка прораба, согласование владельцем и заказ поставщику.
+        st, created = self.foreman.json("POST", "/api/projects/1/purchase-requests", {
+            "request_id": "chain-pr-" + suffix,
+            "need_by": "2027-03-10", "comment": "Сквозной тест до М-29",
+            "items": [{"material_id": material_id, "qty": "10"}],
+        })
+        self.assertEqual(st, 201, created)
+        request_id = created["request"]["id"]
+        line_id = created["request"]["lines"][0]["id"]
+
+        st, approved = self.owner.json("POST",
+            f"/api/purchase-requests/{request_id}/decision", {
+                "action": "approve", "comment": "Согласовано для сквозного теста"})
+        self.assertEqual(st, 200, approved)
+        st, ordered = self.owner.json("PATCH",
+            f"/api/purchase-requests/{request_id}/order", {
+                "supplier": "ООО Сквозной тест снабжения",
+                "order_number": "CHAIN-" + suffix,
+                "expected_delivery": "2027-03-11",
+            })
+        self.assertEqual(st, 200, ordered)
+
+        # Два частичных прихода одной физической доставки должны создать ровно
+        # два складских прихода и одну запись доставки.
+        receipt_keys = ["chain-rc-a-" + suffix, "chain-rc-b-" + suffix]
+        for qty, request_key in (("6", receipt_keys[0]), ("4", receipt_keys[1])):
+            st, receipt = self.owner.json("POST",
+                f"/api/purchase-requests/{request_id}/receive", {
+                    "line_id": line_id, "qty": qty, "price": "120",
+                    "request_id": request_key, "delivery_ref": "CHAIN-TRUCK-" + suffix,
+                })
+            self.assertEqual(st, 201, receipt)
+
+        st, requests = self.owner.json("GET", "/api/projects/1/purchase-requests")
+        self.assertEqual(st, 200, requests)
+        request = next(row for row in requests["requests"] if row["id"] == request_id)
+        self.assertEqual(request["status"], "received")
+        self.assertEqual(request["deliveries"][0]["receipt_count"], 2)
+        delivery_id = request["deliveries"][0]["id"]
+        st, allocated = self.owner.json("POST",
+            f"/api/purchase-deliveries/{delivery_id}/allocate", {"transport_cost": "8.00"})
+        self.assertEqual(st, 200, allocated)
+        self.assertEqual(sum(row["transport_cost_kop"] for row in allocated["allocations"]), 800)
+
+        st, stock = self.owner.json("GET", "/api/projects/1/materials")
+        self.assertEqual(st, 200, stock)
+        stock_row = next(row for row in stock["materials"] if row["id"] == material_id)
+        self.assertEqual(stock_row["balance_milli"], 10000)
+        self.assertEqual(stock_row["transport_kop"], 800)
+
+        # Связываем резерв с работой, выдаём часть зарезервированного материала,
+        # затем возвращаем единицу по конкретной исходной выдаче.
+        st, estimate_item = self.owner.json("POST", "/api/projects/1/estimate/manual", {
+            "name": "Монтаж для сквозного М-29 " + suffix,
+            "unit": "м2", "qty": "10", "price": "250"})
+        self.assertEqual(st, 201, estimate_item)
+        st, norm = self.owner.json("POST", "/api/projects/1/work-material-norms", {
+            "estimate_item_id": estimate_item["id"], "material_id": material_id,
+            "qty_per_unit": "1.25"})
+        self.assertEqual(st, 200, norm)
+        st, task = self.owner.json("POST", "/api/projects/1/tasks", {
+            "estimate_item_id": estimate_item["id"], "assignee_id": 2,
+            "due_date": "2027-03-12", "plan_qty": "10"})
+        self.assertEqual(st, 200, task)
+
+        st, reservation = self.owner.json("POST",
+            f"/api/projects/1/materials/{material_id}/reservations", {
+                "request_id": "chain-rsv-" + suffix, "qty": "6",
+                "task_id": task["id"], "comment": "Под работу для М-29"})
+        self.assertEqual(st, 201, reservation)
+        reservation_id = reservation["id"]
+        foreman_id = self.foreman.json("GET", "/api/me")[1]["user"]["id"]
+        st, issued = self.owner.json("POST",
+            f"/api/stock-reservations/{reservation_id}/consume", {
+                "request_id": "chain-iss-" + suffix, "qty": "5",
+                "issued_to_user_id": foreman_id, "comment": "Выдано на работу"})
+        self.assertEqual(st, 201, issued)
+        st, move_history = self.foreman.json("GET",
+            f"/api/projects/1/materials/{material_id}/moves")
+        self.assertEqual(st, 200, move_history)
+        issue = next(row for row in move_history["open_issues"]
+                     if row["reservation_id"] == reservation_id)
+        st, returned = self.foreman.json("POST",
+            f"/api/projects/1/materials/{material_id}/moves", {
+                "request_id": "chain-ret-" + suffix, "move_type": "return",
+                "qty": "1", "return_of_move_id": issue["issue_move_id"],
+            })
+        self.assertEqual(st, 201, returned)
+
+        st, release = self.owner.json("POST",
+            f"/api/stock-reservations/{reservation_id}/release", {})
+        self.assertEqual(st, 200, release)
+        self.assertEqual(release["released_milli"], 1000)
+        st, stock = self.owner.json("GET", "/api/projects/1/materials")
+        self.assertEqual(st, 200, stock)
+        stock_row = next(row for row in stock["materials"] if row["id"] == material_id)
+        self.assertEqual(stock_row["balance_milli"], 6000)
+        self.assertEqual(stock_row["reserved_milli"], 0)
+        self.assertEqual(stock_row["available_milli"], 6000)
+
+        # Фактический расход отчёта намеренно отличается от чистой выдачи
+        # (5 выдано - 1 возвращено = 4 кг). Отчёт не создаёт второе списание со склада.
+        ledger_before_status, ledger_before = self.owner.json(
+            "GET", f"/api/projects/1/materials/{material_id}/cost-ledger")
+        self.assertEqual(ledger_before_status, 200, ledger_before)
+        report_payload = {
+            "task_id": task["id"], "qty": "4", "comment": "Фактический расход по выполненной работе",
+            "work_date": "2026-12-29", "request_id": "chain-rpt-" + suffix,
+            "material_consumption": [{"material_id": material_id, "qty": "4.25"}],
+        }
+        st, report = self.foreman.json("POST", "/api/reports", report_payload)
+        self.assertIn(st, (200, 201), report)
+        st, decision = self.owner.json("POST", f"/api/reports/{report['id']}/decision", {
+            "action": "accept", "accepted_qty": "4"})
+        self.assertEqual(st, 200, decision)
+
+        ledger_after_status, ledger_after = self.owner.json(
+            "GET", f"/api/projects/1/materials/{material_id}/cost-ledger")
+        self.assertEqual(ledger_after_status, 200, ledger_after)
+        self.assertEqual(ledger_after["physical_balance_milli"], ledger_before["physical_balance_milli"])
+        self.assertEqual(len(ledger_after["events"]), len(ledger_before["events"]))
+
+        st, project = self.owner.json("GET", "/api/projects/1")
+        self.assertEqual(st, 200, project)
+        saved_report = next(row for row in project["reports"] if row["id"] == report["id"])
+        saved_usage = next(row for row in saved_report["material_consumption"]
+                           if row["material_id"] == material_id)
+        self.assertEqual(saved_usage["actual_qty_milli"], 4250)
+
+        status, xlsx, headers = self.owner.raw(
+            "GET", "/api/projects/1/m29.xlsx?start=2026-12-01&end=2026-12-31")
+        self.assertEqual(status, 200)
+        self.assertIn("spreadsheetml", headers.get("Content-Type", ""))
+        workbook = openpyxl.load_workbook(io.BytesIO(xlsx), data_only=True)
+        detail = workbook["М-29"]
+        detail_row = next(row for row in range(9, detail.max_row + 1)
+                          if detail.cell(row, 2).value == report["id"])
+        self.assertEqual(detail.cell(detail_row, 11).value, 4.25)
+        summary = workbook["Свод по материалам"]
+        summary_row = next(row for row in range(5, summary.max_row + 1)
+                           if summary.cell(row, 1).value == material_name)
+        self.assertEqual(summary.cell(summary_row, 4).value, 4.25)
+        # Чистая складская выдача равна 4 кг, но М-29 показывает фактические 4,25 кг.
+        self.assertNotEqual(detail.cell(detail_row, 11).value, 4.0)
+
     def test_m29_xlsx_uses_accepted_report_material_snapshots_and_shows_partial_acceptance(self):
         import openpyxl
 
