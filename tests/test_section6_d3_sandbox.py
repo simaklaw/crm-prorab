@@ -1,7 +1,7 @@
 """Security regression tests for the isolated Section 6 D3 sandbox."""
 import unittest
 
-from tests.section6_d3_sandbox import (
+from section6_d3_sandbox import (
     AccessDenied, JournalState, ResourceKind, SandboxAccessPolicy, Scope,
 )
 
