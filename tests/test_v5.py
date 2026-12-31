@@ -1790,16 +1790,16 @@ class V5Test(unittest.TestCase):
         finally:
             db.close()
 
-    def test_freight_allocation_falls_back_to_quantity_when_all_receipts_are_zero_value(self):
+    def test_freight_allocation_falls_back_to_quantity_when_all_receipt_values_round_to_zero(self):
         suffix = str(time.time_ns())[-12:]
         st, material = self.owner.json("POST", "/api/projects/1/materials", {
-            "name": "Материал нулевой цены для фрахта " + suffix, "unit": "шт"})
+            "name": "Материал нулевой округлённой стоимости для фрахта " + suffix, "unit": "шт"})
         self.assertEqual(st, 201, material)
 
         st, created = self.owner.json("POST", "/api/projects/1/purchase-requests", {
             "request_id": "zero-value-freight-" + suffix,
             "need_by": "2027-02-01", "comment": "Проверка распределения по количеству",
-            "items": [{"material_id": material["id"], "qty": "6"}]})
+            "items": [{"material_id": material["id"], "qty": "0.006"}]})
         self.assertEqual(st, 201, created)
         request_id = created["request"]["id"]
         line = created["request"]["lines"][0]
@@ -1810,15 +1810,15 @@ class V5Test(unittest.TestCase):
         self.assertEqual(st, 200, approved)
         st, ordered = self.owner.json(
             "PATCH", f"/api/purchase-requests/{request_id}/order",
-            {"supplier": "ООО Нулевая стоимость", "order_number": "ZERO-" + suffix,
+            {"supplier": "ООО Нулевая округлённая стоимость", "order_number": "ZERO-" + suffix,
              "expected_delivery": "2027-02-02"})
         self.assertEqual(st, 200, ordered)
 
         receipts = []
-        for index, qty in enumerate(("1", "2", "3"), start=1):
+        for index, qty in enumerate(("0.001", "0.002", "0.003"), start=1):
             st, received = self.owner.json(
                 "POST", f"/api/purchase-requests/{request_id}/receive",
-                {"line_id": line["id"], "qty": qty, "price": "0",
+                {"line_id": line["id"], "qty": qty, "price": "0.01",
                  "request_id": f"zero-freight-{index}-{suffix}",
                  "delivery_ref": "ZERO-VALUE-TRUCK-" + suffix})
             self.assertEqual(st, 201, received)
@@ -1831,12 +1831,22 @@ class V5Test(unittest.TestCase):
         delivery = request["deliveries"][0]
         self.assertEqual(delivery["receipt_count"], 3)
 
+        # Each receipt's goods value rounds to zero kopecks:
+        # (1, 2, 3 milli-units) * 1 kopeck / 1000.
+        with sqlite3.connect(self.db) as db:
+            receipt_values = db.execute(
+                "SELECT qty_milli, price_kop, "
+                "((qty_milli * price_kop + 500) / 1000) "
+                "FROM purchase_receipts WHERE delivery_id=? ORDER BY id",
+                (delivery["id"],)).fetchall()
+        self.assertEqual(receipt_values, [(1, 1, 0), (2, 1, 0), (3, 1, 0)])
+
         st, allocated = self.owner.json(
             "POST", f"/api/purchase-deliveries/{delivery['id']}/allocate",
             {"transport_cost": "1.01"})
         self.assertEqual(st, 200, allocated)
-        # При нулевой стоимости всех приёмок весом становится количество:
-        # 1:2:3. Два остаточных гроша распределяются по наибольшим остаткам.
+        # With all rounded goods-value weights at zero, use quantities 1:2:3.
+        # Largest-remainder allocation of 101 kopecks is 17 / 34 / 50.
         expected = [17, 34, 50]
         self.assertEqual(
             [row["transport_cost_kop"] for row in allocated["allocations"]],
@@ -1858,8 +1868,8 @@ class V5Test(unittest.TestCase):
             delivery_state = db.execute(
                 "SELECT status, transport_cost_kop FROM purchase_deliveries WHERE id=?",
                 (delivery["id"],)).fetchone()
-        self.assertEqual([row[0] for row in persisted], [1000, 2000, 3000])
-        self.assertEqual([row[1] for row in persisted], [0, 0, 0])
+        self.assertEqual([row[0] for row in persisted], [1, 2, 3])
+        self.assertEqual([row[1] for row in persisted], [1, 1, 1])
         self.assertEqual([row[2] for row in persisted], expected)
         self.assertEqual([row[0] for row in freight_events], expected)
         self.assertEqual(delivery_state, ("allocated", 101))
