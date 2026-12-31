@@ -920,3 +920,23 @@ PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) squash-merged
 - Проверить смешанные количества и цены в нескольких строках закупки и доставках, не подменяя веса плановой стоимостью.
 - Сначала добавлять воспроизводимый регрессионный тест; production-код менять только при доказанном дефекте.
 - Сохранять закрытые production-границы D3; не смешивать М-11 (выдача/snapshot) и М-29 (фактический расход).
+
+
+## 38. Детерминированное разрешение равных остатков при распределении фрахта — PR #27 (31.12.2026)
+
+PR [#27](https://github.com/simakmuslim-source/crm-prorab/pull/27) открыт; ожидает CI.
+
+- Branch: `tests/freight-equal-remainder-tie-break-20261231`.
+- Head: `2f233ee5a640e3f0964a18b4bc0d039481d5200d`.
+- Push-event CI: [run 52917956386](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917956386) — queued при последней проверке. Получить PR-event run отдельно и дождаться всех четырёх обязательных jobs.
+- Изменён только `tests/test_v5.py`, один интеграционный тест; production-код не менялся.
+
+### Проверяемый сценарий
+
+Одна позиция закупки принимается тремя частичными приёмками с равными количествами и равными фактическими ценами. При фрахте 0.01 рубля все три стоимостных веса и остатка деления равны. Тест проверяет, что единственная остаточная копейка назначается приёмке с наименьшим receipt ID (детерминированный tie-break), остальные получают ноль. Сверяются порядок receipt IDs в API, сохранённые allocation rows, freight cost events (включая нулевые значения) и итог доставки.
+
+**Merge gate:** Python 3.11, 3.12, 3.13 и Browser E2E должны завершиться success на актуальном head.
+
+### Post-merge CI PR #26
+
+PR [#26](https://github.com/simakmuslim-source/crm-prorab/pull/26) merged в `main`, merge commit `3fd7ba45f67e7bac9a33a537f3cc2f63c70bcfff`. PR CI [run 52917488993](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917488993): все четыре jobs success. Post-merge push CI [run 52917862767](https://github.com/simakmuslim-source/crm-prorab/actions/runs/52917862767): Python 3.11/3.12/3.13 success; Browser E2E ещё выполнялся при последней проверке.
