@@ -3108,7 +3108,15 @@ async function renderStockTab(body, data) {
           <b>Заявка №${r.id}</b><span class="badge">${esc(statusLabels[r.status] || r.status)}</span>
         </div>
         <div class="muted small">Автор: ${esc(r.requested_by_name || "")} · требуется к ${esc(r.need_by)}</div>
-        ${r.lines.map(line => `<div class="doc-line"><span>${esc(line.name_snapshot)} — ${qty(line.qty_milli)} ${esc(line.unit_snapshot)}</span><span class="muted small">Принято: ${qty(line.received_milli)} / ${qty(line.qty_milli)}</span></div>`).join("")}
+        ${r.lines.map(line => {
+          const requested = Math.max(0, Number(line.qty_milli) || 0);
+          const received = Math.max(0, Number(line.received_milli) || 0);
+          const progress = requested > 0 ? Math.min(100, Math.round(received / requested * 100)) : 0;
+          return `<div class="purchase-line-progress-wrap">
+            <div class="doc-line"><span>${esc(line.name_snapshot)} — ${qty(line.qty_milli)} ${esc(line.unit_snapshot)}</span><span class="muted small">Принято: ${qty(line.received_milli)} / ${qty(line.qty_milli)}</span></div>
+            <div class="purchase-line-progress" role="progressbar" aria-label="Приёмка позиции: ${progress}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span style="width:${progress}%"></span></div>
+          </div>`;
+        }).join("")}
         ${r.comment ? `<p class="small">${esc(r.comment)}</p>` : ""}
         ${r.decision_comment ? `<p class="small muted">Решение: ${esc(r.decision_comment)}</p>` : ""}
         ${r.supplier ? `<p class="small muted">Поставщик: ${esc(r.supplier)} · заказ №${esc(r.order_number)} · поставка: ${esc(r.expected_delivery || "не указана")}</p>` : ""}
